@@ -1,0 +1,143 @@
+package main
+
+import (
+	_ "embed"
+	"log"
+
+	"cove/internal/config"
+	"cove/internal/i18n"
+	coveui "cove/internal/ui"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+//go:embed assets/icon.png
+var appIconPNG []byte
+
+func buildMenu(app *coveui.App, locale string) *mygo.Menu {
+	t := func(k string) string { return i18n.T(locale, k) }
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Role: mygo.RoleEditMenu},
+		{Label: t("app.menu.workspace"), Submenu: []*mygo.MenuItem{
+			{
+				Label:       t("app.menu.newTab"),
+				Accelerator: "CmdOrCtrl+T",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.NewTab() })
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.toggleSplit"),
+				Accelerator: "CmdOrCtrl+\\",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.ToggleSplit() })
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.toggleSidebar"),
+				Accelerator: "CmdOrCtrl+B",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.SidebarHidden = !app.SidebarHidden })
+					}
+				},
+			},
+			{
+				Label:       t("app.menu.toggleDiff"),
+				Accelerator: "CmdOrCtrl+D",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.ShowDiff = !app.ShowDiff })
+					}
+				},
+			},
+			mygo.Separator(),
+			{Label: t("app.menu.language"), Submenu: []*mygo.MenuItem{
+				{
+					Label: t("app.menu.langSystem"),
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						app.SetLocale("")
+						mygo.App.SetMenu(buildMenu(app, mygo.App.Locale()))
+					},
+				},
+				{
+					Label: t("app.menu.langEn"),
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						app.SetLocale("en")
+						mygo.App.SetMenu(buildMenu(app, "en"))
+					},
+				},
+				{
+					Label: t("app.menu.langZhHans"),
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						app.SetLocale("zh-Hans")
+						mygo.App.SetMenu(buildMenu(app, "zh-Hans"))
+					},
+				},
+			}},
+			{
+				Label:       t("app.menu.settings"),
+				Accelerator: "CmdOrCtrl+,",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.OpenSettings() })
+					}
+				},
+			},
+			{
+				Label: t("app.menu.setupGuide"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.OpenOnboarding() })
+					}
+				},
+			},
+		}},
+		{Role: mygo.RoleWindowMenu},
+	})
+}
+
+func main() {
+	app := coveui.NewApp()
+	if prefsPath, err := config.DefaultPath(); err == nil {
+		if prefs, err := config.Load(prefsPath); err == nil {
+			app.ApplyPreferences(prefsPath, prefs)
+		}
+	}
+	app.EnableLiveRuntime()
+
+	mygo.App.WhenReady(func() {
+		if app.LocaleOverride != "" {
+			mygo.App.SetLocale(app.LocaleOverride)
+		}
+		mygo.App.SetMenu(buildMenu(app, mygo.App.Locale()))
+		_ = mygo.App.Dock.SetIcon(appIconPNG)
+
+		app.Win = mygo.NewWindow(mygo.WindowOptions{
+			Title:                "Cove",
+			Width:                1320,
+			Height:               840,
+			MinWidth:             880,
+			MinHeight:            580,
+			TitleBarStyle:        mygo.TitleBarHiddenInset,
+			TrafficLightPosition: &mygo.Point{X: 16, Y: 14},
+			TitleBarHeight:       40,
+			StateKey:             "cove-main",
+			Content:              ui.View(app.View),
+		})
+		_ = app.Win.SetIcon(appIconPNG)
+		app.Win.OnClosed(func() {
+			app.Close()
+		})
+	})
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

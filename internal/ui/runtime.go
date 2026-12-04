@@ -1,0 +1,980 @@
+package coveui
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/git"
+	"cove/internal/i18n"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+// EnableLiveRuntime attaches the production local CLI runner (claude, codex,
+// agy), probes CLI availability on PATH, strips sample demo fixtures so the
+// desktop app never shows mock data, discovers real Git worktrees, and starts
+// the loopback Hook server. Headless UI tests omit this call.
+func (a *App) EnableLiveRuntime() {
+	a.clearDemoData()
+	if a.Runner == nil {
+		a.Runner = agent.NewExecRunner()
+	}
+	a.RefreshCLIStatus()
+	if a.HookServer == nil {
+		if hs, err := agent.StartHookServer(a.HookPort, a.handleHookEvent); err == nil {
+			a.HookServer = hs
+		}
+	}
+	go func() {
+		if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderAntigravity] = models
+			})
+		}
+	}()
+	go func() {
+		if models, err := agent.FetchCodexModels(); err == nil && len(models) > 0 {
+			a.runOnUI(func() {
+				if a.ProviderModels == nil {
+					a.ProviderModels = map[Provider][]agent.ModelChoice{}
+				}
+				a.ProviderModels[ProviderCodex] = models
+			})
+		}
+	}()
+	for _, r := range a.Repos {
+		if !r.IsDemo {
+			a.syncRealRepoAsync(r)
+		}
+	}
+	for _, th := range a.Threads {
+		if !th.IsDemo {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+	}
+}
+
+// clearDemoData strips any seeded mock repositories and threads so live
+// desktop sessions always reflect real local Git state only.
+func (a *App) clearDemoData() {
+	var realRepos []Repo
+	for _, r := range a.Repos {
+		if !r.IsDemo {
+			realRepos = append(realRepos, r)
+		}
+	}
+	var realThreads []*Thread
+	for _, th := range a.Threads {
+		if !th.IsDemo {
+			realThreads = append(realThreads, th)
+		}
+	}
+	hadDemo := len(realRepos) != len(a.Repos) || len(realThreads) != len(a.Threads)
+	if !hadDemo {
+		return
+	}
+	a.Repos = realRepos
+	a.Threads = realThreads
+	if len(realThreads) > 0 {
+		a.ActiveThreadID = realThreads[0].ID
+		a.Panes = []*ChatPane{
+			{
+				ID:        a.nextID("pane"),
+				Tabs:      []*ChatTab{{ID: a.nextID("tab"), ThreadID: realThreads[0].ID}},
+				ActiveTab: 0,
+			},
+		}
+	} else {
+		a.ActiveThreadID = ""
+		a.Panes = []*ChatPane{
+			{
+				ID:        a.nextID("pane"),
+				Tabs:      []*ChatTab{{ID: a.nextID("tab")}},
+				ActiveTab: 0,
+			},
+		}
+	}
+	a.FocusedPane = 0
+}
+
+// syncRealRepoAsync refreshes local branches and discovers any existing linked
+// Git worktrees for repo on disk without blocking the UI frame.
+func (a *App) syncRealRepoAsync(repo Repo) {
+	go func() {
+		info, err := git.InspectRepo(context.Background(), repo.Path)
+		wts, _ := git.ListWorktrees(context.Background(), repo.Path)
+		a.runOnUI(func() {
+			if err == nil {
+				for i := range a.Repos {
+					if a.Repos[i].ID == repo.ID {
+						a.Repos[i].Name = info.Name
+						a.Repos[i].BaseBranch = info.BaseBranch
+						a.Repos[i].Branches = info.Branches
+						break
+					}
+				}
+			}
+			added := false
+			for _, wt := range wts {
+				if a.hasWorktreePath(wt.Path) {
+					continue
+				}
+				models := a.enabledModels()
+				defModel := models[0]
+				th := &Thread{
+					ID:           a.nextID("th"),
+					RepoID:       repo.ID,
+					Title:        wt.Branch,
+					Branch:       wt.Branch,
+					BaseBranch:   repo.BaseBranch,
+					WorktreePath: wt.Path,
+					Provider:     defModel.Provider,
+					ModelLabel:   defModel.Label,
+					Status:       StatusReady,
+					IsDemo:       false,
+				}
+				a.Threads = append(a.Threads, th)
+				a.refreshThreadDiffsAsync(th, nil, false)
+				added = true
+			}
+			if added {
+				a.savePreferences()
+			}
+		})
+	}()
+}
+
+// refreshRepoWorktrees rescans branches, linked Git worktrees, and active
+// diffs for a repository on demand from the sidebar header.
+func (a *App) refreshRepoWorktrees(c *ui.Context, repo Repo) {
+	if repo.IsDemo {
+		return
+	}
+	a.syncRealRepoAsync(repo)
+	for _, th := range a.Threads {
+		if th.RepoID == repo.ID && !th.IsDemo {
+			a.refreshThreadDiffsAsync(th, nil, false)
+		}
+	}
+}
+
+func (a *App) hasWorktreePath(p string) bool {
+	target := filepath.Clean(expandHome(p))
+	for _, th := range a.Threads {
+		if filepath.Clean(expandHome(th.WorktreePath)) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshModelsForProviderAsync reloads live model catalogs from local CLIs
+// (agy models / Codex models_cache.json) when requested from the model picker.
+func (a *App) refreshModelsForProviderAsync(p Provider) {
+	switch p {
+	case ProviderAntigravity:
+		go func() {
+			if models, err := agent.FetchAntigravityModels(context.Background()); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderAntigravity] = models
+				})
+			}
+		}()
+	case ProviderCodex:
+		go func() {
+			if models, err := agent.FetchCodexModels(); err == nil && len(models) > 0 {
+				a.runOnUI(func() {
+					if a.ProviderModels == nil {
+						a.ProviderModels = map[Provider][]agent.ModelChoice{}
+					}
+					a.ProviderModels[ProviderCodex] = models
+				})
+			}
+		}()
+	}
+}
+
+// RefreshCLIStatus scans PATH for claude, codex, and agy binaries.
+func (a *App) RefreshCLIStatus() {
+	a.CLIStatus = agent.DetectCLIs()
+}
+
+func (a *App) hookPortLabel() string {
+	if a.HookServer == nil {
+		return ""
+	}
+	raw := strings.TrimPrefix(a.HookServer.BaseURL(), "http://")
+	if _, port, err := net.SplitHostPort(raw); err == nil {
+		return port
+	}
+	return a.HookPort
+}
+
+// runOnUI marshals state mutations from background goroutines onto MyGo's UI
+// thread when running live, or serializes them safely in headless tests.
+func (a *App) runOnUI(fn func()) {
+	if a.Win != nil {
+		a.Win.Update(fn)
+		return
+	}
+	a.testMu.Lock()
+	defer a.testMu.Unlock()
+	fn()
+}
+
+func (a *App) currentLocaleTag() string {
+	if a.LocaleOverride != "" {
+		return i18n.Normalize(a.LocaleOverride)
+	}
+	if a.Win != nil {
+		return i18n.Normalize(mygo.App.Locale())
+	}
+	return "en"
+}
+
+func (a *App) notifyDesktop(title, body string) {
+	if a.Win == nil || !mygo.NotificationsSupported() {
+		return
+	}
+	mygo.NewNotification(mygo.NotificationOptions{
+		Title: title,
+		Body:  body,
+	}).Show()
+}
+
+// addLocalRepoDialog opens the native OS folder picker and registers the
+// selected directory as a real local Git repository.
+func (a *App) addLocalRepoDialog(c *ui.Context) {
+	if a.Win == nil {
+		return
+	}
+	title := a.t(c, "sidebar.addRepoTitle")
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.Win,
+			Title:     title,
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		dir := paths[0]
+		info, err := git.InspectRepo(context.Background(), dir)
+		a.runOnUI(func() {
+			if err != nil {
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.repoInvalid", map[string]any{"err": err.Error()})
+				return
+			}
+			repo := a.registerRealRepo(info)
+			a.savePreferences()
+			a.syncRealRepoAsync(repo)
+			tab := a.openBlankTab(a.focusedPane())
+			tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+		})
+	}()
+}
+
+// AddLocalRepo inspects dir as a Git repository and registers it synchronously.
+func (a *App) AddLocalRepo(dir string) (*Repo, error) {
+	info, err := git.InspectRepo(context.Background(), dir)
+	if err != nil {
+		return nil, err
+	}
+	repo := a.registerRealRepo(info)
+	a.savePreferences()
+	return &repo, nil
+}
+
+func (a *App) registerRealRepo(info git.RepoInfo) Repo {
+	// If the workspace only had seeded preview repos, replace them cleanly once
+	// the user attaches their first real repository.
+	allDemo := len(a.Repos) > 0
+	for _, r := range a.Repos {
+		if !r.IsDemo {
+			allDemo = false
+			break
+		}
+	}
+	if allDemo {
+		a.Repos = nil
+		a.Threads = nil
+		a.ActiveThreadID = ""
+		for _, p := range a.Panes {
+			p.Tabs = []*ChatTab{{ID: a.nextID("tab")}}
+			p.ActiveTab = 0
+		}
+	}
+
+	for i, existing := range a.Repos {
+		if existing.Path == info.Root {
+			a.Repos[i].Name = info.Name
+			a.Repos[i].BaseBranch = info.BaseBranch
+			a.Repos[i].Branches = info.Branches
+			a.Repos[i].IsDemo = false
+			return a.Repos[i]
+		}
+	}
+
+	repo := Repo{
+		ID:         a.nextID("repo"),
+		Name:       info.Name,
+		Path:       info.Root,
+		BaseBranch: info.BaseBranch,
+		Branches:   info.Branches,
+		IsDemo:     false,
+	}
+	a.Repos = append([]Repo{repo}, a.Repos...)
+	return repo
+}
+
+func (a *App) repoIndexByID(id string) int {
+	for i, r := range a.Repos {
+		if r.ID == id {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *App) repoByID(id string) *Repo {
+	for i := range a.Repos {
+		if a.Repos[i].ID == id {
+			return &a.Repos[i]
+		}
+	}
+	return nil
+}
+
+func (a *App) repoBranches(r Repo) []string {
+	if len(r.Branches) > 0 {
+		return r.Branches
+	}
+	if r.BaseBranch != "" {
+		return []string{r.BaseBranch}
+	}
+	if a.DefaultBaseBranch != "" {
+		return []string{a.DefaultBaseBranch}
+	}
+	return []string{"main"}
+}
+
+func (a *App) computeWorktreePath(repo Repo, slug string) string {
+	root := strings.TrimSpace(a.WorktreeRoot)
+	if root == "" {
+		return filepath.Join(repo.Path, ".worktrees", slug)
+	}
+	expanded := expandHome(root)
+	repoDir := filepath.Base(repo.Path)
+	if repoDir == "" || repoDir == "." || repoDir == "/" {
+		repoDir = slugifyBranch(repo.Name)
+	}
+	return filepath.Join(expanded, repoDir, slug)
+}
+
+func (a *App) permissionModeOption(prov Provider, mode agent.PermissionMode) agent.PermissionOption {
+	return agent.PermissionOptionFor(agent.Provider(prov), mode)
+}
+
+func (a *App) permissionModeLabel(c *ui.Context, prov Provider, mode agent.PermissionMode) string {
+	opt := a.permissionModeOption(prov, mode)
+	return a.t(c, opt.LabelKey)
+}
+
+// createStandaloneWorktreeAsync creates an isolated Git worktree on disk from
+// the sidebar repo "+" button without waiting for an initial chat prompt.
+func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread) {
+	wtPath := th.WorktreePath
+	branch := th.Branch
+	baseBranch := th.BaseBranch
+	runSetup := a.RunSetupScript
+	go func() {
+		finalBranch, finalWt, logs, err := git.CreateWorktree(context.Background(), repo.Path, baseBranch, branch, wtPath, runSetup)
+		a.runOnUI(func() {
+			th.TerminalLogs = append(th.TerminalLogs, logs...)
+			if err != nil {
+				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
+				return
+			}
+			th.Branch = finalBranch
+			th.WorktreePath = finalWt
+			th.Title = th.shortBranch()
+			a.savePreferences()
+			a.refreshThreadDiffsAsync(th, nil, false)
+		})
+	}()
+}
+
+// startRealWorktreeAndAgent creates an isolated Git worktree in the background
+// and immediately launches the selected CLI agent inside it.
+func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, prompt string) {
+	runSetup := a.RunSetupScript
+	go func() {
+		finalBranch, finalWt, logs, err := git.CreateWorktree(
+			context.Background(),
+			repo.Path,
+			th.WorktreePath,
+			th.Branch,
+			th.BaseBranch,
+			runSetup,
+		)
+		a.runOnUI(func() {
+			th.TerminalLogs = append(th.TerminalLogs, logs...)
+			if err != nil {
+				msg.ThinkingLive = false
+				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.worktreeFailed", map[string]any{"err": err.Error()})
+				th.Status = StatusReady
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
+				return
+			}
+			th.Branch = finalBranch
+			th.WorktreePath = finalWt
+			a.savePreferences()
+			a.launchAgentTurn(th, msg, prompt)
+		})
+	}()
+}
+
+// launchAgentTurn starts a streaming CLI turn for th and updates msg live.
+func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
+	if a.Runner == nil {
+		return
+	}
+	if th.RunHandle != nil {
+		th.RunHandle.Cancel()
+		th.RunHandle = nil
+	}
+
+	th.Status = StatusRunning
+	th.StartedAt = time.Now()
+	th.Elapsed = "0m 00s"
+	msg.ThinkingLive = true
+
+	req := agent.RunRequest{
+		Provider:     agent.Provider(th.Provider),
+		WorktreePath: expandHome(th.WorktreePath),
+		Prompt:       prompt,
+		SessionID:    th.SessionID,
+		Model:        th.ModelID,
+		Effort:       th.Effort,
+		Mode:         th.Mode,
+		ThreadID:     th.ID,
+	}
+	if a.HookServer != nil {
+		req.HookURL = a.HookServer.ThreadURL(th.ID)
+	}
+
+	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
+
+	handle, err := a.Runner.Start(context.Background(), req, func(ev agent.Event) {
+		a.runOnUI(func() {
+			a.applyAgentEvent(th, msg, ev)
+		})
+	})
+	if err != nil {
+		msg.ThinkingLive = false
+		msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
+		th.Status = StatusReady
+		th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
+		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+		return
+	}
+	th.RunHandle = handle
+}
+
+func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
+	if !th.StartedAt.IsZero() {
+		d := time.Since(th.StartedAt).Round(time.Second)
+		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+
+	switch ev.Kind {
+	case agent.EventSession:
+		if ev.SessionID != "" && ev.SessionID != th.SessionID {
+			th.SessionID = ev.SessionID
+			if !th.IsDemo {
+				a.savePreferences()
+			}
+		}
+
+	case agent.EventThinking:
+		if strings.TrimSpace(ev.Text) == "" {
+			return
+		}
+		if msg.Reasoning == nil {
+			msg.Reasoning = &ReasoningBlock{
+				ID:       a.nextID("rs"),
+				Duration: "1s",
+				Open:     false,
+			}
+		}
+		msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
+		if !th.StartedAt.IsZero() {
+			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
+			msg.Reasoning.Duration = fmt.Sprintf("%ds", sec)
+		}
+
+	case agent.EventText:
+		if ev.Text == "" {
+			return
+		}
+		if msg.Text != "" && !strings.HasSuffix(msg.Text, "\n") && !strings.HasPrefix(ev.Text, "\n") && len(ev.Text) > 24 {
+			msg.Text += "\n\n" + ev.Text
+		} else {
+			msg.Text += ev.Text
+		}
+
+	case agent.EventToolStart:
+		if msg.Tools == nil {
+			msg.Tools = &ToolCallGroup{
+				ID:   a.nextID("tg"),
+				Open: true,
+			}
+		}
+		id := ev.ToolID
+		if id == "" {
+			id = a.nextID("tc")
+		}
+		kind := ev.ToolKind
+		if kind == "" {
+			kind = "file"
+		}
+		lbl := ev.ToolLabel
+		if lbl == "" {
+			lbl = "Tool call"
+		}
+		msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+			ID:      id,
+			Kind:    kind,
+			Label:   lbl,
+			Meta:    "running",
+			Running: true,
+			Detail:  ev.ToolDetail,
+		})
+		updateToolGroupLabel(msg.Tools)
+
+	case agent.EventToolEnd:
+		if msg.Tools != nil {
+			var target *ToolCallItem
+			for i := len(msg.Tools.Items) - 1; i >= 0; i-- {
+				it := msg.Tools.Items[i]
+				if ev.ToolID != "" && it.ID == ev.ToolID {
+					target = it
+					break
+				}
+				if target == nil && it.Running {
+					target = it
+				}
+			}
+			if target != nil {
+				target.Running = false
+				if ev.ToolMeta != "" {
+					target.Meta = ev.ToolMeta
+				} else {
+					target.Meta = "done"
+				}
+				if ev.ToolLabel != "" {
+					target.Label = ev.ToolLabel
+				}
+				if ev.ToolDetail != "" {
+					target.Detail = ev.ToolDetail
+				}
+			}
+			updateToolGroupLabel(msg.Tools)
+		}
+
+	case agent.EventApproval:
+		th.Status = StatusWaiting
+		var params []ApprovalParam
+		for _, p := range ev.ApprovalParams {
+			params = append(params, ApprovalParam{Key: p.Key, Value: p.Value})
+		}
+		msg.Approval = &ApprovalCard{
+			ID:             a.nextID("ap"),
+			HookApprovalID: ev.ApprovalID,
+			Risk:           ev.ApprovalRisk,
+			Headline:       ev.ApprovalHeadline,
+			Note:           ev.ApprovalNote,
+			Params:         params,
+			State:          ApprovalPending,
+		}
+		if a.NotifyApproval {
+			a.notifyDesktop("Cove · Approval required", ev.ApprovalHeadline)
+		}
+
+	case agent.EventLog:
+		if ev.Text != "" {
+			th.TerminalLogs = append(th.TerminalLogs, ev.Text)
+			if len(th.TerminalLogs) > 300 {
+				th.TerminalLogs = th.TerminalLogs[len(th.TerminalLogs)-300:]
+			}
+		}
+
+	case agent.EventError:
+		if ev.Err != "" {
+			if msg.Text != "" {
+				msg.Text += "\n\n"
+			}
+			msg.Text += "**Error:** `" + ev.Err + "`"
+			th.TerminalLogs = append(th.TerminalLogs, "✕ "+ev.Err)
+			a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
+		}
+
+	case agent.EventDone:
+		msg.ThinkingLive = false
+		th.RunHandle = nil
+		if msg.Tools != nil {
+			for _, it := range msg.Tools.Items {
+				if it.Running {
+					it.Running = false
+					it.Meta = "done"
+				}
+			}
+			updateToolGroupLabel(msg.Tools)
+		}
+		if th.Status == StatusRunning {
+			th.Status = StatusReady
+		}
+		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("✓ %s turn finished (%s)", th.ModelLabel, th.Elapsed))
+		if !th.IsDemo {
+			a.savePreferences()
+			a.refreshThreadDiffsAsync(th, msg, false)
+		}
+		if a.NotifyComplete {
+			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
+				"model": th.ModelLabel,
+				"title": th.Title,
+			}))
+		}
+	}
+}
+
+func updateToolGroupLabel(g *ToolCallGroup) {
+	if g == nil {
+		return
+	}
+	running := 0
+	for _, it := range g.Items {
+		if it.Running {
+			running++
+		}
+	}
+	n := len(g.Items)
+	if running > 0 {
+		if n == 1 {
+			g.Label = "Using 1 tool"
+		} else {
+			g.Label = fmt.Sprintf("Using %d tools", n)
+		}
+		return
+	}
+	if n == 1 {
+		g.Label = "Used 1 tool"
+	} else {
+		g.Label = fmt.Sprintf("Used %d tools", n)
+	}
+}
+
+func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
+	if th.RunHandle != nil {
+		th.RunHandle.Cancel()
+		th.RunHandle = nil
+	}
+	if m != nil {
+		m.ThinkingLive = false
+		if m.Tools != nil {
+			for _, it := range m.Tools.Items {
+				if it.Running {
+					it.Running = false
+					it.Meta = "stopped"
+				}
+			}
+			updateToolGroupLabel(m.Tools)
+		}
+	}
+	th.Status = StatusReady
+	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t(c, "reply.agentStopped"))
+	if !th.IsDemo {
+		a.savePreferences()
+	}
+}
+
+// refreshThreadDiffsAsync re-reads Git status & diffs for a real worktree and
+// updates both the right-hand Changes inspector and the inline review card.
+func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify bool) {
+	if th == nil || th.IsDemo {
+		return
+	}
+	wtPath := th.WorktreePath
+	baseBranch := th.BaseBranch
+	go func() {
+		changes, err := git.StatusAndDiffs(context.Background(), wtPath, baseBranch)
+		if err != nil {
+			if notify {
+				a.runOnUI(func() {
+					a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
+				})
+			}
+			return
+		}
+		a.runOnUI(func() {
+			files := make([]*DiffFile, 0, len(changes))
+			for _, ch := range changes {
+				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+			}
+			th.Files = files
+			if attachToMsg != nil && len(files) > 0 && attachToMsg.InlineDiff == nil {
+				attachToMsg.InlineDiff = &InlineDiffBlock{}
+			}
+		})
+	}()
+}
+
+func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, push bool) {
+	if th == nil {
+		return
+	}
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		msg = th.Title
+	}
+	if th.IsDemo {
+		if push {
+			c.Toast(a.tf(c, "toast.committed", map[string]any{"branch": th.Branch}))
+		} else {
+			c.Toast(a.tf(c, "toast.committedLocal", map[string]any{"branch": th.Branch}))
+		}
+		return
+	}
+	wt := th.WorktreePath
+	branch := th.Branch
+	go func() {
+		summary, err := git.Commit(context.Background(), wt, branch, msg, push)
+		a.runOnUI(func() {
+			if err != nil {
+				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
+				return
+			}
+			th.TerminalLogs = append(th.TerminalLogs, "✓ "+summary)
+			a.pendingToast = summary
+			a.refreshThreadDiffsAsync(th, nil, false)
+		})
+	}()
+}
+
+func (a *App) openThreadInIDE(c *ui.Context, th *Thread) {
+	if th == nil || th.IsDemo {
+		return
+	}
+	if err := git.OpenInEditor(a.ExternalEditor, th.WorktreePath); err != nil {
+		c.Toast(a.tf(c, "toast.editorError", map[string]any{"err": err.Error()}))
+	}
+}
+
+func (a *App) handleHookEvent(ev agent.HookEvent) {
+	a.runOnUI(func() {
+		th := a.threadByID(ev.ThreadID)
+		if th == nil {
+			th = a.activeThread()
+		}
+		if th == nil {
+			return
+		}
+		locale := a.currentLocaleTag()
+
+		switch strings.ToLower(ev.EventName) {
+		case "pretooluse":
+			headline := ev.Command
+			if headline == "" {
+				headline = "Tool · " + ev.ToolName
+			} else {
+				headline = "Run " + headline
+			}
+			th.Status = StatusWaiting
+			th.Messages = append(th.Messages, &Message{
+				ID:   a.nextID("msg-hook"),
+				Text: i18n.T(locale, "reply.hookPushPrompt"),
+				Approval: &ApprovalCard{
+					ID:             a.nextID("ap"),
+					HookApprovalID: ev.ApprovalID,
+					Risk:           "high",
+					Headline:       headline,
+					Note:           i18n.T(locale, "reply.hookPushNote"),
+					Params: []ApprovalParam{
+						{Key: "Worktree", Value: th.WorktreePath},
+						{Key: "Branch", Value: th.Branch},
+						{Key: "Hook", Value: ev.EventName + " · " + ev.ToolName},
+					},
+					State: ApprovalPending,
+				},
+			})
+			a.pendingToast = i18n.Tf(locale, "toast.hookWaiting", map[string]any{"title": th.Title})
+			if a.NotifyApproval {
+				a.notifyDesktop("Cove · Approval required", headline)
+			}
+
+		case "stop":
+			if th.Status == StatusRunning {
+				th.Status = StatusReady
+			}
+			a.refreshThreadDiffsAsync(th, nil, false)
+			if a.NotifyComplete {
+				a.notifyDesktop("Cove · "+th.ModelLabel, th.Title)
+			}
+
+		default:
+			msg := ev.Message
+			if msg == "" {
+				msg = ev.Command
+			}
+			if msg != "" {
+				th.TerminalLogs = append(th.TerminalLogs, "[hook] "+msg)
+				a.pendingToast = i18n.Tf(locale, "reply.hookNotification", map[string]any{
+					"event": ev.EventName,
+					"msg":   msg,
+				})
+			}
+		}
+	})
+}
+
+func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
+	if th == nil {
+		return
+	}
+	th.TerminalLogs = append(th.TerminalLogs, "$ "+cmdLine)
+	if th.IsDemo || a.Runner == nil {
+		th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0 (in "+th.WorktreePath+")")
+		return
+	}
+	wt := expandHome(th.WorktreePath)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", cmdLine)
+		cmd.Dir = wt
+		out, err := cmd.CombinedOutput()
+		a.runOnUI(func() {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if line != "" {
+					th.TerminalLogs = append(th.TerminalLogs, line)
+				}
+			}
+			if err != nil {
+				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
+			} else {
+				th.TerminalLogs = append(th.TerminalLogs, "✓ exited 0")
+			}
+			a.refreshThreadDiffsAsync(th, nil, false)
+		})
+	}()
+}
+
+// removeRealWorktreeAsync cleans up the Git worktree & branch on disk for non-demo threads.
+func (a *App) removeRealWorktreeAsync(repo *Repo, th *Thread) {
+	if th == nil || th.IsDemo || repo == nil {
+		return
+	}
+	repoRoot := repo.Path
+	wtPath := th.WorktreePath
+	branch := th.Branch
+	go func() {
+		_ = git.RemoveWorktree(context.Background(), repoRoot, wtPath, branch)
+	}()
+}
+
+// isCLIInstalled reports whether provider's binary was found on PATH (defaults
+// to true when CLI detection has not been populated in headless tests).
+func (a *App) isCLIInstalled(p Provider) (known bool, installed bool) {
+	if len(a.CLIStatus) == 0 {
+		return false, true
+	}
+	st, ok := a.CLIStatus[agent.Provider(p)]
+	if !ok {
+		return false, true
+	}
+	return true, st.Installed
+}
+
+// ensureSavedReposRemoved helper used when keeping slices clean.
+func removeRepoByID(repos []Repo, id string) []Repo {
+	return slices.DeleteFunc(repos, func(r Repo) bool { return r.ID == id })
+}
+
+// ensureAgentTUI launches (or restarts) the interactive CLI TUI inside a
+// dedicated libghostty-vt PTY for th, resuming th.SessionID when present.
+func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
+	if th == nil {
+		return
+	}
+	if restart && th.AgentTerm != nil {
+		th.AgentTerm.Close()
+		th.AgentTerm = nil
+	}
+
+	req := agent.RunRequest{
+		Provider:     agent.Provider(th.Provider),
+		WorktreePath: expandHome(th.WorktreePath),
+		SessionID:    th.SessionID,
+		Model:        th.ModelID,
+		Effort:       th.Effort,
+		Mode:         th.Mode,
+		ThreadID:     th.ID,
+	}
+
+	// Always compute the human-readable launch command so fallback/preview mode
+	// shows the exact CLI invocation (including --resume / --conversation).
+	previewSpec, _ := agent.BuildInteractiveCommand(req, false)
+	th.AgentTermCmd = previewSpec.Display
+
+	if th.AgentTerm != nil || a.openAgentTerminal == nil {
+		return
+	}
+
+	// Cancel any active headless stream turn before attaching interactive TUI to
+	// avoid two processes mutating the same session/worktree concurrently.
+	if th.RunHandle != nil {
+		th.RunHandle.Cancel()
+		th.RunHandle = nil
+	}
+
+	resolvedSpec, err := agent.BuildInteractiveCommand(req, true)
+	if err != nil {
+		th.AgentTermErr = err.Error()
+		c.Toast(a.tf(c, "toast.tuiError", map[string]any{"err": err.Error()}))
+		return
+	}
+
+	var env []string
+	if a.HookServer != nil {
+		env = append(env,
+			"COVE_HOOK_URL="+a.HookServer.ThreadURL(th.ID),
+			"COVE_THREAD_ID="+th.ID,
+		)
+	}
+
+	term, err := a.openAgentTerminal(th.WorktreePath, resolvedSpec.Command, env)
+	if err != nil {
+		th.AgentTermErr = err.Error()
+		c.Toast(a.tf(c, "toast.tuiError", map[string]any{"err": err.Error()}))
+		return
+	}
+	th.AgentTerm = term
+	th.AgentTermErr = ""
+	th.TerminalLogs = append(th.TerminalLogs, "$ "+resolvedSpec.Display)
+}

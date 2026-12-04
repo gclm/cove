@@ -1,0 +1,536 @@
+// Package git provides pure-Go wrappers around the local git CLI for
+// Cove's isolated worktree lifecycle, live diff inspection, commit/push,
+// and external editor launching.
+package git
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// RepoInfo describes a validated local Git repository.
+type RepoInfo struct {
+	Root       string
+	Name       string
+	BaseBranch string
+	Branches   []string
+}
+
+// WorktreeInfo describes one linked Git worktree returned by `git worktree list`.
+type WorktreeInfo struct {
+	Path   string
+	Branch string
+}
+
+// ListWorktrees returns all linked (non-main) Git worktrees attached to repoRoot.
+func ListWorktrees(ctx context.Context, repoRoot string) ([]WorktreeInfo, error) {
+	root := expandHome(repoRoot)
+	out, err := runGit(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		canonicalRoot = filepath.Clean(root)
+	}
+
+	var res []WorktreeInfo
+	var curPath, curBranch string
+	flush := func() {
+		if curPath == "" {
+			return
+		}
+		canon, err := filepath.EvalSymlinks(curPath)
+		if err != nil {
+			canon = filepath.Clean(curPath)
+		}
+		// Skip the main repository checkout; only surface isolated task worktrees.
+		if canon != canonicalRoot {
+			if curBranch == "" {
+				curBranch = filepath.Base(curPath)
+			}
+			res = append(res, WorktreeInfo{Path: curPath, Branch: curBranch})
+		}
+		curPath, curBranch = "", ""
+	}
+
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, "worktree ") {
+			curPath = strings.TrimPrefix(line, "worktree ")
+		} else if strings.HasPrefix(line, "branch ") {
+			ref := strings.TrimPrefix(line, "branch ")
+			curBranch = strings.TrimPrefix(ref, "refs/heads/")
+		}
+	}
+	flush()
+	return res, nil
+}
+
+// FileChange captures old and new file contents for Cove's native DiffView.
+type FileChange struct {
+	Name       string
+	Path       string
+	ChangeKind string // "A", "M", "D"
+	OldContent string
+	NewContent string
+}
+
+const maxDiffFileBytes = 512 * 1024
+
+// InspectRepo validates that dir is inside a local Git repository and returns
+// its root path, display name, default branch, and local branches.
+func InspectRepo(ctx context.Context, dir string) (RepoInfo, error) {
+	abs, err := filepath.Abs(expandHome(dir))
+	if err != nil {
+		return RepoInfo{}, err
+	}
+	rootOut, err := runGit(ctx, abs, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return RepoInfo{}, fmt.Errorf("not a git repository: %w", err)
+	}
+	root := strings.TrimSpace(rootOut)
+	name := repoDisplayName(ctx, root)
+	base := detectBaseBranch(ctx, root)
+	branches := listBranches(ctx, root, base)
+
+	return RepoInfo{
+		Root:       root,
+		Name:       name,
+		BaseBranch: base,
+		Branches:   branches,
+	}, nil
+}
+
+func repoDisplayName(ctx context.Context, root string) string {
+	remote, err := runGit(ctx, root, "remote", "get-url", "origin")
+	if err == nil {
+		if parsed := parseOwnerRepo(strings.TrimSpace(remote)); parsed != "" {
+			return parsed
+		}
+	}
+	return filepath.Base(root)
+}
+
+func parseOwnerRepo(remote string) string {
+	remote = strings.TrimSuffix(remote, ".git")
+	if idx := strings.Index(remote, ":"); strings.HasPrefix(remote, "git@") && idx > 0 {
+		p := strings.Trim(remote[idx+1:], "/")
+		if strings.Count(p, "/") >= 1 {
+			parts := strings.Split(p, "/")
+			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+		}
+	}
+	if idx := strings.Index(remote, "://"); idx >= 0 {
+		rest := remote[idx+3:]
+		parts := strings.Split(strings.Trim(rest, "/"), "/")
+		if len(parts) >= 3 {
+			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+		}
+	}
+	return ""
+}
+
+func detectBaseBranch(ctx context.Context, root string) string {
+	if out, err := runGit(ctx, root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		b := strings.TrimPrefix(strings.TrimSpace(out), "origin/")
+		if b != "" {
+			return b
+		}
+	}
+	if out, err := runGit(ctx, root, "branch", "--show-current"); err == nil {
+		if b := strings.TrimSpace(out); b != "" {
+			return b
+		}
+	}
+	for _, cand := range []string{"main", "master"} {
+		if _, err := runGit(ctx, root, "rev-parse", "--verify", cand); err == nil {
+			return cand
+		}
+	}
+	return "main"
+}
+
+func listBranches(ctx context.Context, root, base string) []string {
+	out, err := runGit(ctx, root, "branch", "--format=%(refname:short)")
+	if err != nil {
+		return []string{base}
+	}
+	seen := map[string]bool{}
+	var res []string
+	if base != "" {
+		seen[base] = true
+		res = append(res, base)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		b := strings.TrimSpace(line)
+		if b == "" || seen[b] {
+			continue
+		}
+		seen[b] = true
+		res = append(res, b)
+	}
+	if len(res) == 0 {
+		return []string{"main"}
+	}
+	return res
+}
+
+// CreateWorktree creates an isolated Git worktree on a new branch forked from
+// baseBranch, optionally symlinks .env files and executes setup.sh. If the
+// requested branch or worktree directory already exists, it picks a unique
+// non-colliding suffix and returns the actual (branch, worktreePath) created.
+func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBranch string, runSetup bool) (string, string, []string, error) {
+	root := expandHome(repoRoot)
+	wt := expandHome(worktreePath)
+	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
+		return branch, wt, nil, fmt.Errorf("create worktree parent: %w", err)
+	}
+
+	// Ensure neither the local branch name nor the target worktree directory
+	// collides with an existing worktree (common when prompts share a slug).
+	finalBranch, finalWt := resolveUniqueBranchAndPath(ctx, root, branch, wt)
+
+	startPoint := resolveStartPoint(ctx, root, baseBranch)
+	var logs []string
+	var args []string
+	if startPoint != "" {
+		args = []string{"worktree", "add", "-b", finalBranch, finalWt, startPoint}
+	} else {
+		// Unborn repository (no commits yet): create an orphan worktree explicitly.
+		args = []string{"worktree", "add", "--orphan", "-b", finalBranch, finalWt}
+	}
+	logs = append(logs, "[worktree] git "+strings.Join(args, " "))
+	if out, err := runGit(ctx, root, args...); err != nil {
+		return finalBranch, finalWt, logs, fmt.Errorf("git worktree add: %w (%s)", err, strings.TrimSpace(out))
+	}
+
+	if runSetup {
+		// Symlink common untracked env files into the new worktree like Orca.
+		for _, envName := range []string{".env", ".env.local"} {
+			src := filepath.Join(root, envName)
+			dst := filepath.Join(finalWt, envName)
+			if st, err := os.Stat(src); err == nil && !st.IsDir() {
+				if _, err := os.Lstat(dst); os.IsNotExist(err) {
+					if err := os.Symlink(src, dst); err == nil {
+						logs = append(logs, fmt.Sprintf("[setup] linked %s -> %s", envName, dst))
+					}
+				}
+			}
+		}
+
+		for _, scriptRel := range []string{".cove/setup.sh", ".orca/setup.sh", "setup.sh"} {
+			script := filepath.Join(finalWt, scriptRel)
+			if st, err := os.Stat(script); err == nil && !st.IsDir() {
+				setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				cmd := exec.CommandContext(setupCtx, "/bin/sh", script)
+				cmd.Dir = finalWt
+				out, err := cmd.CombinedOutput()
+				cancel()
+				if err != nil {
+					logs = append(logs, fmt.Sprintf("[setup] %s failed: %v", scriptRel, err))
+				} else {
+					logs = append(logs, fmt.Sprintf("[setup] ran %s", scriptRel))
+					if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
+						logs = append(logs, trimmed)
+					}
+				}
+				break
+			}
+		}
+	}
+
+	return finalBranch, finalWt, logs, nil
+}
+
+func resolveUniqueBranchAndPath(ctx context.Context, root, branch, wt string) (string, string) {
+	pathExists := func(p string) bool {
+		_, err := os.Lstat(p)
+		return err == nil
+	}
+	if !branchExists(ctx, root, branch) && !pathExists(wt) {
+		return branch, wt
+	}
+	for i := 2; i <= 99; i++ {
+		suf := fmt.Sprintf("-%d", i)
+		candBranch := branch + suf
+		candWt := wt + suf
+		if !branchExists(ctx, root, candBranch) && !pathExists(candWt) {
+			return candBranch, candWt
+		}
+	}
+	suf := fmt.Sprintf("-%d", time.Now().Unix()%100000)
+	return branch + suf, wt + suf
+}
+
+func branchExists(ctx context.Context, root, branch string) bool {
+	_, err := runGit(ctx, root, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
+func resolveStartPoint(ctx context.Context, root, baseBranch string) string {
+	candidates := []string{}
+	if baseBranch != "" {
+		candidates = append(candidates, baseBranch, "origin/"+baseBranch)
+	}
+	candidates = append(candidates, "HEAD")
+	for _, ref := range candidates {
+		if _, err := runGit(ctx, root, "rev-parse", "--verify", ref); err == nil {
+			return ref
+		}
+	}
+	return ""
+}
+
+// RemoveWorktree removes a worktree directory and best-effort deletes its branch.
+func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branch string) error {
+	root := expandHome(repoRoot)
+	wt := expandHome(worktreePath)
+
+	if _, err := runGit(ctx, root, "worktree", "remove", "--force", wt); err != nil {
+		if rmErr := os.RemoveAll(wt); rmErr != nil && !os.IsNotExist(rmErr) {
+			return fmt.Errorf("remove worktree dir: %w", rmErr)
+		}
+		_, _ = runGit(ctx, root, "worktree", "prune")
+	}
+	if branch != "" {
+		_, _ = runGit(ctx, root, "branch", "-D", branch)
+	}
+	return nil
+}
+
+// StatusAndDiffs inspects both committed branch changes (relative to baseBranch)
+// and uncommitted working tree edits in worktreePath, returning full old/new
+// text for each changed file so Cove's native DiffView can render live diffs.
+func StatusAndDiffs(ctx context.Context, worktreePath, baseBranch string) ([]FileChange, error) {
+	wt := expandHome(worktreePath)
+	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("worktree directory not found: %s", wt)
+	}
+
+	// Determine comparison base: prefer merge-base with baseBranch so committed
+	// agent work on the task branch also appears in the Changes inspector.
+	compareRef := "HEAD"
+	if baseBranch != "" {
+		if mb, err := runGit(ctx, wt, "merge-base", "HEAD", baseBranch); err == nil && strings.TrimSpace(mb) != "" {
+			compareRef = strings.TrimSpace(mb)
+		} else if mb, err := runGit(ctx, wt, "merge-base", "HEAD", "origin/"+baseBranch); err == nil && strings.TrimSpace(mb) != "" {
+			compareRef = strings.TrimSpace(mb)
+		}
+	}
+
+	kindByPath := map[string]string{}
+	var order []string
+	record := func(p, kind string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, exists := kindByPath[p]; !exists {
+			order = append(order, p)
+		}
+		kindByPath[p] = kind
+	}
+
+	// 1. Committed + staged + unstaged tracked changes vs compareRef.
+	if diffOut, err := runGit(ctx, wt, "diff", "--name-status", compareRef); err == nil {
+		for _, line := range strings.Split(diffOut, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			fields := strings.Split(line, "\t")
+			if len(fields) < 2 {
+				continue
+			}
+			status := fields[0]
+			path := fields[len(fields)-1]
+			switch {
+			case strings.HasPrefix(status, "A"):
+				record(path, "A")
+			case strings.HasPrefix(status, "D"):
+				record(path, "D")
+			default:
+				record(path, "M")
+			}
+		}
+	}
+
+	// 2. Untracked and working-tree status entries (handles fresh repos & new files).
+	if statusOut, err := runGit(ctx, wt, "status", "--porcelain=v1", "-uall"); err == nil {
+		for _, line := range strings.Split(statusOut, "\n") {
+			if len(line) < 4 {
+				continue
+			}
+			xy := line[:2]
+			path := strings.TrimSpace(line[3:])
+			if idx := strings.Index(path, " -> "); idx >= 0 {
+				path = path[idx+4:]
+			}
+			path = strings.Trim(path, `"`)
+			if xy == "??" || strings.Contains(xy, "A") {
+				if _, exists := kindByPath[path]; !exists {
+					record(path, "A")
+				}
+			} else if strings.Contains(xy, "D") {
+				record(path, "D")
+			} else {
+				record(path, "M")
+			}
+		}
+	}
+
+	var changes []FileChange
+	for _, rel := range order {
+		kind := kindByPath[rel]
+		var oldText, newText string
+
+		if kind != "A" {
+			if out, err := runGit(ctx, wt, "show", compareRef+":"+rel); err == nil {
+				oldText = sanitizeTextContent(out)
+			}
+		}
+		if kind != "D" {
+			full := filepath.Join(wt, rel)
+			if raw, err := os.ReadFile(full); err == nil {
+				newText = sanitizeBytesContent(raw)
+			}
+		}
+
+		changes = append(changes, FileChange{
+			Name:       filepath.Base(rel),
+			Path:       rel,
+			ChangeKind: kind,
+			OldContent: oldText,
+			NewContent: newText,
+		})
+	}
+	return changes, nil
+}
+
+func sanitizeTextContent(s string) string {
+	return sanitizeBytesContent([]byte(s))
+}
+
+func sanitizeBytesContent(b []byte) string {
+	if len(b) > maxDiffFileBytes {
+		return fmt.Sprintf("[file truncated: %d bytes]\n", len(b)) + string(b[:4096])
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return "[binary file]"
+	}
+	return string(b)
+}
+
+// Commit stages all working-tree changes, commits if needed, and optionally
+// pushes to origin/<branch> when push is true and an origin remote exists.
+func Commit(ctx context.Context, worktreePath, branch, message string, push bool) (string, error) {
+	wt := expandHome(worktreePath)
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "chore: update " + branch
+	}
+	if _, err := runGit(ctx, wt, "add", "-A"); err != nil {
+		return "", fmt.Errorf("git add: %w", err)
+	}
+	status, err := runGit(ctx, wt, "status", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	committed := false
+	if strings.TrimSpace(status) != "" {
+		if out, err := runGit(ctx, wt, "commit", "-m", message); err != nil {
+			return "", fmt.Errorf("git commit: %w (%s)", err, strings.TrimSpace(out))
+		}
+		committed = true
+	}
+
+	if !push {
+		if committed {
+			return "Committed to " + branch, nil
+		}
+		return "Working tree clean", nil
+	}
+
+	if _, err := runGit(ctx, wt, "remote", "get-url", "origin"); err != nil {
+		if committed {
+			return "Committed locally (no origin remote configured)", nil
+		}
+		return "Working tree clean (no origin remote configured)", nil
+	}
+	if out, err := runGit(ctx, wt, "push", "-u", "origin", branch); err != nil {
+		return "", fmt.Errorf("git push: %w (%s)", err, strings.TrimSpace(out))
+	}
+	return "Pushed to origin/" + branch, nil
+}
+
+// CommitAndPush stages all working-tree changes, commits if needed, and pushes
+// to origin/<branch> when an origin remote is configured.
+func CommitAndPush(ctx context.Context, worktreePath, branch, message string) (string, error) {
+	return Commit(ctx, worktreePath, branch, message, true)
+}
+
+// OpenInEditor opens path in VS Code (0), Cursor (1), or Zed (2).
+func OpenInEditor(editorIdx int, path string) error {
+	target := expandHome(path)
+	var cli, appName string
+	switch editorIdx {
+	case 1:
+		cli, appName = "cursor", "Cursor"
+	case 2:
+		cli, appName = "zed", "Zed"
+	default:
+		cli, appName = "code", "Visual Studio Code"
+	}
+	if bin, err := exec.LookPath(cli); err == nil {
+		return exec.Command(bin, target).Start()
+	}
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", "-a", appName, target).Start()
+	}
+	return fmt.Errorf("editor CLI %q not found in PATH", cli)
+}
+
+func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	// Prevent git from blocking on interactive credential/editor prompts inside GUI background tasks.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg != "" {
+			return stdout.String(), fmt.Errorf("%w: %s", err, msg)
+		}
+		return stdout.String(), err
+	}
+	return stdout.String(), nil
+}
+
+func expandHome(p string) string {
+	if !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(home, p[2:])
+}

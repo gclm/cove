@@ -1,0 +1,338 @@
+// Package agent provides pure-Go streaming runners for local CLI coding agents
+// (Claude Code, OpenAI Codex, and Antigravity), CLI binary detection, and a
+// loopback HTTP hook server for Orca-style permission and completion events.
+package agent
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+)
+
+// Provider identifies a supported local CLI coding agent.
+type Provider string
+
+const (
+	ProviderClaude      Provider = "claude"
+	ProviderCodex       Provider = "codex"
+	ProviderAntigravity Provider = "antigravity"
+)
+
+// EventKind classifies a normalized streaming event emitted by an agent turn.
+type EventKind int
+
+const (
+	EventSession EventKind = iota
+	EventThinking
+	EventText
+	EventToolStart
+	EventToolEnd
+	EventApproval
+	EventLog
+	EventDone
+	EventError
+)
+
+// ApprovalParam is one key-value pair rendered inside an inline ApprovalCard.
+type ApprovalParam struct {
+	Key   string
+	Value string
+}
+
+// Event is a normalized streaming message delivered from an agent runner or hook.
+type Event struct {
+	Kind             EventKind
+	SessionID        string
+	Text             string
+	ToolID           string
+	ToolKind         string // "file", "search", "edit"
+	ToolLabel        string
+	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
+	ToolDetail       string
+	ApprovalID       string
+	ApprovalHeadline string
+	ApprovalRisk     string // "high", "medium", "low"
+	ApprovalNote     string
+	ApprovalParams   []ApprovalParam
+	Err              string
+}
+
+// RunRequest describes one prompt turn to execute inside a worktree.
+type RunRequest struct {
+	Provider     Provider
+	WorktreePath string
+	Prompt       string
+	SessionID    string
+	Model        string
+	Effort       string // "", "low", "medium", "high", "xhigh", "max"
+	Mode         PermissionMode
+	HookURL      string
+	ThreadID     string
+}
+
+// RunHandle controls an active background agent process.
+type RunHandle struct {
+	cancel func()
+	done   chan struct{}
+}
+
+// Cancel terminates the running agent process group immediately.
+func (h *RunHandle) Cancel() {
+	if h != nil && h.cancel != nil {
+		h.cancel()
+	}
+}
+
+// Done closes when the agent turn has finished and all events have been emitted.
+func (h *RunHandle) Done() <-chan struct{} {
+	if h == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return h.done
+}
+
+// Runner starts a streaming agent turn in the background.
+type Runner interface {
+	Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error)
+}
+
+// CLIStatus reports whether a local CLI binary is available on PATH.
+type CLIStatus struct {
+	Provider  Provider
+	Binary    string
+	Installed bool
+	Path      string
+}
+
+// BinaryName returns the executable name for a provider.
+func BinaryName(p Provider) string {
+	switch p {
+	case ProviderCodex:
+		return "codex"
+	case ProviderAntigravity:
+		return "agy"
+	default:
+		return "claude"
+	}
+}
+
+// DetectCLIs checks PATH for all supported local agent CLIs.
+func DetectCLIs() map[Provider]CLIStatus {
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity}
+	out := make(map[Provider]CLIStatus, len(providers))
+	for _, p := range providers {
+		bin := BinaryName(p)
+		path, err := exec.LookPath(bin)
+		out[p] = CLIStatus{
+			Provider:  p,
+			Binary:    bin,
+			Installed: err == nil && path != "",
+			Path:      path,
+		}
+	}
+	return out
+}
+
+// ExecRunner spawns real local claude, codex, or agy subprocesses with
+// process-group isolation and streams normalized Events via NDJSON stdout.
+type ExecRunner struct{}
+
+// NewExecRunner creates a production Runner backed by local CLI binaries.
+func NewExecRunner() *ExecRunner {
+	return &ExecRunner{}
+}
+
+// Start launches the provider CLI in req.WorktreePath and streams events until
+// the process exits or handle.Cancel() is invoked.
+func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
+	bin := BinaryName(req.Provider)
+	binPath, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, fmt.Errorf("%s CLI not found in PATH", bin)
+	}
+
+	var args []string
+	var parser func(line string, emit func(Event))
+	switch req.Provider {
+	case ProviderCodex:
+		args = buildCodexArgs(req)
+		parser = newCodexParser()
+	case ProviderAntigravity:
+		args = buildAntigravityArgs(req)
+		parser = newAntigravityParser()
+	default:
+		args = buildClaudeArgs(req)
+		parser = newClaudeParser()
+	}
+
+	return startSubprocess(ctx, binPath, args, req, parser, onEvent)
+}
+
+func startSubprocess(
+	ctx context.Context,
+	binPath string,
+	args []string,
+	req RunRequest,
+	parseLine func(line string, emit func(Event)),
+	onEvent func(Event),
+) (*RunHandle, error) {
+	runCtx, cancelCtx := context.WithCancel(ctx)
+	cmd := exec.Command(binPath, args...)
+	if req.WorktreePath != "" {
+		if st, err := os.Stat(req.WorktreePath); err == nil && st.IsDir() {
+			cmd.Dir = req.WorktreePath
+		}
+	}
+	env := os.Environ()
+	if req.HookURL != "" {
+		env = append(env, "COVE_HOOK_URL="+req.HookURL)
+	}
+	if req.ThreadID != "" {
+		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
+	}
+	cmd.Env = env
+	configureProcGroup(cmd)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancelCtx()
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		cancelCtx()
+		return nil, err
+	}
+
+	if err := cmd.Start(); err != nil {
+		cancelCtx()
+		return nil, err
+	}
+
+	var cancelOnce sync.Once
+	killAll := func() {
+		cancelOnce.Do(func() {
+			cancelCtx()
+			killProcGroup(cmd)
+		})
+	}
+
+	// Ensure parent context cancellation also terminates the entire process group.
+	stopWatch := context.AfterFunc(runCtx, killAll)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		defer stopWatch()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		var stderrLines []string
+		var stderrMu sync.Mutex
+
+		go func() {
+			defer wg.Done()
+			scanLines(stdout, func(line string) {
+				if onEvent != nil {
+					parseLine(line, onEvent)
+				}
+			})
+		}()
+
+		go func() {
+			defer wg.Done()
+			scanLines(stderr, func(line string) {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					return
+				}
+				stderrMu.Lock()
+				if len(stderrLines) < 20 {
+					stderrLines = append(stderrLines, trimmed)
+				}
+				stderrMu.Unlock()
+				if onEvent != nil {
+					onEvent(Event{Kind: EventLog, Text: trimmed})
+				}
+			})
+		}()
+
+		wg.Wait()
+		waitErr := cmd.Wait()
+
+		if onEvent != nil {
+			if waitErr != nil && runCtx.Err() == nil {
+				msg := waitErr.Error()
+				stderrMu.Lock()
+				if summary := summarizeStderr(stderrLines); summary != "" {
+					msg = summary
+				}
+				stderrMu.Unlock()
+				onEvent(Event{Kind: EventError, Err: msg})
+			}
+			onEvent(Event{Kind: EventDone})
+		}
+	}()
+
+	return &RunHandle{
+		cancel: killAll,
+		done:   done,
+	}, nil
+}
+
+// scanLines reads arbitrarily long NDJSON lines (up to 4 MB per line) without
+// hitting bufio.Scanner's default 64 KB token ceiling on large tool outputs.
+func scanLines(r io.Reader, handle func(string)) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		handle(sc.Text())
+	}
+}
+
+// classifyToolKind maps tool names across Claude, Codex, and Antigravity into
+// Cove's three UI icon kinds ("file", "search", "edit").
+func classifyToolKind(name string) string {
+	n := strings.ToLower(name)
+	switch {
+	case strings.Contains(n, "edit") || strings.Contains(n, "write") || strings.Contains(n, "patch") || strings.Contains(n, "replace") || strings.Contains(n, "create"):
+		return "edit"
+	case strings.Contains(n, "search") || strings.Contains(n, "grep") || strings.Contains(n, "glob") || strings.Contains(n, "find") || strings.Contains(n, "bash") || strings.Contains(n, "command") || strings.Contains(n, "exec") || strings.Contains(n, "shell"):
+		return "search"
+	default:
+		return "file"
+	}
+}
+
+// summarizeStderr extracts the most informative error line(s) from CLI stderr,
+// avoiding Clap/flag-parser footers like "For more information, try '--help'."
+func summarizeStderr(lines []string) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	for _, l := range lines {
+		low := strings.ToLower(l)
+		if strings.Contains(low, "error:") || strings.Contains(low, "fatal:") {
+			return l
+		}
+	}
+	n := min(len(lines), 3)
+	return strings.Join(lines[:n], " | ")
+}
+
+func truncateLine(s string, maxLen int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen]) + "…"
+}

@@ -1,0 +1,18 @@
+# OS & editor junk
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Build & test artifacts
+/cove
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local git worktrees & environment
+.worktree/
+.worktrees/
+.env
+.env.local

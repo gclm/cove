@@ -1,0 +1,419 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// EffortOption represents one selectable thinking-effort tier (or variant)
+// inside a model's cascading side submenu.
+type EffortOption struct {
+	Level   string // Canonical level: "low", "medium", "high", "xhigh", "max" (or variant key)
+	Label   string // Display label: "Low", "Medium", "High", "Extra High"
+	ModelID string // Concrete CLI model ID when effort is encoded in the ID (e.g. agy)
+}
+
+// ModelChoice describes one grouped LLM model family for a local CLI provider.
+// An empty ID means "use the CLI's configured default model".
+type ModelChoice struct {
+	ID            string         // Base or default CLI model ID
+	Label         string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
+	IconKind      string         // "gemini", "claude", "codex", "antigravity"
+	DefaultEffort string         // Default effort level shown inline (e.g. "high", "medium")
+	Efforts       []EffortOption // Optional thinking-effort submenu choices
+}
+
+// Standard effort tiers shared across Claude and Codex models.
+func standardEfforts(includeXHigh bool) []EffortOption {
+	out := []EffortOption{
+		{Level: "low", Label: "Low"},
+		{Level: "medium", Label: "Medium"},
+		{Level: "high", Label: "High"},
+	}
+	if includeXHigh {
+		out = append(out, EffortOption{Level: "xhigh", Label: "Extra High"})
+	}
+	return out
+}
+
+// EffortDisplayLabel returns the human-readable English label for a canonical effort level.
+func EffortDisplayLabel(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "low":
+		return "Low"
+	case "medium":
+		return "Medium"
+	case "high":
+		return "High"
+	case "xhigh", "extra_high", "extra-high":
+		return "Extra High"
+	case "max":
+		return "Max"
+	case "ultra":
+		return "Ultra"
+	default:
+		return level
+	}
+}
+
+// DefaultModels returns grouped built-in model families with thinking-effort
+// tiers for each supported local CLI provider.
+func DefaultModels(p Provider) []ModelChoice {
+	switch p {
+	case ProviderCodex:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "codex"},
+			{ID: "gpt-5.4", Label: "GPT-5.4", IconKind: "codex", DefaultEffort: "high", Efforts: standardEfforts(true)},
+			{ID: "gpt-5.3-codex", Label: "GPT-5.3 Codex", IconKind: "codex", DefaultEffort: "high", Efforts: standardEfforts(true)},
+			{ID: "gpt-5-codex", Label: "GPT-5 Codex", IconKind: "codex", DefaultEffort: "medium", Efforts: standardEfforts(false)},
+			{ID: "o3", Label: "o3", IconKind: "codex", DefaultEffort: "high", Efforts: standardEfforts(false)},
+		}
+	case ProviderAntigravity:
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "antigravity"},
+			{
+				ID: "gemini-4-neon-high", Label: "Gemini 4 Neon", IconKind: "gemini", DefaultEffort: "high",
+				Efforts: []EffortOption{
+					{Level: "low", Label: "Low", ModelID: "gemini-4-neon-low"},
+					{Level: "medium", Label: "Medium", ModelID: "gemini-4-neon-medium"},
+					{Level: "high", Label: "High", ModelID: "gemini-4-neon-high"},
+					{Level: "xhigh", Label: "Extra High", ModelID: "gemini-4-neon-xhigh"},
+				},
+			},
+			{
+				ID: "gemini-4-carbon-medium", Label: "Gemini 4 Carbon", IconKind: "gemini", DefaultEffort: "medium",
+				Efforts: []EffortOption{
+					{Level: "low", Label: "Low", ModelID: "gemini-4-carbon-low"},
+					{Level: "medium", Label: "Medium", ModelID: "gemini-4-carbon-medium"},
+					{Level: "high", Label: "High", ModelID: "gemini-4-carbon-high"},
+				},
+			},
+			{
+				ID: "gemini-4-hydrogen-medium", Label: "Gemini 4 Hydrogen", IconKind: "gemini", DefaultEffort: "medium",
+				Efforts: []EffortOption{
+					{Level: "low", Label: "Low", ModelID: "gemini-4-hydrogen-low"},
+					{Level: "medium", Label: "Medium", ModelID: "gemini-4-hydrogen-medium"},
+					{Level: "high", Label: "High", ModelID: "gemini-4-hydrogen-high"},
+					{Level: "xhigh", Label: "Extra High", ModelID: "gemini-4-hydrogen-xhigh"},
+				},
+			},
+			{
+				ID: "claude-opus-5-5-high", Label: "Claude Opus 5.5", IconKind: "claude", DefaultEffort: "high",
+				Efforts: []EffortOption{
+					{Level: "low", Label: "Low", ModelID: "claude-opus-5-5-low"},
+					{Level: "medium", Label: "Medium", ModelID: "claude-opus-5-5-medium"},
+					{Level: "high", Label: "High", ModelID: "claude-opus-5-5-high"},
+				},
+			},
+			{
+				ID: "claude-sonnet-5-5-medium", Label: "Claude Sonnet 5.5", IconKind: "claude", DefaultEffort: "medium",
+				Efforts: []EffortOption{
+					{Level: "low", Label: "Low", ModelID: "claude-sonnet-5-5-low"},
+					{Level: "medium", Label: "Medium", ModelID: "claude-sonnet-5-5-medium"},
+					{Level: "high", Label: "High", ModelID: "claude-sonnet-5-5-high"},
+				},
+			},
+		}
+	default: // ProviderClaude
+		return []ModelChoice{
+			{ID: "", Label: "Default (CLI)", IconKind: "claude"},
+			{ID: "opus", Label: "Claude Opus", IconKind: "claude", DefaultEffort: "high", Efforts: standardEfforts(true)},
+			{ID: "sonnet", Label: "Claude Sonnet", IconKind: "claude", DefaultEffort: "medium", Efforts: standardEfforts(true)},
+			{ID: "haiku", Label: "Claude Haiku", IconKind: "claude", DefaultEffort: "low", Efforts: standardEfforts(false)},
+		}
+	}
+}
+
+// FetchCodexModels reads Codex CLI's local models_cache.json (from $CODEX_HOME
+// or ~/.codex) so Cove shows the exact models and reasoning effort tiers
+// available to the user's installed Codex CLI.
+func FetchCodexModels() ([]ModelChoice, error) {
+	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if codexHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		codexHome = filepath.Join(home, ".codex")
+	}
+	raw, err := os.ReadFile(filepath.Join(codexHome, "models_cache.json"))
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := ParseCodexModelsCache(raw)
+	if err != nil || len(parsed) == 0 {
+		return nil, err
+	}
+	return append([]ModelChoice{{ID: "", Label: "Default (CLI)", IconKind: "codex"}}, parsed...), nil
+}
+
+type codexModelsCacheFile struct {
+	Models []codexCacheModel `json:"models"`
+}
+
+type codexCacheModel struct {
+	Slug                    string `json:"slug"`
+	DisplayName             string `json:"display_name"`
+	Visibility              string `json:"visibility"`
+	Priority                int    `json:"priority"`
+	DefaultReasoningLevel   string `json:"default_reasoning_level"`
+	SupportedReasoningLevel []struct {
+		Effort string `json:"effort"`
+	} `json:"supported_reasoning_levels"`
+}
+
+// ParseCodexModelsCache parses Codex CLI's models_cache.json payload into
+// priority-ordered ModelChoices, filtering out hidden internal models.
+func ParseCodexModelsCache(raw []byte) ([]ModelChoice, error) {
+	var doc codexModelsCacheFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	var visible []codexCacheModel
+	for _, m := range doc.Models {
+		if m.Slug == "" {
+			continue
+		}
+		if m.Visibility != "" && m.Visibility != "list" {
+			continue
+		}
+		visible = append(visible, m)
+	}
+	sort.SliceStable(visible, func(i, j int) bool {
+		return visible[i].Priority < visible[j].Priority
+	})
+
+	out := make([]ModelChoice, 0, len(visible))
+	for _, m := range visible {
+		lbl := strings.TrimSpace(m.DisplayName)
+		if lbl == "" {
+			lbl = m.Slug
+		}
+		var efforts []EffortOption
+		for _, rl := range m.SupportedReasoningLevel {
+			lvl := strings.TrimSpace(rl.Effort)
+			if lvl == "" {
+				continue
+			}
+			efforts = append(efforts, EffortOption{
+				Level: lvl,
+				Label: EffortDisplayLabel(lvl),
+			})
+		}
+		if len(efforts) > 1 {
+			sort.SliceStable(efforts, func(i, j int) bool {
+				return effortRank(efforts[i].Level) < effortRank(efforts[j].Level)
+			})
+		}
+		out = append(out, ModelChoice{
+			ID:            m.Slug,
+			Label:         lbl,
+			IconKind:      "codex",
+			DefaultEffort: m.DefaultReasoningLevel,
+			Efforts:       efforts,
+		})
+	}
+	return out, nil
+}
+
+// FetchAntigravityModels queries `agy models` to discover live models and
+// groups effort variants into clean families with Thinking effort submenus.
+func FetchAntigravityModels(ctx context.Context) ([]ModelChoice, error) {
+	bin, err := exec.LookPath("agy")
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(runCtx, bin, "models").Output()
+	if err != nil {
+		return nil, err
+	}
+	parsed := ParseTabModels(string(out))
+	if len(parsed) == 0 {
+		return nil, nil
+	}
+	return append([]ModelChoice{{ID: "", Label: "Default (CLI)", IconKind: "antigravity"}}, parsed...), nil
+}
+
+// ParseTabModels parses `<model-id>\t<Display Label>` lines emitted by
+// `agy models` and groups effort suffixes (`-low`, `-medium`, `-high`,
+// `-xhigh`, `-max`) into single model families with ordered EffortOptions.
+func ParseTabModels(raw string) []ModelChoice {
+	type rawEntry struct {
+		id    string
+		label string
+	}
+	var entries []rawEntry
+	seen := map[string]bool{}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !strings.Contains(line, "\t") {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		id := strings.TrimSpace(parts[0])
+		lbl := strings.TrimSpace(parts[1])
+		if id == "" || seen[id] {
+			continue
+		}
+		if lbl == "" {
+			lbl = id
+		}
+		seen[id] = true
+		entries = append(entries, rawEntry{id: id, label: lbl})
+	}
+
+	var order []string
+	groups := map[string]*ModelChoice{}
+
+	for _, e := range entries {
+		baseID, level := splitEffortSuffix(e.id)
+		cleanLabel := stripParenSuffix(e.label)
+		iconKind := inferIconKind(e.id, cleanLabel)
+
+		if level == "" {
+			// Group orchestrator variants under a single "Orchestrator" row when present.
+			if strings.HasPrefix(e.id, "gemini-pro-orchestrator") {
+				key := "gemini-pro-orchestrator"
+				g, ok := groups[key]
+				if !ok {
+					g = &ModelChoice{
+						ID:            e.id,
+						Label:         "Orchestrator",
+						IconKind:      "antigravity",
+						DefaultEffort: variantLabelFromParen(e.label),
+					}
+					groups[key] = g
+					order = append(order, key)
+				}
+				vLbl := variantLabelFromParen(e.label)
+				g.Efforts = append(g.Efforts, EffortOption{
+					Level:   strings.ToLower(vLbl),
+					Label:   vLbl,
+					ModelID: e.id,
+				})
+				continue
+			}
+
+			groups[e.id] = &ModelChoice{
+				ID:       e.id,
+				Label:    e.label,
+				IconKind: iconKind,
+			}
+			order = append(order, e.id)
+			continue
+		}
+
+		g, ok := groups[baseID]
+		if !ok {
+			g = &ModelChoice{
+				ID:            e.id,
+				Label:         cleanLabel,
+				IconKind:      iconKind,
+				DefaultEffort: level,
+			}
+			groups[baseID] = g
+			order = append(order, baseID)
+		}
+		g.Efforts = append(g.Efforts, EffortOption{
+			Level:   level,
+			Label:   EffortDisplayLabel(level),
+			ModelID: e.id,
+		})
+	}
+
+	out := make([]ModelChoice, 0, len(order))
+	for _, key := range order {
+		g := groups[key]
+		if len(g.Efforts) > 1 {
+			sort.SliceStable(g.Efforts, func(i, j int) bool {
+				return effortRank(g.Efforts[i].Level) < effortRank(g.Efforts[j].Level)
+			})
+		}
+		out = append(out, *g)
+	}
+	return out
+}
+
+func splitEffortSuffix(id string) (base, level string) {
+	for _, suf := range []string{"-xhigh", "-high", "-medium", "-low", "-max"} {
+		if strings.HasSuffix(id, suf) {
+			return strings.TrimSuffix(id, suf), strings.TrimPrefix(suf, "-")
+		}
+	}
+	return id, ""
+}
+
+func effortRank(level string) int {
+	switch strings.ToLower(level) {
+	case "low":
+		return 1
+	case "medium":
+		return 2
+	case "high":
+		return 3
+	case "xhigh":
+		return 4
+	case "max":
+		return 5
+	case "ultra":
+		return 6
+	default:
+		return 10
+	}
+}
+
+func stripParenSuffix(label string) string {
+	if idx := strings.LastIndex(label, " ("); idx > 0 && strings.HasSuffix(label, ")") {
+		return strings.TrimSpace(label[:idx])
+	}
+	return label
+}
+
+func variantLabelFromParen(label string) string {
+	if idx := strings.LastIndex(label, "("); idx >= 0 && strings.HasSuffix(label, ")") {
+		return strings.TrimSpace(label[idx+1 : len(label)-1])
+	}
+	return label
+}
+
+func inferIconKind(id, label string) string {
+	low := strings.ToLower(id + " " + label)
+	switch {
+	case strings.Contains(low, "claude"):
+		return "claude"
+	case strings.Contains(low, "gemini"):
+		return "gemini"
+	case strings.Contains(low, "gpt") || strings.Contains(low, "codex") || strings.HasPrefix(low, "o3"):
+		return "codex"
+	default:
+		return "antigravity"
+	}
+}
+
+// MatchesModel checks whether (modelID, effort) selects this ModelChoice and
+// returns the matching active effort level (or DefaultEffort if unspecified).
+func (m ModelChoice) MatchesModel(modelID, effort string) (matched bool, activeLevel string) {
+	if modelID == "" {
+		return m.ID == "", ""
+	}
+	for _, e := range m.Efforts {
+		if e.ModelID != "" && e.ModelID == modelID {
+			return true, e.Level
+		}
+	}
+	if m.ID == modelID {
+		if effort != "" {
+			return true, effort
+		}
+		return true, m.DefaultEffort
+	}
+	return false, ""
+}

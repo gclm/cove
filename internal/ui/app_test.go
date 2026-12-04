@@ -1,0 +1,1423 @@
+package coveui
+
+import (
+	"context"
+	"image"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cove/internal/agent"
+	"cove/internal/config"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func newHeadlessApp(dark bool, locale string) (*App, *ui.Tester) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	if dark {
+		app.ThemeMode = 2
+	} else {
+		app.ThemeMode = 1
+	}
+	tester := ui.NewTester(app.View, 1320, 840)
+	if locale != "" {
+		tester.SetLocale(locale)
+	}
+	return app, tester
+}
+
+func TestInitialMultiTabRenderLightAndDark(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{name: "light-en", dark: false, locale: "en"},
+		{name: "dark-en", dark: true, locale: "en"},
+		{name: "light-zh", dark: false, locale: "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			if len(app.Panes) != 1 || len(app.Panes[0].Tabs) != 2 {
+				t.Fatalf("expected 1 pane with 2 seeded tabs, got %d panes", len(app.Panes))
+			}
+			img := tester.Image()
+			if img == nil || img.Bounds().Dx() != 1320 || img.Bounds().Dy() != 840 {
+				t.Fatalf("unexpected frame bounds: %v", img)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-i18n-"+tc.name+".png"), img)
+			}
+		})
+	}
+}
+
+func TestLiveLanguageToggle(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+
+	// Starts in English: clicking "Switch language" switches to zh-Hans.
+	if err := tester.Click("Switch language"); err != nil {
+		t.Fatalf("click Switch language: %v", err)
+	}
+	if app.LocaleOverride != "zh-Hans" {
+		t.Fatalf("expected LocaleOverride zh-Hans, got %q", app.LocaleOverride)
+	}
+
+	// Now labels are in Chinese: clicking "切换语言" toggles back to en.
+	if err := tester.Click("切换语言"); err != nil {
+		t.Fatalf("click 切换语言: %v", err)
+	}
+	if app.LocaleOverride != "en" {
+		t.Fatalf("expected LocaleOverride en, got %q", app.LocaleOverride)
+	}
+}
+
+func TestMultiTabOpenSwitchAndClose(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+
+	if err := tester.Click("Tab Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("click second tab: %v", err)
+	}
+	if app.Panes[0].ActiveTab != 1 || app.ActiveThreadID != "th-2" {
+		t.Fatalf("expected active tab 1 (th-2), got tab=%d thread=%q", app.Panes[0].ActiveTab, app.ActiveThreadID)
+	}
+
+	if err := tester.Click("New tab"); err != nil {
+		t.Fatalf("click New tab: %v", err)
+	}
+	if len(app.Panes[0].Tabs) != 3 || app.activeTab().ThreadID != "" {
+		t.Fatalf("expected 3 tabs with active blank tab, got %d tabs (thread=%q)", len(app.Panes[0].Tabs), app.activeTab().ThreadID)
+	}
+
+	if err := tester.Click("Close New Chat"); err != nil {
+		t.Fatalf("click Close New Chat: %v", err)
+	}
+	if len(app.Panes[0].Tabs) != 2 {
+		t.Fatalf("expected 2 tabs after closing blank tab, got %d", len(app.Panes[0].Tabs))
+	}
+}
+
+func TestSplitChatSideBySide(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light", dark: false},
+		{name: "dark", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, "en")
+
+			if err := tester.Click("Split chat"); err != nil {
+				t.Fatalf("click Split chat: %v", err)
+			}
+			if len(app.Panes) != 2 {
+				t.Fatalf("expected 2 split panes, got %d", len(app.Panes))
+			}
+
+			if err := tester.Click("Close New Chat"); err != nil {
+				t.Fatalf("close right pane tab: %v", err)
+			}
+			if len(app.Panes) != 1 {
+				t.Fatalf("expected split pane to collapse to 1 pane, got %d", len(app.Panes))
+			}
+		})
+	}
+}
+
+func TestInlineBlocksAndTerminalTray(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	if th == nil || len(th.Messages) < 2 {
+		t.Fatalf("expected seeded messages")
+	}
+	assistant := th.Messages[1]
+
+	if err := tester.Click("Thought for 4s"); err != nil {
+		t.Fatalf("click reasoning toggle: %v", err)
+	}
+	if !assistant.Reasoning.Open {
+		t.Fatalf("expected reasoning block open")
+	}
+
+	if err := tester.Click("routes.go"); err != nil {
+		t.Fatalf("click routes.go inline tab: %v", err)
+	}
+	if assistant.InlineDiff.Active != 1 {
+		t.Fatalf("expected inline diff tab 1, got %d", assistant.InlineDiff.Active)
+	}
+
+	if err := tester.Click("Terminal"); err != nil {
+		t.Fatalf("click Terminal tray button: %v", err)
+	}
+	if !app.activeTab().ShowTray {
+		t.Fatalf("expected active tab ShowTray true")
+	}
+}
+
+func TestNewWorktreeInTabAndSend(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	if err := tester.Click("新建"); err != nil {
+		t.Fatalf("click sidebar 新建 button: %v", err)
+	}
+	if app.activeTab().ThreadID != "" {
+		t.Fatalf("expected blank tab active")
+	}
+
+	if err := tester.Click("重构支付回调验签逻辑并补齐单测"); err != nil {
+		t.Fatalf("click suggestion card: %v", err)
+	}
+	if err := tester.Click("启动 Worktree"); err != nil {
+		t.Fatalf("click 启动 Worktree: %v", err)
+	}
+	if app.activeTab().ThreadID == "" {
+		t.Fatalf("expected new thread bound to tab")
+	}
+	if len(app.Threads) != 4 {
+		t.Fatalf("expected 4 threads after creation, got %d", len(app.Threads))
+	}
+}
+
+func TestQuoteAndSendMessageInTab(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	before := len(app.activeThread().Messages)
+
+	if err := tester.Click("@git-diff"); err != nil {
+		t.Fatalf("click @git-diff chip: %v", err)
+	}
+	if got := app.activeTab().QuotedRefs; len(got) != 1 || got[0] != "git-diff" {
+		t.Fatalf("expected quoted ref git-diff, got %v", got)
+	}
+
+	app.activeTab().ComposerInput = "Add timeout fallback"
+	if err := tester.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	if got := len(app.activeThread().Messages); got != before+2 {
+		t.Fatalf("expected %d messages after send, got %d", before+2, got)
+	}
+}
+
+func TestTabContextMenuAndSubmenuBothLocales(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		locale    string
+		splitLbl  string
+		splitDown string
+	}{
+		{name: "zh-Hans", locale: "zh-Hans", splitLbl: "将标签页移至拆分", splitDown: "移至拆分 下"},
+		{name: "en", locale: "en", splitLbl: "Move tab to split", splitDown: "Move to split Down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(false, tc.locale)
+
+			if err := tester.RightClick("Tab Add rate limiting to the public API"); err != nil {
+				t.Fatalf("right-click tab: %v", err)
+			}
+			if !app.TabMenu.Open {
+				t.Fatalf("expected TabMenu open after right-click")
+			}
+
+			if err := tester.Click(tc.splitLbl); err != nil {
+				t.Fatalf("click split submenu trigger: %v", err)
+			}
+			if !app.TabMenu.ShowSplitSubmenu {
+				t.Fatalf("expected split submenu open")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-ctxmenu-"+tc.name+".png"), tester.Image())
+			}
+
+			if err := tester.Click(tc.splitDown); err != nil {
+				t.Fatalf("click split down: %v", err)
+			}
+			if len(app.Panes) != 2 || !app.SplitVertical {
+				t.Fatalf("expected 2 vertical split panes, got panes=%d vertical=%v", len(app.Panes), app.SplitVertical)
+			}
+		})
+	}
+}
+
+func TestTabContextMenuPinColorCopyRenameCloseOthers(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	if err := tester.RightClick("Tab Add rate limiting to the public API"); err != nil {
+		t.Fatalf("right-click tab for color: %v", err)
+	}
+	if err := tester.Click("标签颜色 蓝色"); err != nil {
+		t.Fatalf("click blue swatch: %v", err)
+	}
+	if app.Panes[0].Tabs[0].ColorIdx != 1 {
+		t.Fatalf("expected ColorIdx 1 (blue), got %d", app.Panes[0].Tabs[0].ColorIdx)
+	}
+
+	if err := tester.RightClick("Tab Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("right-click second tab for pin: %v", err)
+	}
+	if err := tester.Click("固定标签"); err != nil {
+		t.Fatalf("click pin: %v", err)
+	}
+	if !app.Panes[0].Tabs[0].Pinned || app.Panes[0].Tabs[0].ThreadID != "th-2" {
+		t.Fatalf("expected pinned th-2 at index 0, got pinned=%v id=%q", app.Panes[0].Tabs[0].Pinned, app.Panes[0].Tabs[0].ThreadID)
+	}
+
+	if err := tester.RightClick("Tab Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("right-click for copy id: %v", err)
+	}
+	if err := tester.Click("复制标签页 ID"); err != nil {
+		t.Fatalf("click copy id: %v", err)
+	}
+
+	if err := tester.RightClick("Tab Add rate limiting to the public API"); err != nil {
+		t.Fatalf("right-click for rename: %v", err)
+	}
+	if err := tester.Click("更改标题"); err != nil {
+		t.Fatalf("click rename: %v", err)
+	}
+	if !app.RenameTab.Open {
+		t.Fatalf("expected rename modal open")
+	}
+	app.RenameTab.Draft = "限流改造"
+	if err := tester.Click("保存"); err != nil {
+		t.Fatalf("click save rename: %v", err)
+	}
+	if got := app.tabTitle("zh-Hans", app.Panes[0].Tabs[1]); got != "限流改造" {
+		t.Fatalf("expected renamed title 限流改造, got %q", got)
+	}
+
+	app.openBlankTab(app.Panes[0])
+	if err := tester.RightClick("Tab 限流改造"); err != nil {
+		t.Fatalf("right-click renamed tab: %v", err)
+	}
+	if err := tester.Click("关闭其他"); err != nil {
+		t.Fatalf("click close others: %v", err)
+	}
+	if len(app.Panes[0].Tabs) != 2 {
+		t.Fatalf("expected 2 tabs remaining (pinned + kept), got %d", len(app.Panes[0].Tabs))
+	}
+}
+
+func TestFirstLaunchOnboardingFlow(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	prefs, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load default prefs: %v", err)
+	}
+
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	app.ApplyPreferences(prefsPath, prefs)
+
+	if !app.ShowOnboarding || app.OnboardingStep != 0 || app.LocaleOverride != "" {
+		t.Fatalf("expected initial onboarding step 0 with follow-system locale, got show=%v step=%d locale=%q", app.ShowOnboarding, app.OnboardingStep, app.LocaleOverride)
+	}
+
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("zh-Hans")
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-onboarding-step1-zh.png"), tester.Image())
+	}
+
+	// Switch explicitly to English on Step 1 and verify live UI update.
+	if err := tester.Click("English"); err != nil {
+		t.Fatalf("click English option: %v", err)
+	}
+	if app.LocaleOverride != "en" {
+		t.Fatalf("expected LocaleOverride en, got %q", app.LocaleOverride)
+	}
+
+	// Switch back to Follow System (default) before advancing.
+	if err := tester.Click("Follow System"); err != nil {
+		t.Fatalf("click Follow System: %v", err)
+	}
+	if app.LocaleOverride != "" {
+		t.Fatalf("expected LocaleOverride empty (follow system), got %q", app.LocaleOverride)
+	}
+
+	// Advance to Step 2 (Agent multi-select).
+	if err := tester.Click("继续"); err != nil {
+		t.Fatalf("click 继续: %v", err)
+	}
+	if app.OnboardingStep != 1 {
+		t.Fatalf("expected OnboardingStep 1, got %d", app.OnboardingStep)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-onboarding-step2-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		_ = tester.Click("Codex") // toggle off Codex to show partial multi-select in dark mode
+		savePNG(t, filepath.Join(dir, "cove-onboarding-step2-dark.png"), tester.Image())
+	} else {
+		if err := tester.Click("Codex"); err != nil {
+			t.Fatalf("toggle Codex off: %v", err)
+		}
+	}
+
+	// Now Claude + Antigravity should be enabled (2 selected), Codex disabled.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] {
+		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
+	}
+
+	// Finish onboarding and verify workspace opens + preferences persisted.
+	if err := tester.Click("进入 Cove (2)"); err != nil {
+		t.Fatalf("click 进入 Cove (2): %v", err)
+	}
+	if app.ShowOnboarding {
+		t.Fatalf("expected ShowOnboarding false after completion")
+	}
+	if got := len(app.enabledModels()); got != 2 {
+		t.Fatalf("expected 2 enabled models, got %d", got)
+	}
+
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("reload saved prefs: %v", err)
+	}
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 2 {
+		t.Fatalf("unexpected persisted prefs: %+v", saved)
+	}
+}
+
+func TestSettingsPageNavigationAndPersistence(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+
+	// Open Settings from sidebar footer gear button.
+	if err := tester.Click("Settings"); err != nil {
+		t.Fatalf("click Settings button: %v", err)
+	}
+	if !app.ShowSettings {
+		t.Fatalf("expected ShowSettings true")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-light-en.png"), tester.Image())
+	}
+
+	// Switch Theme to Dark right inside Appearance section (shown below General).
+	if err := tester.Click("Dark"); err != nil {
+		t.Fatalf("click Dark theme segment: %v", err)
+	}
+	if app.ThemeMode != 2 {
+		t.Fatalf("expected ThemeMode 2 (Dark), got %d", app.ThemeMode)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-dark-en.png"), tester.Image())
+	}
+
+	// Switch to Agents section and toggle Codex off.
+	if err := tester.Click("Agents"); err != nil {
+		t.Fatalf("click Agents nav item: %v", err)
+	}
+	if app.SettingsSection != settingsSecAgents {
+		t.Fatalf("expected SettingsSection Agents, got %d", app.SettingsSection)
+	}
+	if err := tester.Click("Toggle Codex"); err != nil {
+		t.Fatalf("toggle Codex switch: %v", err)
+	}
+	if app.EnabledAgents[ProviderCodex] {
+		t.Fatalf("expected Codex disabled after switch click")
+	}
+
+	// Verify persisted preferences on disk.
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load persisted settings: %v", err)
+	}
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 2 {
+		t.Fatalf("unexpected saved settings: %+v", saved)
+	}
+
+	// Switch to Chinese and render screenshot of localized Settings page.
+	if err := tester.Click("General"); err != nil {
+		t.Fatalf("click General nav: %v", err)
+	}
+	if err := tester.Click("简体中文"); err != nil {
+		t.Fatalf("click 简体中文 segment: %v", err)
+	}
+	app.ThemeMode = 1
+	if err := tester.Click("浅色"); err != nil {
+		t.Fatalf("click 浅色 to re-render: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-light-zh.png"), tester.Image())
+	}
+
+	// Return to workspace via Back button.
+	if err := tester.Click("返回"); err != nil {
+		t.Fatalf("click 返回: %v", err)
+	}
+	if app.ShowSettings {
+		t.Fatalf("expected ShowSettings false after clicking Back")
+	}
+}
+
+type mockAgentRunner struct {
+	mu       sync.Mutex
+	requests []agent.RunRequest
+	doneCh   chan struct{}
+}
+
+func (m *mockAgentRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	m.mu.Lock()
+	m.requests = append(m.requests, req)
+	turn := len(m.requests)
+	m.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{Kind: agent.EventSession, SessionID: "mock-session-77"})
+		onEvent(agent.Event{Kind: agent.EventThinking, Text: "Reviewing repository files."})
+		onEvent(agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolKind: "edit", ToolLabel: "Edit hello.go"})
+		if req.WorktreePath != "" {
+			_ = os.WriteFile(filepath.Join(req.WorktreePath, "hello.go"), []byte("package demo\n\nconst Updated = true\n"), 0o644)
+		}
+		onEvent(agent.Event{Kind: agent.EventToolEnd, ToolID: "t1", ToolDetail: "Updated hello.go"})
+		if turn == 1 {
+			onEvent(agent.Event{Kind: agent.EventText, Text: "Implemented initial task."})
+		} else {
+			onEvent(agent.Event{Kind: agent.EventText, Text: "Applied follow-up in resumed session."})
+		}
+		onEvent(agent.Event{Kind: agent.EventDone})
+		if m.doneCh != nil {
+			select {
+			case m.doneCh <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return &agent.RunHandle{}, nil
+}
+
+func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "hello.go"), []byte("package demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "hello.go")
+	runGit("commit", "-m", "init")
+
+	runner := &mockAgentRunner{doneCh: make(chan struct{}, 4)}
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	app.Runner = runner
+	app.WorktreeRoot = t.TempDir()
+	app.CLIStatus = map[agent.Provider]agent.CLIStatus{
+		agent.ProviderClaude:      {Provider: agent.ProviderClaude, Binary: "claude", Installed: true},
+		agent.ProviderCodex:       {Provider: agent.ProviderCodex, Binary: "codex", Installed: true},
+		agent.ProviderAntigravity: {Provider: agent.ProviderAntigravity, Binary: "agy", Installed: false},
+	}
+
+	repo, err := app.AddLocalRepo(repoDir)
+	if err != nil {
+		t.Fatalf("AddLocalRepo failed: %v", err)
+	}
+	if repo.IsDemo || len(app.Repos) != 1 {
+		t.Fatalf("expected demo repos replaced by 1 real repo, got %+v", app.Repos)
+	}
+
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("en")
+
+	// Pick Plan permission mode from Claude's native permission popover.
+	if err := tester.Click("Auto ▾"); err != nil {
+		t.Fatalf("open permission popover: %v", err)
+	}
+	if err := tester.Click("Plan"); err != nil {
+		t.Fatalf("select Plan mode: %v", err)
+	}
+
+	// Start a new worktree task on the real repo with Plan permission mode.
+	tab := app.activeTab()
+	tab.NewPrompt = "Add hello constant"
+	if err := tester.Click("Start worktree"); err != nil {
+		t.Fatalf("click Start worktree: %v", err)
+	}
+
+	select {
+	case <-runner.doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first mock agent turn")
+	}
+
+	th := app.activeThread()
+	if th == nil || th.IsDemo {
+		t.Fatalf("expected real thread active, got %+v", th)
+	}
+	if th.SessionID != "mock-session-77" {
+		t.Fatalf("expected captured SessionID mock-session-77, got %q", th.SessionID)
+	}
+	if th.Status != StatusReady {
+		t.Fatalf("expected StatusReady after turn completion, got %v", th.Status)
+	}
+	if len(th.Messages) < 2 || th.Messages[1].Tools == nil || len(th.Messages[1].Tools.Items) != 1 {
+		t.Fatalf("expected streamed tool call in assistant message, got %+v", th.Messages)
+	}
+
+	// Send follow-up message and verify session ID & permission mode are forwarded.
+	tab.ComposerInput = "Now add unit test"
+	// Re-render frame after async EventDone switched Stop back to Send.
+	tester.SetLocale("en")
+	if err := tester.Click("Send"); err != nil {
+		t.Fatalf("click Send follow-up: %v", err)
+	}
+
+	select {
+	case <-runner.doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second mock agent turn")
+	}
+
+	runner.mu.Lock()
+	reqs := append([]agent.RunRequest(nil), runner.requests...)
+	runner.mu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 runner requests, got %d", len(reqs))
+	}
+	if reqs[0].Mode != agent.ModePlan {
+		t.Fatalf("expected ModePlan on turn 1, got %v", reqs[0].Mode)
+	}
+	if reqs[1].SessionID != "mock-session-77" {
+		t.Fatalf("expected resumed SessionID mock-session-77 on turn 2, got %q", reqs[1].SessionID)
+	}
+
+	// Render updated workspace and Settings -> Agents with CLI status badges.
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		// Trigger a fresh frame after async turn completion.
+		tester.SetLocale("en")
+		savePNG(t, filepath.Join(dir, "cove-live-agent-en.png"), tester.Image())
+		_ = tester.Click("Settings")
+		_ = tester.Click("Agents")
+		savePNG(t, filepath.Join(dir, "cove-settings-agents-cli.png"), tester.Image())
+	}
+}
+
+func TestChatToTUISwitcherAndSessionResume(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	th := app.activeThread()
+	th.SessionID = "sess-claude-88"
+
+	// Switch from Chat to TUI via the subheader segmented control.
+	if err := tester.Click("TUI"); err != nil {
+		t.Fatalf("click TUI segment: %v", err)
+	}
+	if app.activeTab().ViewMode != 1 {
+		t.Fatalf("expected ViewMode 1 (TUI), got %d", app.activeTab().ViewMode)
+	}
+	wantCmd := "claude --resume sess-claude-88 --permission-mode auto"
+	if th.AgentTermCmd != wantCmd {
+		t.Fatalf("expected AgentTermCmd %q, got %q", wantCmd, th.AgentTermCmd)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-tui-mode-en.png"), tester.Image())
+	}
+
+	// Click Restart inside TUI toolbar after changing permission mode to Plan.
+	th.Mode = agent.ModePlan
+	if err := tester.Click("Restart"); err != nil {
+		t.Fatalf("click Restart button: %v", err)
+	}
+	wantPlanCmd := "claude --resume sess-claude-88 --permission-mode plan"
+	if th.AgentTermCmd != wantPlanCmd {
+		t.Fatalf("expected updated AgentTermCmd %q, got %q", wantPlanCmd, th.AgentTermCmd)
+	}
+
+	// Verify Chinese locale rendering in TUI mode as well.
+	tester.SetLocale("zh-Hans")
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		_ = tester.Click("重启")
+		savePNG(t, filepath.Join(dir, "cove-tui-mode-zh.png"), tester.Image())
+	}
+
+	// Switch back to Chat view.
+	if err := tester.Click("对话"); err != nil {
+		t.Fatalf("click 对话 segment: %v", err)
+	}
+	if app.activeTab().ViewMode != 0 {
+		t.Fatalf("expected ViewMode 0 (Chat), got %d", app.activeTab().ViewMode)
+	}
+}
+
+func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ThemeMode = 1
+	app.HookPort = "0"
+	app.EnableLiveRuntime()
+	defer app.Close()
+
+	if len(app.Repos) != 0 || len(app.Threads) != 0 {
+		t.Fatalf("expected zero mock repos/threads after EnableLiveRuntime, got repos=%d threads=%d", len(app.Repos), len(app.Threads))
+	}
+
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.SetLocale("zh-Hans")
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-live-empty-zh.png"), tester.Image())
+	}
+	// Sim Hook button must not be shown in live desktop runtime.
+	if err := tester.Click("模拟 Hook"); err == nil {
+		t.Fatalf("expected 模拟 Hook button to be hidden in live runtime")
+	}
+}
+
+func TestModelPickerPopoverAndPropagation(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	origThread := app.activeThread()
+	origThread.SessionID = "claude-sess-orig"
+
+	// 1. Active session is bound to Claude: clicking "Claude ▾" shows Claude models
+	//    with Thinking effort submenu + handoff row.
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("click composer model pill: %v", err)
+	}
+	if !app.ModelPicker.Open {
+		t.Fatalf("expected ModelPicker popover open")
+	}
+
+	// Click "Claude Opus" to open the cascading Thinking effort side submenu, then pick "超高" (xhigh).
+	if err := tester.Click("Claude Opus"); err != nil {
+		t.Fatalf("click Claude Opus row to open effort submenu: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-model-picker-bound-zh.png"), tester.Image())
+	}
+	if err := tester.Click("超高"); err != nil {
+		t.Fatalf("click 超高 thinking effort: %v", err)
+	}
+	if origThread.Provider != ProviderClaude || origThread.ModelID != "opus" || origThread.Effort != "xhigh" {
+		t.Fatalf("expected bound Claude thread with opus / xhigh, got %s / %q / %q", origThread.Provider, origThread.ModelID, origThread.Effort)
+	}
+
+	// 2. Reopen picker and hand off the same worktree to Antigravity in a new session tab.
+	if err := tester.Click("Claude Opus · 超高 ▾"); err != nil {
+		t.Fatalf("reopen model pill: %v", err)
+	}
+	if err := tester.Click("Antigravity"); err != nil {
+		t.Fatalf("click Antigravity handoff button: %v", err)
+	}
+	handoff := app.activeThread()
+	if handoff.ID == origThread.ID {
+		t.Fatalf("expected handoff to create a new thread, got same ID %s", handoff.ID)
+	}
+	if handoff.Provider != ProviderAntigravity || handoff.WorktreePath != origThread.WorktreePath || handoff.Branch != origThread.Branch {
+		t.Fatalf("unexpected handoff thread: %+v", handoff)
+	}
+	if handoff.SessionID != "" || origThread.SessionID != "claude-sess-orig" {
+		t.Fatalf("expected fresh handoff SessionID and preserved original SessionID")
+	}
+
+	// 3. In a fresh blank tab (English), switch to Antigravity -> Gemini 4 Neon -> High (concrete agy model ID).
+	app2, tester2 := newHeadlessApp(false, "en")
+	if err := tester2.Click("New"); err != nil {
+		t.Fatalf("click New: %v", err)
+	}
+	if err := tester2.Click("Claude ▾"); err != nil {
+		t.Fatalf("click blank tab model pill: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		_ = tester2.Click("Codex")
+		savePNG(t, filepath.Join(dir, "cove-codex-picker-en.png"), tester2.Image())
+	}
+	if err := tester2.Click("Antigravity"); err != nil {
+		t.Fatalf("switch to Antigravity tab in blank picker: %v", err)
+	}
+	if err := tester2.Click("Gemini 4 Neon"); err != nil {
+		t.Fatalf("click Gemini 4 Neon to open Thinking effort submenu: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-thinking-effort-en.png"), tester2.Image())
+	}
+	if err := tester2.Click("Extra High"); err != nil {
+		t.Fatalf("select Extra High in Thinking effort submenu: %v", err)
+	}
+	if gotID, gotEff := app2.activeTab().NewModelID, app2.activeTab().NewEffort; gotID != "gemini-4-neon-xhigh" || gotEff != "xhigh" {
+		t.Fatalf("expected blank tab gemini-4-neon-xhigh / xhigh, got %q / %q", gotID, gotEff)
+	}
+}
+
+func TestComposerEnterSendsAndCmdEnterInsertsNewline(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	before := len(app.activeThread().Messages)
+
+	// Focus the active chat composer textarea, type line 1, press Cmd+Enter for newline,
+	// type line 2, then press plain Enter to send.
+	if err := tester.Click("Message the agent in this worktree, or request changes…"); err != nil {
+		t.Fatalf("focus composer textarea: %v", err)
+	}
+	tester.Type("line one")
+	tester.Key(ui.Cmd, ui.KeyEnter)
+	if len(app.activeThread().Messages) != before {
+		t.Fatalf("Cmd+Enter must insert a newline instead of sending")
+	}
+	tester.Type("line two")
+	if got := app.activeTab().ComposerInput; got != "line one\nline two" {
+		t.Fatalf("expected multiline draft %q, got %q", "line one\nline two", got)
+	}
+
+	tester.Key(0, ui.KeyEnter)
+	if len(app.activeThread().Messages) != before+2 {
+		t.Fatalf("Enter must send the message; expected %d messages, got %d", before+2, len(app.activeThread().Messages))
+	}
+	if got := app.activeTab().ComposerInput; got != "" {
+		t.Fatalf("expected composer cleared after Enter send, got %q", got)
+	}
+}
+
+func TestLiveThinkingIndicatorAndComposerStopButton(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	// Switch to th-2 which starts with ThinkingLive: true.
+	if err := tester.Click("Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("select running thread: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-thinking-dark-zh.png"), tester.Image())
+	}
+	if err := tester.Click("停止"); err != nil {
+		t.Fatalf("click composer 停止 button: %v", err)
+	}
+	th := app.activeThread()
+	if th.Status != StatusReady || th.Messages[len(th.Messages)-1].ThinkingLive {
+		t.Fatalf("expected thread stopped and ThinkingLive cleared, status=%v", th.Status)
+	}
+}
+
+func TestChatAutoScrollsToBottomOnNewContent(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	// Start on th-2 whose initial messages fit in viewport (user is at bottom).
+	if err := tester.Click("Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("select th-2: %v", err)
+	}
+	th := app.activeThread()
+	tab := app.activeTab()
+
+	// Append enough messages to overflow the chat viewport so MaxY > 0.
+	for i := 0; i < 8; i++ {
+		th.Messages = append(th.Messages, &Message{
+			ID:   app.nextID("msg-long"),
+			Text: "Streaming paragraph line 1\n\nStreaming paragraph line 2\n\nStreaming paragraph line 3",
+		})
+	}
+	tester.SetLocale("en") // render frame with newly appended messages
+	if tab.ChatScroll.MaxY <= 0 {
+		t.Fatalf("expected scrollable chat overflow (MaxY > 0), got %v", tab.ChatScroll.MaxY)
+	}
+	if tab.ChatScroll.Y < tab.ChatScroll.MaxY-1 {
+		t.Fatalf("expected auto-scroll to follow bottom (Y=%.1f, MaxY=%.1f)", tab.ChatScroll.Y, tab.ChatScroll.MaxY)
+	}
+
+	// Simulate user manually scrolling back to the top; streaming more text must
+	// respect the user's position instead of yanking them down.
+	tab.ChatScroll.Y = 0
+	th.Messages[len(th.Messages)-1].Text += "\n\nMore streamed output"
+	tester.SetLocale("en")
+	if tab.ChatScroll.Y > 1 {
+		t.Fatalf("expected manual scroll-up position preserved while reading, got Y=%.1f", tab.ChatScroll.Y)
+	}
+
+	// Stop the active turn then send a fresh user message -> forces snap back to bottom.
+	if err := tester.Click("Stop"); err != nil {
+		t.Fatalf("click Stop: %v", err)
+	}
+	tab.ComposerInput = "Follow-up question"
+	if err := tester.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	if tab.ChatScroll.Y < tab.ChatScroll.MaxY-1 {
+		t.Fatalf("expected sending a message to snap back to bottom (Y=%.1f, MaxY=%.1f)", tab.ChatScroll.Y, tab.ChatScroll.MaxY)
+	}
+}
+
+func TestCloseFirstOfMultipleTabsDoesNotPanic(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	pane := app.focusedPane()
+	if len(pane.Tabs) != 2 {
+		t.Fatalf("expected 2 initial tabs, got %d", len(pane.Tabs))
+	}
+
+	// Closing tab 0 while tab 1 follows in pane.Tabs previously panicked when
+	// slices.Delete zeroed the tail slot mid-range.
+	if err := tester.Click("Close Add rate limiting to the public API"); err != nil {
+		t.Fatalf("click close on first tab: %v", err)
+	}
+	if len(pane.Tabs) != 1 {
+		t.Fatalf("expected 1 tab remaining after close, got %d", len(pane.Tabs))
+	}
+}
+
+func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+
+	// Click "+" on the api-rate-limit worktree to start a 2nd agent session in the same worktree.
+	if err := tester.Click("在 api-rate-limit 新建会话"); err != nil {
+		t.Fatalf("click worktree + button: %v", err)
+	}
+	tab := app.activeTab()
+	if tab.TargetBranch != "feat/api-rate-limit" || tab.TargetWorktreePath == "" {
+		t.Fatalf("expected blank tab bound to feat/api-rate-limit, got %+v", tab)
+	}
+
+	// Switch agent to Codex and start a review session inside the same worktree.
+	tab.NewModelIdx = 1 // Codex
+	tab.NewModelID = "gpt-5.4"
+	tab.NewPrompt = "审查限流中间件边界条件"
+	if err := tester.Click("在 api-rate-limit 启动"); err != nil {
+		t.Fatalf("click start in worktree: %v", err)
+	}
+
+	// Verify 2 sessions now exist under the same worktree and expanded group renders "2 个智能体".
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-sidebar-nested-expanded-zh.png"), tester.Image())
+	}
+	if err := tester.Click("2 个智能体"); err != nil {
+		t.Fatalf("click 2 个智能体 to collapse: %v", err)
+	}
+	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
+	if !app.WorktreeCollapsed[wtKey] {
+		t.Fatalf("expected worktree group collapsed after clicking 2 个智能体")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-sidebar-nested-collapsed-zh.png"), tester.Image())
+	}
+
+	// Clicking the collapsed summary pill expands it back.
+	if err := tester.Click("2 个智能体"); err != nil {
+		t.Fatalf("click collapsed pill to re-expand: %v", err)
+	}
+	if app.WorktreeCollapsed[wtKey] {
+		t.Fatalf("expected worktree group expanded after second click")
+	}
+}
+
+func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	beforeThreads := len(app.Threads)
+
+	// Clear files on active thread to verify Delete Worktree footer stays visible even at 0 files.
+	app.activeThread().Files = nil
+	tester.SetLocale("zh-Hans")
+
+	if err := tester.Click("删除 Worktree"); err != nil {
+		t.Fatalf("click 删除 Worktree with 0 files: %v", err)
+	}
+	if !app.ConfirmDelete.Open || len(app.Threads) != beforeThreads {
+		t.Fatalf("expected confirmation modal open before deleting thread")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-confirm-delete-zh.png"), tester.Image())
+	}
+
+	if err := tester.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
+	}
+	if app.ConfirmDelete.Open || len(app.Threads) != beforeThreads-1 {
+		t.Fatalf("expected thread deleted after confirmation, got %d threads", len(app.Threads))
+	}
+
+	// Remove a repository from the sidebar.
+	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
+		t.Fatalf("click 移除仓库 acme/web-console: %v", err)
+	}
+	if len(app.Repos) != 1 {
+		t.Fatalf("expected 1 repo remaining after removal, got %d", len(app.Repos))
+	}
+}
+
+func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	// Verify localized tool group header & always-visible IDE icon button with Diff open.
+	if err := tester.Click("使用了 4 个工具"); err != nil {
+		t.Fatalf("expected localized Chinese tool group header 使用了 4 个工具: %v", err)
+	}
+	if err := tester.Click("编辑器"); err != nil {
+		t.Fatalf("expected compact IDE icon button visible while Diff is open: %v", err)
+	}
+
+	// Open blank tab and select repo + branch via floating dropdown pickers.
+	if err := tester.Click("新建"); err != nil {
+		t.Fatalf("click 新建: %v", err)
+	}
+	if err := tester.Click("api-server ▾"); err != nil {
+		t.Fatalf("open repo dropdown: %v", err)
+	}
+	if err := tester.Click("acme/web-console"); err != nil {
+		t.Fatalf("pick acme/web-console from repo dropdown: %v", err)
+	}
+	if app.activeTab().NewRepoIdx != 1 {
+		t.Fatalf("expected NewRepoIdx 1, got %d", app.activeTab().NewRepoIdx)
+	}
+
+	if err := tester.Click("main ▾"); err != nil {
+		t.Fatalf("open branch dropdown: %v", err)
+	}
+	if err := tester.Click("release/v2"); err != nil {
+		t.Fatalf("pick release/v2 from branch dropdown: %v", err)
+	}
+	if app.activeTab().NewBranchIdx != 1 {
+		t.Fatalf("expected NewBranchIdx 1, got %d", app.activeTab().NewBranchIdx)
+	}
+}
+
+func TestBrandIconsUseSupportedSVG(t *testing.T) {
+	brands := map[string]*ui.SVG{
+		"cove":        icons.logo,
+		"cove-mono":   icons.logoMono,
+		"claude":      icons.claude,
+		"codex":       icons.codex,
+		"gemini":      icons.gemini,
+		"antigravity": icons.antigravity,
+	}
+	for name, svg := range brands {
+		if svg == nil {
+			t.Fatalf("brand icon %q is nil", name)
+		}
+		if unsupported := svg.Unsupported(); len(unsupported) > 0 {
+			t.Fatalf("brand icon %q uses unsupported SVG features: %v", name, unsupported)
+		}
+	}
+}
+
+func TestCommitModalAndSingleSessionDelete(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	// Open Commit modal from the Diff panel footer.
+	if err := tester.Click("提交并推送"); err != nil {
+		t.Fatalf("open commit modal: %v", err)
+	}
+	if !app.CommitModal.Open || app.CommitModal.Message == "" || !app.CommitModal.Push {
+		t.Fatalf("expected commit modal open with default message and push=true, got %+v", app.CommitModal)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-commit-modal-zh.png"), tester.Image())
+	}
+
+	// Toggle Push off -> CTA switches to 仅提交 and closes modal cleanly.
+	if err := tester.Click("提交后自动推送到远端"); err != nil {
+		t.Fatalf("toggle push off: %v", err)
+	}
+	if app.CommitModal.Push {
+		t.Fatalf("expected Push=false after toggling switch")
+	}
+	app.CommitModal.Message = "feat: add rate limiting middleware"
+	if err := tester.Click("仅提交"); err != nil {
+		t.Fatalf("click 仅提交: %v", err)
+	}
+	if app.CommitModal.Open {
+		t.Fatalf("expected commit modal closed after submit")
+	}
+
+	// Add a 2nd session to api-rate-limit, then remove ONLY that single session
+	// without deleting the original sibling session in the same worktree.
+	before := len(app.Threads)
+	if err := tester.Click("在 api-rate-limit 新建会话"); err != nil {
+		t.Fatalf("open sibling session tab: %v", err)
+	}
+	tab := app.activeTab()
+	tab.NewPrompt = "补充单元测试"
+	if err := tester.Click("在 api-rate-limit 启动"); err != nil {
+		t.Fatalf("start sibling session: %v", err)
+	}
+	if len(app.Threads) != before+1 {
+		t.Fatalf("expected %d threads, got %d", before+1, len(app.Threads))
+	}
+	if err := tester.Click("移除会话 补充单元测试"); err != nil {
+		t.Fatalf("remove single sibling session: %v", err)
+	}
+	if len(app.Threads) != before {
+		t.Fatalf("expected only single session removed (%d remaining), got %d", before, len(app.Threads))
+	}
+	if app.threadByID("th-1") == nil {
+		t.Fatalf("expected original worktree session th-1 to remain intact")
+	}
+}
+
+func TestChatCopyRetryAndScrollToBottomButton(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	if err := tester.Click("Align DataTable hairlines to Arc foundation"); err != nil {
+		t.Fatalf("select th-3: %v", err)
+	}
+	th := app.activeThread()
+	tab := app.activeTab()
+	initialMsgs := len(th.Messages)
+
+	// Copy response action should work without error.
+	if err := tester.Click("复制"); err != nil {
+		t.Fatalf("click 复制: %v", err)
+	}
+
+	// Retry last user prompt appends a new turn.
+	if err := tester.Click("重试"); err != nil {
+		t.Fatalf("click 重试: %v", err)
+	}
+	if len(th.Messages) <= initialMsgs {
+		t.Fatalf("expected retry to append a new turn, msgs=%d (was %d)", len(th.Messages), initialMsgs)
+	}
+
+	// Overflow chat and scroll to top -> floating 回到底部 button appears and snaps back.
+	for i := 0; i < 8; i++ {
+		th.Messages = append(th.Messages, &Message{
+			ID:   app.nextID("msg-extra"),
+			Text: "Paragraph one.\n\nParagraph two.\n\nParagraph three.",
+		})
+	}
+	tester.SetLocale("zh-Hans")
+	tab.ChatScroll.Y = 0
+	tester.SetLocale("zh-Hans")
+
+	if err := tester.Click("回到底部"); err != nil {
+		t.Fatalf("expected floating 回到底部 button when scrolled up: %v", err)
+	}
+	if tab.ChatScroll.Y < tab.ChatScroll.MaxY-1 {
+		t.Fatalf("expected 回到底部 to snap to bottom (Y=%.1f, MaxY=%.1f)", tab.ChatScroll.Y, tab.ChatScroll.MaxY)
+	}
+}
+
+func TestSettingsAutoSaveAndHookConfigCopy(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "prefs.json")
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.PrefsPath = prefsPath
+	app.OpenSettings()
+	tester.SetLocale("zh-Hans")
+
+	// Edit workspace name without pressing Enter, then navigate to Notifications & copy Hook JSON.
+	app.WorkspaceName = "My Custom Cove"
+	if err := tester.Click("通知与 Hook"); err != nil {
+		t.Fatalf("open notifications section: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-notifications-zh.png"), tester.Image())
+	}
+	if err := tester.Click("复制 JSON"); err != nil {
+		t.Fatalf("click 复制 JSON: %v", err)
+	}
+
+	// Clicking Back must auto-save WorkspaceName without needing Enter.
+	if err := tester.Click("返回"); err != nil {
+		t.Fatalf("click 返回: %v", err)
+	}
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if loaded.WorkspaceName != "My Custom Cove" {
+		t.Fatalf("expected auto-saved WorkspaceName %q, got %q", "My Custom Cove", loaded.WorkspaceName)
+	}
+}
+
+func TestPerAgentPermissionPickerPopover(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	// Active thread 1 is Claude: open its native permission popover and pick 跳过权限 (bypassPermissions).
+	if err := tester.Click("自动审批 ▾"); err != nil {
+		t.Fatalf("open Claude permission popover: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-perm-claude-zh.png"), tester.Image())
+	}
+	if err := tester.Click("跳过权限"); err != nil {
+		t.Fatalf("select Claude bypassPermissions: %v", err)
+	}
+	if app.activeThread().Mode != agent.ModeClaudeBypass {
+		t.Fatalf("expected ModeClaudeBypass, got %q", app.activeThread().Mode)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-toast-top-center-zh.png"), tester.Image())
+	}
+
+	// Switch to thread 2 (Codex): popover must show Codex's native sandbox/approval modes.
+	if err := tester.Click("Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("select Codex thread: %v", err)
+	}
+	if err := tester.Click("自动审核 ▾"); err != nil {
+		t.Fatalf("open Codex permission popover: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-perm-codex-zh.png"), tester.Image())
+	}
+	if err := tester.Click("只读沙箱"); err != nil {
+		t.Fatalf("select Codex read-only sandbox: %v", err)
+	}
+	if app.activeThread().Mode != agent.ModeCodexReadOnly {
+		t.Fatalf("expected ModeCodexReadOnly, got %q", app.activeThread().Mode)
+	}
+}
+
+func TestHiddenTitleBarLayout(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	tester.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+	tester.SetLocale("zh-Hans")
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-hidden-titlebar-dark-zh.png"), tester.Image())
+	}
+	app.OpenSettings()
+	tester.SetLocale("zh-Hans")
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-hidden-titlebar-settings-zh.png"), tester.Image())
+	}
+}
+
+func TestSidebarRepoCollapseAndExpand(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+
+	// Clicking the repository header collapses its worktrees.
+	if err := tester.Click("acme/api-server"); err != nil {
+		t.Fatalf("click acme/api-server to collapse: %v", err)
+	}
+	if !app.RepoCollapsed["repo-1"] {
+		t.Fatalf("expected repo-1 collapsed after clicking header")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-sidebar-repo-collapsed-zh.png"), tester.Image())
+	}
+
+	// Clicking again expands it back.
+	if err := tester.Click("acme/api-server"); err != nil {
+		t.Fatalf("click acme/api-server to expand: %v", err)
+	}
+	if app.RepoCollapsed["repo-1"] {
+		t.Fatalf("expected repo-1 expanded after second click")
+	}
+
+	// Clicking a worktree card chevron collapses that single worktree card to 1 line.
+	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
+	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+		t.Fatalf("collapse worktree card: %v", err)
+	}
+	if !app.WorktreeCardCollapsed[wtKey] {
+		t.Fatalf("expected worktree card %q collapsed", wtKey)
+	}
+	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+		t.Fatalf("expand worktree card: %v", err)
+	}
+	if app.WorktreeCardCollapsed[wtKey] {
+		t.Fatalf("expected worktree card %q expanded", wtKey)
+	}
+
+	// Clicking the sidebar toggle collapses the entire left workspace panel and clears traffic lights.
+	tester.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("折叠侧边栏"); err != nil {
+		t.Fatalf("collapse sidebar panel: %v", err)
+	}
+	if !app.SidebarHidden {
+		t.Fatalf("expected SidebarHidden=true after clicking 折叠侧边栏")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-sidebar-hidden-zh.png"), tester.Image())
+	}
+	if err := tester.Click("折叠侧边栏"); err != nil {
+		t.Fatalf("expand sidebar panel: %v", err)
+	}
+	if app.SidebarHidden {
+		t.Fatalf("expected SidebarHidden=false after second click")
+	}
+}
+
+func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	tester.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+	tester.SetLocale("zh-Hans")
+
+	// Navigate th-1 -> th-2, then test Back & Forward titlebar arrows.
+	if err := tester.Click("Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("select th-2: %v", err)
+	}
+	if app.ActiveThreadID != "th-2" {
+		t.Fatalf("expected ActiveThreadID th-2, got %q", app.ActiveThreadID)
+	}
+	if err := tester.Click("后退"); err != nil {
+		t.Fatalf("click 后退: %v", err)
+	}
+	if app.ActiveThreadID != "th-1" {
+		t.Fatalf("expected ActiveThreadID th-1 after Back, got %q", app.ActiveThreadID)
+	}
+	if err := tester.Click("前进"); err != nil {
+		t.Fatalf("click 前进: %v", err)
+	}
+	if app.ActiveThreadID != "th-2" {
+		t.Fatalf("expected ActiveThreadID th-2 after Forward, got %q", app.ActiveThreadID)
+	}
+
+	// Open the Orca-style "+ New Worktree" modal from acme/web-console's "+" button.
+	before := len(app.Threads)
+	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
+		t.Fatalf("click repo + button: %v", err)
+	}
+	if !app.NewWorktree.Open || app.NewWorktree.RepoID != "repo-2" {
+		t.Fatalf("expected NewWorktree modal open for repo-2, got %+v", app.NewWorktree)
+	}
+
+	// Open the base branch dropdown and pick release/v2.
+	if err := tester.Click("基准分支 main"); err != nil {
+		t.Fatalf("open base branch dropdown: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-new-worktree-branch-drop-zh.png"), tester.Image())
+	}
+	if err := tester.Click("release/v2"); err != nil {
+		t.Fatalf("pick release/v2 from branch dropdown: %v", err)
+	}
+	if app.NewWorktree.BaseBranch != "release/v2" {
+		t.Fatalf("expected BaseBranch release/v2, got %q", app.NewWorktree.BaseBranch)
+	}
+
+	// Open the Orca-style Agent selector, pick Antigravity -> Gemini 4 Neon -> XHigh.
+	if err := tester.Click("代理 Claude"); err != nil {
+		t.Fatalf("open agent selector: %v", err)
+	}
+	if err := tester.Click("Antigravity"); err != nil {
+		t.Fatalf("switch vendor tab to Antigravity: %v", err)
+	}
+	if err := tester.Click("Gemini 4 Neon"); err != nil {
+		t.Fatalf("pick Gemini 4 Neon: %v", err)
+	}
+	if err := tester.Click("XHigh"); err != nil {
+		t.Fatalf("pick XHigh effort: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-new-worktree-modal-zh.png"), tester.Image())
+	}
+
+	// Click outside the floating agent card to dismiss it cleanly while keeping the modal open.
+	if err := tester.Click("Dismiss picker"); err != nil {
+		t.Fatalf("dismiss floating agent card: %v", err)
+	}
+	if app.NewWorktree.AgentDropOpen || !app.NewWorktree.Open {
+		t.Fatalf("expected agent card dismissed while modal stays open")
+	}
+
+	// Leave branch blank -> creates a clean codename branch under repo-2 with Antigravity Gemini 4 Neon XHigh.
+	if err := tester.Click("以聊天方式打开"); err != nil {
+		t.Fatalf("click 以聊天方式打开: %v", err)
+	}
+	if app.NewWorktree.Open || len(app.Threads) != before+1 {
+		t.Fatalf("expected 1 new worktree thread created, got %d", len(app.Threads))
+	}
+	created := app.activeThread()
+	if created.RepoID != "repo-2" || created.BaseBranch != "release/v2" || created.Provider != ProviderAntigravity || created.ModelID != "gemini-4-neon-xhigh" || created.Effort != "xhigh" || !strings.HasPrefix(created.Branch, "feat/") {
+		t.Fatalf("unexpected created worktree thread: %+v", created)
+	}
+}
+
+func TestComposerPopoversAnchorTightlyAboveTrigger(t *testing.T) {
+	_, tester := newHeadlessApp(true, "zh-Hans")
+	if err := tester.Click("新建"); err != nil {
+		t.Fatalf("click 新建: %v", err)
+	}
+
+	// 1. Blank-tab Claude model picker (4 rows) must sit tightly above "Claude ▾"
+	//    without leaving a large floating gap caused by a hardcoded estimated height.
+	modelTrig, ok := tester.Find("Claude ▾")
+	if !ok {
+		t.Fatalf("expected Claude ▾ trigger button")
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank model picker: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-model-picker-blank-dark-zh.png"), tester.Image())
+	}
+	haikuRow, ok := tester.Find("Claude Haiku")
+	if !ok {
+		t.Fatalf("expected Claude Haiku row in model picker")
+	}
+	// Card bottom padding (10px) + 6px anchor gap -> bottom row sits ~16px above trigger.
+	claudeGap := modelTrig.Y - (haikuRow.Y + haikuRow.H)
+	if claudeGap < 8 || claudeGap > 32 {
+		t.Fatalf("expected Claude model picker bottom row 8..32px above trigger, got %.1fpx (rowBottom=%.1f, trigY=%.1f)", claudeGap, haikuRow.Y+haikuRow.H, modelTrig.Y)
+	}
+
+	// 2. Switching to Codex (different row count) keeps the card bottom pinned to the trigger.
+	if err := tester.Click("Codex"); err != nil {
+		t.Fatalf("switch to Codex tab: %v", err)
+	}
+	codexLastRow, ok := tester.Find("o3")
+	if !ok {
+		t.Fatalf("expected o3 row in Codex picker")
+	}
+	codexGap := modelTrig.Y - (codexLastRow.Y + codexLastRow.H)
+	if codexGap < 8 || codexGap > 32 {
+		t.Fatalf("expected Codex model picker bottom row 8..32px above trigger, got %.1fpx", codexGap)
+	}
+	tester.Key(0, ui.KeyEscape)
+
+	// 3. Branch simple picker (only 2 items) must also anchor tightly above its trigger.
+	brTrig, ok := tester.Find("main ▾")
+	if !ok {
+		t.Fatalf("expected branch trigger button")
+	}
+	if err := tester.Click("main ▾"); err != nil {
+		t.Fatalf("open branch picker: %v", err)
+	}
+	devRow, ok := tester.Find("develop")
+	if !ok {
+		t.Fatalf("expected develop row in branch picker")
+	}
+	brGap := brTrig.Y - (devRow.Y + devRow.H)
+	if brGap < 8 || brGap > 32 {
+		t.Fatalf("expected branch picker bottom row 8..32px above trigger, got %.1fpx (rowBottom=%.1f, trigY=%.1f)", brGap, devRow.Y+devRow.H, brTrig.Y)
+	}
+	tester.Key(0, ui.KeyEscape)
+
+	// 4. Switch to an active chat tab and verify the permission mode picker anchors tightly above "自动审批 ▾".
+	if err := tester.Click("Tab Add rate limiting to the public API"); err != nil {
+		t.Fatalf("switch to active chat tab: %v", err)
+	}
+	modeTrig, ok := tester.Find("自动审批 ▾")
+	if !ok {
+		t.Fatalf("expected 自动审批 ▾ trigger button")
+	}
+	if err := tester.Click("自动审批 ▾"); err != nil {
+		t.Fatalf("open mode picker: %v", err)
+	}
+	bypassRow, ok := tester.Find("跳过权限")
+	if !ok {
+		t.Fatalf("expected 跳过权限 row in mode picker")
+	}
+	modeGap := modeTrig.Y - (bypassRow.Y + bypassRow.H)
+	if modeGap < 8 || modeGap > 48 {
+		t.Fatalf("expected mode picker bottom row 8..48px above trigger, got %.1fpx (rowBottom=%.1f, trigY=%.1f)", modeGap, bypassRow.Y+bypassRow.H, modeTrig.Y)
+	}
+}
+
+func savePNG(t *testing.T, path string, img image.Image) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create %s: %v", path, err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatalf("encode %s: %v", path, err)
+	}
+}

@@ -1,0 +1,553 @@
+package coveui
+
+import (
+	"strings"
+
+	"cove/internal/components"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	settingsSecGeneral       = 0
+	settingsSecAppearance    = 1
+	settingsSecAgents        = 2
+	settingsSecWorktrees     = 3
+	settingsSecNotifications = 4
+)
+
+func (a *App) closeSettings() {
+	a.ShowSettings = false
+	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
+		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
+	}
+	a.savePreferences()
+}
+
+func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
+	if c.Shortcut(0, ui.KeyEscape) {
+		a.closeSettings()
+		return
+	}
+	focusSearch := c.Shortcut(ui.Cmd, ui.KeyK)
+
+	ui.Column(c).Fill().Background(pal.Background).Children(func() {
+		// Top header: Back + "Settings" title on left, "Search settings ⌘K" on right.
+		bar := c.TitleBar()
+		padL := max(float32(22), bar.Left+12)
+		padR := max(float32(22), bar.Right+12)
+		ui.Row(c).
+			Height(max(float32(60), bar.Height+14)).
+			Padding(0, padR, 0, padL).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.BorderSubtle).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			DragWindow().
+			Shrink(0).
+			Children(func() {
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					if components.IconButton(c, pal, a.t(c, "settings.back"), icons.arrowLeft, false) {
+						a.closeSettings()
+					}
+					ui.Text(c, a.t(c, "settings.title")).FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
+				})
+
+				// Search settings pill input with trailing ⌘K keycap.
+				ui.Row(c).
+					Width(310).
+					Padding(6, 10).
+					Gap(8).
+					Radius(12).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					AlignItems(ui.Center).
+					Children(func() {
+						ui.Icon(c, icons.search).FontSize(13).TextColor(pal.TextMuted)
+						searchIn := ui.TextInputBase(c.Key("settings-search"), &a.SettingsSearch).
+							Placeholder(a.t(c, "settings.searchPlaceholder")).
+							PlaceholderColor(pal.TextMuted).
+							FontSize(12).
+							TextColor(pal.Text).
+							Grow(1)
+						if focusSearch {
+							searchIn.Focus()
+						}
+						components.Keycap(c, pal, "⌘K", false)
+					})
+			})
+
+		// Body: Left category navigation rail + Right scrollable setting rows.
+		ui.Row(c).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
+			// Left navigation sidebar.
+			ui.Column(c).
+				Width(236).
+				FillHeight().
+				Padding(14, 12).
+				Gap(3).
+				BorderWidth(0, 1, 0, 0).
+				BorderColor(pal.BorderSubtle).
+				Background(pal.Stage).
+				Shrink(0).
+				Children(func() {
+					type navDef struct {
+						id   int
+						key  string
+						icon *ui.SVG
+					}
+					items := []navDef{
+						{settingsSecGeneral, "settings.nav.general", icons.sliders},
+						{settingsSecAppearance, "settings.nav.appearance", icons.paletteIcon},
+						{settingsSecAgents, "settings.nav.agents", icons.terminal},
+						{settingsSecWorktrees, "settings.nav.worktrees", icons.branch},
+						{settingsSecNotifications, "settings.nav.notifications", icons.bell},
+					}
+					for _, it := range items {
+						active := a.SettingsSearch == "" && a.SettingsSection == it.id
+						if components.NavItem(c, pal, it.key, it.icon, a.t(c, it.key), active) {
+							a.SettingsSection = it.id
+							a.SettingsSearch = ""
+						}
+					}
+				})
+
+			// Right scrollable settings content (horizontally centered on wide windows).
+			ui.Scroll(c.Key("settings-scroll")).Grow(1).FillHeight().Padding(28, 44).Children(func() {
+				ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Column(c).FillWidth().MaxWidth(760).Gap(32).Padding(0, 0, 32, 0).Children(func() {
+						q := strings.ToLower(strings.TrimSpace(a.SettingsSearch))
+						matchedAny := false
+
+						showSec := func(sec int) bool {
+							if q != "" {
+								return true
+							}
+							// Match reference layout: General view shows General followed by
+							// Appearance right below; other tabs focus their own section cleanly.
+							if a.SettingsSection == settingsSecGeneral {
+								return sec == settingsSecGeneral || sec == settingsSecAppearance
+							}
+							return a.SettingsSection == sec
+						}
+
+						if showSec(settingsSecGeneral) {
+							if a.renderSettingsGeneral(c, pal, q) {
+								matchedAny = true
+							}
+						}
+						if showSec(settingsSecAppearance) {
+							if a.renderSettingsAppearance(c, pal, q) {
+								matchedAny = true
+							}
+						}
+						if showSec(settingsSecAgents) {
+							if a.renderSettingsAgents(c, pal, q) {
+								matchedAny = true
+							}
+						}
+						if showSec(settingsSecWorktrees) {
+							if a.renderSettingsWorktrees(c, pal, q) {
+								matchedAny = true
+							}
+						}
+						if showSec(settingsSecNotifications) {
+							if a.renderSettingsNotifications(c, pal, q) {
+								matchedAny = true
+							}
+						}
+
+						if !matchedAny && q != "" {
+							ui.Column(c).FillWidth().Padding(40, 0).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, a.t(c, "settings.noResults")).FontSize(13).TextColor(pal.TextMuted)
+							})
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+func matchesQuery(q string, fields ...string) bool {
+	if q == "" {
+		return true
+	}
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func renderSettingsSectionHeader(c *ui.Context, pal components.Palette, title, subtitle string) {
+	ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 6, 0).Children(func() {
+		ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.Text)
+		ui.Text(c, subtitle).FontSize(12).TextColor(pal.TextMuted)
+	})
+}
+
+func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q string) bool {
+	nameTitle, nameDesc := a.t(c, "settings.general.workspaceName"), a.t(c, "settings.general.workspaceNameDesc")
+	langTitle, langDesc := a.t(c, "settings.general.language"), a.t(c, "settings.general.languageDesc")
+	edTitle, edDesc := a.t(c, "settings.general.editor"), a.t(c, "settings.general.editorDesc")
+	obTitle, obDesc := a.t(c, "settings.general.setupGuide"), a.t(c, "settings.general.setupGuideDesc")
+
+	showName := matchesQuery(q, nameTitle, nameDesc)
+	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "language")
+	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
+	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
+	if !showName && !showLang && !showEd && !showOb {
+		return false
+	}
+
+	ui.Column(c.Key("sec-general")).FillWidth().Children(func() {
+		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.general"), a.t(c, "settings.general.subtitle"))
+
+		if showName {
+			components.SettingRow(c, pal, nameTitle, nameDesc, func() {
+				ui.Box(c).Width(250).Children(func() {
+					in := components.TextField(c, pal, "set-ws-name", &a.WorkspaceName, "Cove Workspace")
+					if in.Submitted() {
+						if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
+							a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
+						}
+						a.savePreferences()
+					}
+				})
+			})
+		}
+
+		if showLang {
+			components.SettingRow(c, pal, langTitle, langDesc, func() {
+				langIdx := 0
+				switch a.LocaleOverride {
+				case "en":
+					langIdx = 1
+				case "zh-Hans":
+					langIdx = 2
+				}
+				prev := langIdx
+				components.Segmented(c, pal, &langIdx, false,
+					a.t(c, "settings.general.langAuto"),
+					"English",
+					"简体中文",
+				)
+				if langIdx != prev {
+					switch langIdx {
+					case 1:
+						a.SetLocale("en")
+					case 2:
+						a.SetLocale("zh-Hans")
+					default:
+						a.SetLocale("")
+					}
+					a.savePreferences()
+				}
+			})
+		}
+
+		if showEd {
+			components.SettingRow(c, pal, edTitle, edDesc, func() {
+				prev := a.ExternalEditor
+				components.Segmented(c, pal, &a.ExternalEditor, false, "VS Code", "Cursor", "Zed")
+				if a.ExternalEditor != prev {
+					a.savePreferences()
+				}
+			})
+		}
+
+		if showOb {
+			components.SettingRow(c, pal, obTitle, obDesc, func() {
+				if components.SecondaryButton(c, pal, a.t(c, "settings.general.reopenGuide"), nil) {
+					a.ShowSettings = false
+					a.OpenOnboarding()
+				}
+			})
+		}
+	})
+	return true
+}
+
+func (a *App) renderSettingsAppearance(c *ui.Context, pal components.Palette, q string) bool {
+	themeTitle, themeDesc := a.t(c, "settings.appearance.theme"), a.t(c, "settings.appearance.themeDesc")
+	densTitle, densDesc := a.t(c, "settings.appearance.density"), a.t(c, "settings.appearance.densityDesc")
+	diffTitle, diffDesc := a.t(c, "settings.appearance.diffLayout"), a.t(c, "settings.appearance.diffLayoutDesc")
+
+	showTheme := matchesQuery(q, themeTitle, themeDesc, "light", "dark", "system")
+	showDens := matchesQuery(q, densTitle, densDesc, "compact", "comfortable")
+	showDiff := matchesQuery(q, diffTitle, diffDesc, "unified", "split", "diff")
+	if !showTheme && !showDens && !showDiff {
+		return false
+	}
+
+	ui.Column(c.Key("sec-appearance")).FillWidth().Children(func() {
+		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.appearance"), a.t(c, "settings.appearance.subtitle"))
+
+		if showTheme {
+			components.SettingRow(c, pal, themeTitle, themeDesc, func() {
+				// Map ThemeMode (0 System, 1 Light, 2 Dark) to visual order: Light | Dark | System.
+				segIdx := 2
+				switch a.ThemeMode {
+				case 1:
+					segIdx = 0
+				case 2:
+					segIdx = 1
+				}
+				prev := segIdx
+				components.Segmented(c, pal, &segIdx, false,
+					a.t(c, "settings.appearance.themeLight"),
+					a.t(c, "settings.appearance.themeDark"),
+					a.t(c, "settings.appearance.themeSystem"),
+				)
+				if segIdx != prev {
+					switch segIdx {
+					case 0:
+						a.ThemeMode = 1
+					case 1:
+						a.ThemeMode = 2
+					default:
+						a.ThemeMode = 0
+					}
+					a.savePreferences()
+				}
+			})
+		}
+
+		if showDens {
+			components.SettingRow(c, pal, densTitle, densDesc, func() {
+				densIdx := 0
+				if a.CompactDensity {
+					densIdx = 1
+				}
+				prev := densIdx
+				components.Segmented(c, pal, &densIdx, false,
+					a.t(c, "settings.appearance.comfortable"),
+					a.t(c, "settings.appearance.compact"),
+				)
+				if densIdx != prev {
+					a.CompactDensity = densIdx == 1
+					a.savePreferences()
+				}
+			})
+		}
+
+		if showDiff {
+			components.SettingRow(c, pal, diffTitle, diffDesc, func() {
+				prev := a.DiffLayout
+				components.Segmented(c, pal, &a.DiffLayout, false, a.t(c, "diff.unified"), a.t(c, "diff.split"))
+				if a.DiffLayout != prev {
+					a.savePreferences()
+				}
+			})
+		}
+	})
+	return true
+}
+
+func (a *App) renderSettingsAgents(c *ui.Context, pal components.Palette, q string) bool {
+	anyMatch := false
+	for _, m := range availableModels {
+		if matchesQuery(q, m.Name, m.CLI, a.t(c, m.DescKey), "agent") {
+			anyMatch = true
+			break
+		}
+	}
+	if !anyMatch {
+		return false
+	}
+
+	ui.Column(c.Key("sec-agents")).FillWidth().Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Padding(0, 0, 6, 0).Children(func() {
+			ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
+				ui.Text(c, a.t(c, "settings.nav.agents")).FontSize(14).FontWeight(600).TextColor(pal.Text)
+				ui.Text(c, a.t(c, "settings.agents.subtitle")).FontSize(12).TextColor(pal.TextMuted)
+			})
+			if components.SecondaryButton(c, pal, a.t(c, "settings.agents.redetect"), icons.refresh) {
+				a.RefreshCLIStatus()
+			}
+		})
+
+		for _, m := range availableModels {
+			desc := a.t(c, m.DescKey)
+			if !matchesQuery(q, m.Name, m.CLI, desc, "agent") {
+				continue
+			}
+			prov := m.Provider
+			enabled := a.EnabledAgents[prov]
+			ui.Row(c.Key("agent-row-"+string(prov))).
+				FillWidth().
+				Padding(15, 0).
+				BorderWidth(0, 0, 1, 0).
+				BorderColor(pal.BorderSubtle).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(24).
+				Children(func() {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+						ui.Box(c).
+							Size(32, 32).
+							Radius(9).
+							Background(pal.Surface).
+							Border(1, pal.BorderSubtle).
+							Center().
+							Shrink(0).
+							Children(func() {
+								renderProviderIcon(c, prov, 17, pal)
+							})
+						ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
+							ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, m.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
+								ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle).Children(func() {
+									ui.Text(c, m.CLI).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+								})
+							})
+							ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted)
+						})
+					})
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if known, installed := a.isCLIInstalled(prov); known {
+							if installed {
+								components.Badge(c, pal.SuccessBg, pal.Success, a.t(c, "cli.installed"))
+							} else {
+								components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "cli.missing"))
+							}
+						}
+						if components.Switch(c, pal, "sw-agent-"+string(prov), &enabled, "Toggle "+m.Name) {
+							if !enabled && a.enabledAgentCount() <= 1 {
+								c.Toast(a.t(c, "settings.agents.keepOne"))
+								return
+							}
+							a.EnabledAgents[prov] = enabled
+							a.savePreferences()
+						}
+					})
+				})
+		}
+	})
+	return true
+}
+
+func (a *App) renderSettingsWorktrees(c *ui.Context, pal components.Palette, q string) bool {
+	rootT, rootD := a.t(c, "settings.worktrees.root"), a.t(c, "settings.worktrees.rootDesc")
+	baseT, baseD := a.t(c, "settings.worktrees.baseBranch"), a.t(c, "settings.worktrees.baseBranchDesc")
+	setupT, setupD := a.t(c, "settings.worktrees.setupScript"), a.t(c, "settings.worktrees.setupScriptDesc")
+
+	sRoot := matchesQuery(q, rootT, rootD, "worktree", "git")
+	sBase := matchesQuery(q, baseT, baseD, "branch", "main")
+	sSetup := matchesQuery(q, setupT, setupD, "setup.sh")
+	if !sRoot && !sBase && !sSetup {
+		return false
+	}
+
+	ui.Column(c.Key("sec-worktrees")).FillWidth().Children(func() {
+		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.worktrees"), a.t(c, "settings.worktrees.subtitle"))
+
+		if sRoot {
+			components.SettingRow(c, pal, rootT, rootD, func() {
+				ui.Box(c).Width(250).Children(func() {
+					if components.TextField(c, pal, "set-wt-root", &a.WorktreeRoot, "~/.worktrees").Submitted() {
+						a.savePreferences()
+					}
+				})
+			})
+		}
+		if sBase {
+			components.SettingRow(c, pal, baseT, baseD, func() {
+				ui.Box(c).Width(250).Children(func() {
+					if components.TextField(c, pal, "set-base-branch", &a.DefaultBaseBranch, "main").Submitted() {
+						a.savePreferences()
+					}
+				})
+			})
+		}
+		if sSetup {
+			components.SettingRow(c, pal, setupT, setupD, func() {
+				if components.Switch(c, pal, "sw-setup", &a.RunSetupScript, setupT) {
+					a.savePreferences()
+				}
+			})
+		}
+	})
+	return true
+}
+
+func (a *App) claudeHookSnippet() string {
+	baseURL := "http://127.0.0.1:" + a.HookPort
+	if a.HookServer != nil {
+		baseURL = a.HookServer.BaseURL()
+	}
+	return `{
+  "hooks": {
+    "PreToolUse": [{
+      "hooks": [{
+        "type": "command",
+        "command": "curl -sS -X POST \"${COVE_HOOK_URL:-` + baseURL + `/hook/default}?wait=1\" -H 'Content-Type: application/json' -d @-"
+      }]
+    }],
+    "Stop": [{
+      "hooks": [{
+        "type": "command",
+        "command": "curl -sS -X POST \"${COVE_HOOK_URL:-` + baseURL + `/hook/default}\" -H 'Content-Type: application/json' -d '{\"event\":\"Stop\"}'"
+      }]
+    }]
+  }
+}`
+}
+
+func (a *App) renderSettingsNotifications(c *ui.Context, pal components.Palette, q string) bool {
+	apT, apD := a.t(c, "settings.notifications.approval"), a.t(c, "settings.notifications.approvalDesc")
+	cpT, cpD := a.t(c, "settings.notifications.complete"), a.t(c, "settings.notifications.completeDesc")
+	ptT, ptD := a.t(c, "settings.notifications.hookPort"), a.t(c, "settings.notifications.hookPortDesc")
+	hkT, hkD := a.t(c, "settings.notifications.hookSetup"), a.t(c, "settings.notifications.hookSetupDesc")
+
+	sAp := matchesQuery(q, apT, apD, "approval", "hook")
+	sCp := matchesQuery(q, cpT, cpD, "complete")
+	sPt := matchesQuery(q, ptT, ptD, "port", "hook")
+	sHk := matchesQuery(q, hkT, hkD, "hook", "claude", "json")
+	if !sAp && !sCp && !sPt && !sHk {
+		return false
+	}
+
+	ui.Column(c.Key("sec-notifications")).FillWidth().Children(func() {
+		renderSettingsSectionHeader(c, pal, a.t(c, "settings.nav.notifications"), a.t(c, "settings.notifications.subtitle"))
+
+		if sAp {
+			components.SettingRow(c, pal, apT, apD, func() {
+				if components.Switch(c, pal, "sw-notify-ap", &a.NotifyApproval, apT) {
+					a.savePreferences()
+				}
+			})
+		}
+		if sCp {
+			components.SettingRow(c, pal, cpT, cpD, func() {
+				if components.Switch(c, pal, "sw-notify-cp", &a.NotifyComplete, cpT) {
+					a.savePreferences()
+				}
+			})
+		}
+		if sPt {
+			components.SettingRow(c, pal, ptT, ptD, func() {
+				ui.Box(c).Width(140).Children(func() {
+					if components.TextField(c, pal, "set-hook-port", &a.HookPort, "54912").Submitted() {
+						a.savePreferences()
+					}
+				})
+			})
+		}
+		if sHk {
+			endpoint := "http://127.0.0.1:" + a.HookPort + "/hook/<thread-id>"
+			if a.HookServer != nil {
+				endpoint = a.HookServer.BaseURL() + "/hook/<thread-id>"
+			}
+			components.SettingRow(c, pal, hkT, hkD+"\n"+endpoint, func() {
+				if components.SecondaryButton(c, pal, a.t(c, "settings.notifications.copyHookConfig"), icons.copyIcon) {
+					c.WriteClipboard(a.claudeHookSnippet())
+					c.Toast(a.t(c, "toast.hookConfigCopied"))
+				}
+			})
+		}
+	})
+	return true
+}

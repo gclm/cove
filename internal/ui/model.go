@@ -1,0 +1,513 @@
+package coveui
+
+import (
+	"strings"
+	"time"
+
+	"cove/internal/agent"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui/editor"
+)
+
+// Provider identifies the underlying local CLI coding agent attached to a worktree.
+type Provider string
+
+const (
+	ProviderClaude      Provider = "claude"
+	ProviderCodex       Provider = "codex"
+	ProviderAntigravity Provider = "antigravity"
+)
+
+type modelOption struct {
+	Provider Provider
+	Name     string
+	Label    string
+	CLI      string
+	DescKey  string
+}
+
+var availableModels = []modelOption{
+	{Provider: ProviderClaude, Name: "Claude", Label: "Claude Code", CLI: "claude", DescKey: "onboarding.agentClaudeDesc"},
+	{Provider: ProviderCodex, Name: "Codex", Label: "Codex CLI", CLI: "codex", DescKey: "onboarding.agentCodexDesc"},
+	{Provider: ProviderAntigravity, Name: "Antigravity", Label: "Antigravity", CLI: "agy", DescKey: "onboarding.agentAntigravityDesc"},
+}
+
+// ThreadStatus summarizes the live state of an agent running in a worktree.
+type ThreadStatus int
+
+const (
+	StatusRunning ThreadStatus = iota
+	StatusWaiting
+	StatusReady
+)
+
+// Repo represents a registered local git repository.
+type Repo struct {
+	ID         string
+	Name       string
+	Path       string
+	BaseBranch string
+	Branches   []string
+	IsDemo     bool
+}
+
+// DiffFile holds both a fit-content DiffState for inline chat review and a
+// full-height DiffState for the right-hand inspector so scrolling and layout
+// modes stay independent.
+type DiffFile struct {
+	Name       string
+	Path       string
+	ChangeKind string // "A", "M", "D"
+	Added      int
+	Deleted    int
+	InlineDiff *editor.DiffState
+	PanelDiff  *editor.DiffState
+}
+
+func newDiffFile(name, path, kind, oldText, newText string) *DiffFile {
+	oldBuf := editor.NewBuffer(oldText)
+	newBuf := editor.NewBuffer(newText)
+	lang := editor.LanguageForText(name, newText)
+	if lang != nil {
+		oldBuf.SetLanguage(lang)
+		newBuf.SetLanguage(lang)
+	}
+
+	inline := &editor.DiffState{
+		Old:        oldBuf,
+		New:        newBuf,
+		Layout:     editor.DiffUnified,
+		Inline:     editor.DiffInlineWordAlt,
+		Indicators: editor.DiffClassic,
+		Wrap:       true,
+	}
+	panel := &editor.DiffState{
+		Old:           oldBuf,
+		New:           newBuf,
+		Layout:        editor.DiffUnified,
+		Inline:        editor.DiffInlineWordAlt,
+		Indicators:    editor.DiffClassic,
+		LineSelection: true,
+		Wrap:          true,
+	}
+	added, deleted := panel.Stats()
+	return &DiffFile{
+		Name:       name,
+		Path:       path,
+		ChangeKind: kind,
+		Added:      added,
+		Deleted:    deleted,
+		InlineDiff: inline,
+		PanelDiff:  panel,
+	}
+}
+
+// ReasoningBlock mirrors Arc UI's collapsible thinking block inside a chat turn.
+type ReasoningBlock struct {
+	ID       string
+	Duration string
+	Steps    []string
+	Open     bool
+}
+
+// ToolCallItem is one tool execution row inside a grouped ToolCallGroup.
+type ToolCallItem struct {
+	ID      string
+	Kind    string // "file", "search", "edit"
+	Label   string
+	Meta    string
+	Running bool
+	Detail  string
+	Open    bool
+}
+
+// ToolCallGroup mirrors Arc UI's grouped collapsible Tool call card.
+type ToolCallGroup struct {
+	ID    string
+	Label string
+	Open  bool
+	Items []*ToolCallItem
+}
+
+// InlineDiffBlock attaches a multi-file review card directly to an assistant turn.
+type InlineDiffBlock struct {
+	Note     string
+	Approved bool
+	Active   int
+}
+
+// ApprovalState tracks whether an inline permission gate is still pending.
+type ApprovalState int
+
+const (
+	ApprovalPending ApprovalState = iota
+	ApprovalApproved
+	ApprovalDenied
+)
+
+// ApprovalParam is a key-value entry in the muted inset block of an ApprovalCard.
+type ApprovalParam struct {
+	Key   string
+	Value string
+}
+
+// ApprovalCard embeds an interactive permission gate inline in chat.
+type ApprovalCard struct {
+	ID             string
+	HookApprovalID string
+	Risk           string // "high", "medium", "low"
+	Headline       string
+	Note           string
+	Params         []ApprovalParam
+	State          ApprovalState
+}
+
+// Message is one user or assistant turn in a worktree conversation.
+type Message struct {
+	ID           string
+	IsUser       bool
+	Text         string
+	ThinkingLive bool
+	Reasoning    *ReasoningBlock
+	Tools        *ToolCallGroup
+	InlineDiff   *InlineDiffBlock
+	Approval     *ApprovalCard
+}
+
+// Thread maps 1:1 to a Git worktree + agent conversation + optional native terminal.
+type Thread struct {
+	ID           string
+	RepoID       string
+	Title        string
+	Branch       string
+	BaseBranch   string
+	WorktreePath string
+	Provider     Provider
+	ModelID      string
+	Effort       string
+	ModelLabel   string
+	SessionID    string
+	Mode         agent.PermissionMode
+	Status       ThreadStatus
+	Elapsed      string
+	StartedAt    time.Time
+	IsDemo       bool
+	Files        []*DiffFile
+	Messages     []*Message
+	TerminalLogs []string
+	Term         *terminal.Terminal
+	TermErr      string
+	AgentTerm    *terminal.Terminal
+	AgentTermCmd string
+	AgentTermErr string
+	RunHandle    *agent.RunHandle
+}
+
+func (t *Thread) diffStats() (added, deleted int) {
+	for _, f := range t.Files {
+		added += f.Added
+		deleted += f.Deleted
+	}
+	return added, deleted
+}
+
+func (t *Thread) shortBranch() string {
+	b := t.Branch
+	for _, prefix := range []string{"feat/", "fix/", "chore/", "task/"} {
+		if strings.HasPrefix(b, prefix) {
+			return strings.TrimPrefix(b, prefix)
+		}
+	}
+	return b
+}
+
+func seedData() ([]Repo, []*Thread) {
+	repos := []Repo{
+		{ID: "repo-1", Name: "acme/api-server", Path: "~/code/api-server", BaseBranch: "main", Branches: []string{"main", "develop"}, IsDemo: true},
+		{ID: "repo-2", Name: "acme/web-console", Path: "~/code/web-console", BaseBranch: "main", Branches: []string{"main", "release/v2"}, IsDemo: true},
+	}
+
+	rateLimitNew := strings.TrimLeft(`
+package middleware
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+const (
+	window = 60 * time.Second
+	limit  = 60
+)
+
+func RateLimit(store CounterStore) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := "rate:" + apiKeyOrIP(r)
+			count, err := store.Incr(r.Context(), key, window)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rem := max(0, limit-count)
+			w.Header().Set("RateLimit-Remaining", strconv.Itoa(rem))
+			if count <= limit {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+		})
+	}
+}
+`, "\n")
+
+	routesOld := strings.TrimLeft(`
+package api
+
+import "net/http"
+
+func NewRouter() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/orders", handleOrders)
+	return mux
+}
+`, "\n")
+
+	routesNew := strings.TrimLeft(`
+package api
+
+import (
+	"net/http"
+
+	"acme/api-server/internal/middleware"
+)
+
+func NewRouter(store middleware.CounterStore) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/orders", handleOrders)
+	return middleware.RateLimit(store)(mux)
+}
+`, "\n")
+
+	jwtOld := strings.TrimLeft(`
+package auth
+
+import (
+	"context"
+	"sync"
+)
+
+type TokenManager struct {
+	store TokenStore
+	mu    sync.Mutex
+}
+
+func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.issueFresh(ctx, uid)
+}
+`, "\n")
+
+	jwtNew := strings.TrimLeft(`
+package auth
+
+import (
+	"context"
+
+	"golang.org/x/sync/singleflight"
+)
+
+type TokenManager struct {
+	store TokenStore
+	sf    singleflight.Group
+}
+
+func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
+	v, err, _ := m.sf.Do(uid, func() (any, error) {
+		if tok, ok := m.store.GetFresh(uid); ok {
+			return tok, nil
+		}
+		return m.issueFresh(ctx, uid)
+	})
+	if err != nil {
+		return Token{}, err
+	}
+	return v.(Token), nil
+}
+`, "\n")
+
+	tableOld := `<tr className="border-b border-zinc-800 hover:bg-zinc-900">
+  {row.cells.map(renderCell)}
+</tr>
+`
+	tableNew := `<tr className="border-b border-[var(--border-subtle)] hover:bg-[var(--surface-hover)]">
+  {row.cells.map(renderCell)}
+</tr>
+`
+
+	threads := []*Thread{
+		{
+			ID:           "th-1",
+			RepoID:       "repo-1",
+			Title:        "Add rate limiting to the public API",
+			Branch:       "feat/api-rate-limit",
+			BaseBranch:   "main",
+			WorktreePath: "~/code/api-server/.worktrees/api-rate-limit",
+			Provider:     ProviderClaude,
+			ModelLabel:   "Claude Sonnet 5.5",
+			Status:       StatusWaiting,
+			Elapsed:      "6m 40s",
+			IsDemo:       true,
+			Files: []*DiffFile{
+				newDiffFile("rate_limit.go", "internal/middleware/rate_limit.go", "A", "", rateLimitNew),
+				newDiffFile("routes.go", "internal/api/routes.go", "M", routesOld, routesNew),
+			},
+			Messages: []*Message{
+				{
+					ID:     "m-1",
+					IsUser: true,
+					Text:   "给公开 API 加上 Redis 固定窗口限流中间件，按 X-API-Key 每分钟限制 60 次请求，并在 routes.go 里统一挂载。",
+				},
+				{
+					ID: "m-2",
+					Reasoning: &ReasoningBlock{
+						ID:       "rs-1",
+						Duration: "4s",
+						Steps: []string{
+							"1. 检查 internal/api/routes.go，确认所有 /v1 路由共用同一个 ServeMux。",
+							"2. 新增 internal/middleware/rate_limit.go，使用固定 60 秒窗口计数并返回 RateLimit-Remaining / Retry-After 头。",
+							"3. 保持存储依赖为 CounterStore 接口，便于单元测试无 Redis 依赖。",
+						},
+					},
+					Text: "已经梳理完公开路由结构，我新建了固定窗口限流中间件 `internal/middleware/rate_limit.go` 并挂载到了 `NewRouter` 上。",
+					Tools: &ToolCallGroup{
+						ID:    "tg-1",
+						Label: "Used 4 tools",
+						Open:  true,
+						Items: []*ToolCallItem{
+							{ID: "tc-1", Kind: "file", Label: "Read internal/api/routes.go", Meta: "0.9s", Detail: "Found /v1/orders mounted on NewRouter()."},
+							{ID: "tc-2", Kind: "search", Label: "Searched for rate limit middleware", Meta: "1.0s", Detail: "0 existing rate limit handlers found."},
+							{ID: "tc-3", Kind: "edit", Label: "Created internal/middleware/rate_limit.go", Meta: "1.2s", Detail: "Added 60 req/min CounterStore middleware."},
+							{ID: "tc-4", Kind: "edit", Label: "Edited internal/api/routes.go", Meta: "0.6s", Detail: "Wrapped mux with middleware.RateLimit(store)."},
+						},
+					},
+					InlineDiff: &InlineDiffBlock{
+						Note: "Nothing is merged until you approve.",
+					},
+					Approval: &ApprovalCard{
+						ID:       "ap-1",
+						Risk:     "high",
+						Headline: "Run go test ./internal/middleware/... -race",
+						Note:     "将在当前独立 Worktree 中执行限流中间件的竞态单元测试。",
+						Params: []ApprovalParam{
+							{Key: "Worktree", Value: "~/code/api-server/.worktrees/api-rate-limit"},
+							{Key: "Branch", Value: "feat/api-rate-limit"},
+							{Key: "Hook", Value: "PreToolUse · Bash"},
+						},
+						State: ApprovalPending,
+					},
+				},
+			},
+			TerminalLogs: []string{
+				"[worktree] git worktree add -b feat/api-rate-limit .worktrees/api-rate-limit origin/main",
+				"[setup] linked .env -> .worktrees/api-rate-limit/.env (14ms)",
+				"$ claude --hook-url http://127.0.0.1:54912/hook/th-1",
+				"Waiting for tool approval: go test ./internal/middleware/... -race",
+			},
+		},
+		{
+			ID:           "th-2",
+			RepoID:       "repo-1",
+			Title:        "Fix concurrent JWT refresh race condition",
+			Branch:       "fix/jwt-refresh-lock",
+			BaseBranch:   "main",
+			WorktreePath: "~/code/api-server/.worktrees/jwt-refresh-lock",
+			Provider:     ProviderCodex,
+			ModelLabel:   "Codex · GPT-6.1",
+			Status:       StatusRunning,
+			Elapsed:      "1m 54s",
+			IsDemo:       true,
+			Files: []*DiffFile{
+				newDiffFile("token_manager.go", "internal/auth/token_manager.go", "M", jwtOld, jwtNew),
+			},
+			Messages: []*Message{
+				{
+					ID:     "m-21",
+					IsUser: true,
+					Text:   "并发刷新 JWT 时偶尔会触发旧 token 提前失效，用 singleflight 合并同一用户的并发刷新请求，并跑 -race 测试。",
+				},
+				{
+					ID:           "m-22",
+					ThinkingLive: true,
+					Text:         "正在将 `TokenManager` 的互斥锁替换为 `singleflight.Group`，并运行 16 并发协程的竞态测试。",
+					Tools: &ToolCallGroup{
+						ID:    "tg-2",
+						Label: "Using 2 tools",
+						Open:  true,
+						Items: []*ToolCallItem{
+							{ID: "tc-21", Kind: "edit", Label: "Edited internal/auth/token_manager.go", Meta: "1.4s", Detail: "Switched sync.Mutex to singleflight.Group."},
+							{ID: "tc-22", Kind: "search", Label: "Running go test ./internal/auth/... -race", Meta: "running", Running: true, Detail: "Checking concurrent refresh path under race detector."},
+						},
+					},
+				},
+			},
+			TerminalLogs: []string{
+				"[worktree] git worktree add -b fix/jwt-refresh-lock .worktrees/jwt-refresh-lock origin/main",
+				"$ codex --cwd .worktrees/jwt-refresh-lock",
+				"$ go test ./internal/auth/... -race",
+			},
+		},
+		{
+			ID:           "th-3",
+			RepoID:       "repo-2",
+			Title:        "Align DataTable hairlines to Arc foundation",
+			Branch:       "chore/table-hairlines",
+			BaseBranch:   "main",
+			WorktreePath: "~/code/web-console/.worktrees/table-hairlines",
+			Provider:     ProviderAntigravity,
+			ModelLabel:   "Antigravity",
+			Status:       StatusReady,
+			Elapsed:      "4m 12s",
+			IsDemo:       true,
+			Files: []*DiffFile{
+				newDiffFile("DataTable.tsx", "src/components/DataTable.tsx", "M", tableOld, tableNew),
+			},
+			Messages: []*Message{
+				{
+					ID:     "m-31",
+					IsUser: true,
+					Text:   "把 DataTable.tsx 里的硬编码边框统一换成 Arc 的语义变量 --border-subtle。",
+				},
+				{
+					ID: "m-32",
+					Reasoning: &ReasoningBlock{
+						ID:       "rs-3",
+						Duration: "2s",
+						Steps:    []string{"替换 border-zinc-800 为语义 token，确保亮暗主题对比度一致。"},
+					},
+					Text: "已完成替换，14 项 UI 测试全部通过。",
+					Tools: &ToolCallGroup{
+						ID:    "tg-3",
+						Label: "Used 2 tools",
+						Open:  false,
+						Items: []*ToolCallItem{
+							{ID: "tc-31", Kind: "edit", Label: "Edited src/components/DataTable.tsx", Meta: "0.7s", Detail: "Updated hairline and hover background classes."},
+							{ID: "tc-32", Kind: "file", Label: "Verified pnpm test --run (14/14)", Meta: "2.1s", Detail: "All snapshot and unit tests passed."},
+						},
+					},
+				},
+			},
+			TerminalLogs: []string{
+				"$ agy \"align table hairlines\"",
+				"✓ pnpm test --run (14/14 passed)",
+			},
+		},
+	}
+
+	return repos, threads
+}
