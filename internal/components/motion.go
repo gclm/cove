@@ -1,6 +1,7 @@
 package components
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -130,7 +131,42 @@ var (
 		Enter:        &ui.Motion{Scale: 0.92, Opacity: 0},
 		Exit:         &ui.Motion{Scale: 0.92, Opacity: 0},
 	}
+
+	// SidePanelLeftTransition glides the left sidebar in and out smoothly on Cmd+B.
+	SidePanelLeftTransition = ui.ElementTransition{
+		Animation:    &AnimPanel,
+		ExitDuration: 140 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Enter:        &ui.Motion{X: -20, Opacity: 0},
+		Exit:         &ui.Motion{X: -20, Opacity: 0},
+	}
+
+	// SidePanelRightTransition glides the right Diff drawer in and out smoothly on Cmd+D.
+	SidePanelRightTransition = ui.ElementTransition{
+		Animation:    &AnimPanel,
+		ExitDuration: 140 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Enter:        &ui.Motion{X: 24, Opacity: 0},
+		Exit:         &ui.Motion{X: 24, Opacity: 0},
+	}
+
+	// StatusMorphTransition smoothly morphs pill semantic colors and shadows
+	// across Ready, Running, and Waiting states without mid-transition text clipping.
+	StatusMorphTransition = ui.ElementTransition{
+		Animation: &AnimSpring,
+		Colors:    true,
+		Shadows:   true,
+	}
 )
+
+// LivePulseOpacity returns a gentle breathing opacity (0.48..1.0) for active
+// streaming/running labels and schedules the next animation frame while active.
+func LivePulseOpacity(c *ui.Context) float32 {
+	c.AnimationFrame()
+	sec := float64(c.Now().UnixNano()) / 1e9
+	wave := 0.5 * (1 + math.Cos(sec*math.Pi*1.35))
+	return float32(0.48 + 0.52*wave)
+}
 
 // ApplyPressScale gives a button or interactive card subtle spring compression
 // while held down, returning cleanly to 1.0 on release.

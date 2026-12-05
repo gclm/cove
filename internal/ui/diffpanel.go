@@ -12,7 +12,7 @@ import (
 func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 	t := a.activeThread()
 
-	ui.Column(c).Fill().Background(pal.Surface).Children(func() {
+	ui.Column(c.Key("diff-drawer")).Fill().Background(pal.Surface).Transition(components.SidePanelRightTransition).Children(func() {
 		// Header: Changes + stats + Unified/Split segmented control + close button.
 		bar := c.TitleBar()
 		padR := max(float32(14), bar.Right+10)

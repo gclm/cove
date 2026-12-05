@@ -384,6 +384,8 @@ func (a *App) renderThreadSubheader(c *ui.Context, pal components.Palette, pane 
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+				branchKey := "branch-" + t.ID
+				branchCopied := a.isCopied(c, branchKey)
 				branchPill := ui.ButtonBase(c.Key("copy-branch-"+t.ID)).
 					Padding(3, 8).
 					Gap(5).
@@ -394,18 +396,28 @@ func (a *App) renderThreadSubheader(c *ui.Context, pal components.Palette, pane 
 					Shrink(1).
 					MinWidth(0).
 					Label("Copy branch " + t.Branch).
-					Transition(components.HoverTransition)
-				if branchPill.Hovered() {
+					Transition(components.StatusMorphTransition)
+				if branchCopied {
+					branchPill.Background(pal.SuccessBg)
+				} else if branchPill.Hovered() {
 					branchPill.Background(pal.SurfaceHover)
 				}
 				components.ApplyPressScale(branchPill, 0.97)
 				branchPill.Children(func() {
-					ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
-					ui.Text(c, t.Branch).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ic := icons.branch
+					fg := pal.TextMuted
+					lbl := t.Branch
+					if branchCopied {
+						ic = icons.check
+						fg = pal.Success
+						lbl = a.t(c, "common.copied")
+					}
+					ui.Icon(c, ic).FontSize(11).TextColor(fg).ContentTransition(ui.ContentTransition{})
+					ui.Text(c, lbl).Font(components.MonoFont).FontSize(11).TextColor(fg).SingleLine()
 				})
 				if branchPill.Clicked() {
 					c.WriteClipboard(t.Branch)
-					c.Toast(a.tf(c, "toast.branchCopied", map[string]any{"branch": t.Branch}))
+					a.markCopied(c, branchKey)
 				}
 
 				switch t.Status {
@@ -824,6 +836,8 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 			}
 			components.ApplyHoverFade(actions, actOp)
 			actions.Children(func() {
+				copyKey := "msg-copy-" + m.ID
+				msgCopied := a.isCopied(c, copyKey)
 				copyBtn := ui.ButtonBase(c.Key("copy-msg-"+m.ID)).
 					Padding(3, 7).
 					Radius(7).
@@ -832,17 +846,27 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 					Cursor(ui.CursorPointer).
 					Label(a.t(c, "chat.copyResponse")).
 					Transition(components.HoverTransition)
-				if copyBtn.Hovered() {
+				if msgCopied {
+					copyBtn.Background(pal.SuccessBg)
+				} else if copyBtn.Hovered() {
 					copyBtn.Background(pal.SurfaceHover)
 				}
 				components.ApplyPressScale(copyBtn, 0.96)
 				copyBtn.Children(func() {
-					ui.Icon(c, icons.copyIcon).FontSize(11).TextColor(pal.TextMuted)
-					ui.Text(c, a.t(c, "chat.copyResponse")).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					ic := icons.copyIcon
+					fg := pal.TextMuted
+					lbl := a.t(c, "chat.copyResponse")
+					if msgCopied {
+						ic = icons.check
+						fg = pal.Success
+						lbl = a.t(c, "common.copied")
+					}
+					ui.Icon(c, ic).FontSize(11).TextColor(fg).ContentTransition(ui.ContentTransition{})
+					ui.Text(c, lbl).FontSize(11).TextColor(fg).SingleLine()
 				})
 				if copyBtn.Clicked() {
 					c.WriteClipboard(m.Text)
-					c.Toast(a.t(c, "toast.copiedResponse"))
+					a.markCopied(c, copyKey)
 				}
 
 				if canRetry {
@@ -1024,7 +1048,7 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 			Children(func() {
 				if m.ThinkingLive {
 					ui.Row(c).Padding(2, 6, 2, 0).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.t(c, "chat.working")).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, a.t(c, "chat.working")).FontSize(12).TextColor(pal.TextMuted).SingleLine().Opacity(components.LivePulseOpacity(c))
 						ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
 					})
 					return
@@ -1215,6 +1239,9 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 				lblText := ui.Text(c, item.Label).FontSize(12).TextColor(lblCol).SingleLine().Grow(1).MinWidth(0)
 				if isCmd {
 					lblText.Font(components.MonoFont).FontSize(11.5)
+				}
+				if item.Running {
+					lblText.Opacity(components.LivePulseOpacity(c))
 				}
 			})
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -1419,6 +1446,15 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 	} else if ap.Risk == "low" {
 		riskLabel = a.t(c, "chat.riskLow")
 		riskColor = pal.Success
+	}
+
+	// Wire the visible "↵" keycap on pending ApprovalCards to real keyboard approval
+	// when no text input holds focus (preserving Cmd+Enter newline inside the composer).
+	if a.focusedPane() == pane && !a.CommandPalette.Open && !c.FocusTakesText() &&
+		(c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Cmd, ui.KeyEnter)) {
+		a.focusPane(pane)
+		a.approveToolCall(c, t, ap, false)
+		return
 	}
 
 	components.Card(c.Key(ap.ID), pal).Padding(16).Gap(12).Children(func() {

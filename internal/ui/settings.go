@@ -25,11 +25,7 @@ func (a *App) closeSettings() {
 }
 
 func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
-	if c.Shortcut(0, ui.KeyEscape) {
-		a.closeSettings()
-		return
-	}
-	focusSearch := c.Shortcut(ui.Cmd, ui.KeyK)
+	focusSearch := false
 
 	bar := c.TitleBar()
 	topH := max(float32(40), bar.Height)
@@ -562,9 +558,41 @@ func (a *App) renderSettingsNotifications(c *ui.Context, pal components.Palette,
 				endpoint = a.HookServer.BaseURL() + "/hook/<thread-id>"
 			}
 			components.SettingRow(c, pal, hkT, hkD+"\n"+endpoint, func() {
-				if components.SecondaryButton(c, pal, a.t(c, "settings.notifications.copyHookConfig"), icons.copyIcon) {
+				hookCopied := a.isCopied(c, "copy-hook-json")
+				copyBtn := ui.ButtonBase(c.Key("copy-hook-json")).
+					Padding(6, 11).
+					Radius(components.RadiusControl).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					Gap(6).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Shadow(0, 1, 2, 0, pal.ShadowSoft).
+					Label(a.t(c, "settings.notifications.copyHookConfig")).
+					Transition(components.StatusMorphTransition)
+				if hookCopied {
+					copyBtn.Background(pal.SuccessBg).BorderColor(pal.Success.Alpha(0.35))
+				} else if copyBtn.Hovered() {
+					copyBtn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
+				}
+				components.ApplyPressScale(copyBtn, 0.97)
+				copyBtn.Children(func() {
+					ic := icons.copyIcon
+					fg := pal.Text
+					icCol := pal.TextMuted
+					lbl := a.t(c, "settings.notifications.copyHookConfig")
+					if hookCopied {
+						ic = icons.check
+						fg = pal.Success
+						icCol = pal.Success
+						lbl = a.t(c, "common.copied")
+					}
+					ui.Icon(c, ic).FontSize(13).TextColor(icCol).ContentTransition(ui.ContentTransition{})
+					ui.Text(c, lbl).FontSize(12).FontWeight(400).TextColor(fg).SingleLine()
+				})
+				if copyBtn.Clicked() {
 					c.WriteClipboard(a.claudeHookSnippet())
-					c.Toast(a.t(c, "toast.hookConfigCopied"))
+					a.markCopied(c, "copy-hook-json")
 				}
 			})
 		}

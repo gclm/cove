@@ -2,9 +2,15 @@ package components
 
 import "github.com/egoist/mygo/ui"
 
-// Segmented renders Arc UI's muted pill track with a floating raised active
-// thumb. Set stretch=true to fill the available width evenly (e.g. sidebar
-// filter bars), or stretch=false to hug labels without truncating.
+type segmentedMatch struct {
+	ptr *int
+}
+
+type navItemMatch struct{}
+
+// Segmented renders Arc UI's muted pill track with a spring-animated sliding
+// raised thumb (via MyGo's Match layoutId transition). Set stretch=true to fill
+// the available width evenly, or stretch=false to hug labels without truncating.
 func Segmented(c *ui.Context, pal Palette, selected *int, stretch bool, labels ...string) {
 	row := ui.Row(c).
 		Padding(3).
@@ -33,25 +39,47 @@ func Segmented(c *ui.Context, pal Palette, selected *int, stretch bool, labels .
 			}
 			fg := pal.TextMuted
 			if active {
-				btn.Background(pal.Surface).
-					Border(1, pal.BorderSubtle).
-					Shadow(0, 1, 2, 0, pal.ShadowThumb)
+				btn.ZIndex(0)
 				fg = pal.Text
 			} else {
-				btn.Border(1, ui.Transparent)
+				// Keep inactive segment labels at ZIndex(1) so the sliding thumb
+				// glides cleanly behind sibling text without ever occluding it.
+				btn.ZIndex(1)
 				if btn.Hovered() {
-					btn.Background(pal.SurfaceHover.Alpha(0.6))
+					btn.Background(pal.SurfaceHover.Alpha(0.55))
 					fg = pal.Text
 				}
 			}
 			btn.Transition(HoverTransition)
 			ApplyPressScale(btn, 0.97)
 			btn.Children(func() {
+				if active {
+					// Sliding raised thumb matched across siblings via the selected pointer.
+					// PassThrough prevents pointer interception; ZIndex(-1) guarantees it
+					// always paints under the label text (still above the track background).
+					ui.Box(c.Key("seg-thumb")).
+						Absolute().
+						Left(0).
+						Top(0).
+						Fill().
+						ZIndex(-1).
+						PassThrough().
+						Radius(8).
+						Background(pal.Surface).
+						Border(1, pal.BorderSubtle).
+						Shadow(0, 1, 2, 0, pal.ShadowThumb).
+						Transition(ui.ElementTransition{
+							Animation: &AnimSpring,
+							Position:  true,
+							Size:      true,
+							Match:     segmentedMatch{ptr: selected},
+						})
+				}
 				w := 300
 				if active {
 					w = 400
 				}
-				ui.Text(c, lbl).FontSize(12).FontWeight(w).TextColor(fg).SingleLine()
+				ui.Text(c, lbl).ZIndex(1).FontSize(12).FontWeight(w).TextColor(fg).SingleLine()
 			})
 			if btn.Clicked() {
 				*selected = i
@@ -60,7 +88,8 @@ func Segmented(c *ui.Context, pal Palette, selected *int, stretch bool, labels .
 	})
 }
 
-// StatusPill renders a compact rounded pill badge with optional icon or spinner.
+// StatusPill renders a compact rounded pill badge that smoothly morphs its
+// size, tint, icon, and label across live agent state transitions.
 func StatusPill(c *ui.Context, bg, fg ui.Color, icon *ui.SVG, spinning bool, label string) {
 	ui.Row(c).
 		Padding(4, 9).
@@ -69,13 +98,17 @@ func StatusPill(c *ui.Context, bg, fg ui.Color, icon *ui.SVG, spinning bool, lab
 		Background(bg).
 		AlignItems(ui.Center).
 		Shrink(0).
+		Transition(StatusMorphTransition).
 		Children(func() {
 			if spinning {
 				ui.Spinner(c).FontSize(11).TextColor(fg)
 			} else if icon != nil {
-				ui.Icon(c, icon).FontSize(12).TextColor(fg)
+				ui.Icon(c, icon).FontSize(12).TextColor(fg).ContentTransition(ui.ContentTransition{})
 			}
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+			txt := ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+			if spinning {
+				txt.Opacity(LivePulseOpacity(c))
+			}
 		})
 }
 
@@ -255,8 +288,8 @@ func Switch(c *ui.Context, pal Palette, key string, value *bool, label string) b
 	return false
 }
 
-// NavItem renders a settings-sidebar navigation row with a crisp rounded pill
-// surface when active.
+// NavItem renders a settings-sidebar navigation row with a spring-matched
+// sliding rounded pill surface when active.
 func NavItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label string, active bool) bool {
 	fg := pal.TextSecondary
 	btn := ui.ButtonBase(c.Key(key)).
@@ -269,12 +302,12 @@ func NavItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label string,
 		Cursor(ui.CursorPointer).
 		Label(label)
 	if active {
+		btn.ZIndex(0)
 		fg = pal.Text
-		btn.Background(pal.Surface).
-			Border(1, pal.Border).
-			Shadow(0, 1, 2, 0, pal.ShadowSoft)
 	} else {
-		btn.Border(1, ui.Transparent)
+		// Keep inactive nav labels above ZIndex(0) so the sliding active pill
+		// glides smoothly behind sibling text rather than painting over it.
+		btn.ZIndex(1)
 		if btn.Hovered() {
 			fg = pal.Text
 			btn.Background(pal.SurfaceHover)
@@ -283,14 +316,33 @@ func NavItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label string,
 	btn.Transition(HoverTransition)
 	ApplyPressScale(btn, 0.985)
 	btn.Children(func() {
+		if active {
+			ui.Box(c.Key("nav-pill")).
+				Absolute().
+				Left(0).
+				Top(0).
+				Fill().
+				ZIndex(-1).
+				PassThrough().
+				Radius(RadiusControl).
+				Background(pal.Surface).
+				Border(1, pal.Border).
+				Shadow(0, 1, 2, 0, pal.ShadowSoft).
+				Transition(ui.ElementTransition{
+					Animation: &AnimSpring,
+					Position:  true,
+					Size:      true,
+					Match:     navItemMatch{},
+				})
+		}
 		if icon != nil {
-			ui.Icon(c, icon).FontSize(14).TextColor(fg)
+			ui.Icon(c, icon).ZIndex(1).FontSize(14).TextColor(fg)
 		}
 		w := 300
 		if active {
 			w = 400
 		}
-		ui.Text(c, label).FontSize(13).FontWeight(w).TextColor(fg).SingleLine()
+		ui.Text(c, label).ZIndex(1).FontSize(13).FontWeight(w).TextColor(fg).SingleLine()
 	})
 	return btn.Clicked()
 }

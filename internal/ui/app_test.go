@@ -1001,12 +1001,18 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 		t.Fatalf("expected thread deleted after confirmation, got %d threads", len(app.Threads))
 	}
 
-	// Remove a repository from the sidebar.
+	// Remove a repository from the sidebar (2-step Confirm morph: 1st click arms, 2nd click removes).
 	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
-		t.Fatalf("click 移除仓库 acme/web-console: %v", err)
+		t.Fatalf("arm 移除仓库 acme/web-console: %v", err)
+	}
+	if len(app.Repos) != 2 {
+		t.Fatalf("first click on 移除仓库 must only arm confirm morph, got %d repos", len(app.Repos))
+	}
+	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
+		t.Fatalf("confirm 移除仓库 acme/web-console: %v", err)
 	}
 	if len(app.Repos) != 1 {
-		t.Fatalf("expected 1 repo remaining after removal, got %d", len(app.Repos))
+		t.Fatalf("expected 1 repo remaining after confirmed removal, got %d", len(app.Repos))
 	}
 }
 
@@ -1133,8 +1139,15 @@ func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 	if len(app.Threads) != before+1 {
 		t.Fatalf("expected %d threads, got %d", before+1, len(app.Threads))
 	}
+	// 2-step Confirm morph on removing a single sibling session.
 	if err := tester.Click("移除会话 补充单元测试"); err != nil {
-		t.Fatalf("remove single sibling session: %v", err)
+		t.Fatalf("arm remove single sibling session: %v", err)
+	}
+	if len(app.Threads) != before+1 {
+		t.Fatalf("first click on remove session must only arm confirm morph, got %d", len(app.Threads))
+	}
+	if err := tester.Click("移除会话 补充单元测试"); err != nil {
+		t.Fatalf("confirm remove single sibling session: %v", err)
 	}
 	if len(app.Threads) != before {
 		t.Fatalf("expected only single session removed (%d remaining), got %d", before, len(app.Threads))
@@ -1904,6 +1917,83 @@ func TestWorkspaceKeyboardShortcutsAndMicroInteractions(t *testing.T) {
 
 	// 5. Advance animation clock to confirm transitions settle cleanly.
 	tester.Advance(300 * time.Millisecond)
+}
+
+func TestArcUIInteractionsCommandPaletteCopyConfirmAndApprovalKey(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	// 1. Global Cmd+K opens Command Palette; filtering + clicking jumps straight to Settings -> Appearance.
+	tester.Key(ui.Cmd, ui.KeyK)
+	if !app.CommandPalette.Open {
+		t.Fatalf("expected Cmd+K to open Command Palette")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-command-palette-zh.png"), tester.Image())
+	}
+	app.CommandPalette.Query = "外观"
+	tester.Frame()
+	if err := tester.Click("设置 · 外观"); err != nil {
+		t.Fatalf("click filtered Command Palette item: %v", err)
+	}
+	if app.CommandPalette.Open {
+		t.Fatalf("expected Command Palette closed after running command")
+	}
+	if !app.ShowSettings || app.SettingsSection != settingsSecAppearance {
+		t.Fatalf("expected Settings -> Appearance open, ShowSettings=%v sec=%d", app.ShowSettings, app.SettingsSection)
+	}
+	tester.Key(0, ui.KeyEscape)
+	if app.ShowSettings {
+		t.Fatalf("expected Settings closed on Esc")
+	}
+
+	// 2. Copy morph: clicking branch pill sets copied state and auto-resets after 1.6s.
+	curBranch := app.activeThread().Branch
+	branchKey := "branch-" + app.activeThread().ID
+	if err := tester.Click("Copy branch " + curBranch); err != nil {
+		t.Fatalf("click branch pill: %v", err)
+	}
+	if _, ok := app.copiedUntil[branchKey]; !ok {
+		t.Fatalf("expected inline Copy morph timer armed for %q", branchKey)
+	}
+	tester.Advance(1700 * time.Millisecond)
+	if _, ok := app.copiedUntil[branchKey]; ok {
+		t.Fatalf("expected Copy morph state to auto-reset after 1.6s")
+	}
+
+	// 3. Confirm morph timeout: arming repo removal auto-disarms after 3s without deleting.
+	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
+		t.Fatalf("arm repo confirm morph: %v", err)
+	}
+	if len(app.Repos) != 2 {
+		t.Fatalf("expected repo not removed on first click")
+	}
+	tester.Advance(3200 * time.Millisecond)
+	if len(app.Repos) != 2 {
+		t.Fatalf("expected repo still present after confirm timeout")
+	}
+	if err := tester.Click("移除仓库 acme/web-console"); err != nil {
+		t.Fatalf("re-arm repo confirm morph after timeout: %v", err)
+	}
+	if len(app.Repos) != 2 {
+		t.Fatalf("expected re-arm after 3s timeout, not immediate delete")
+	}
+
+	// 4. Pending ApprovalCard approves immediately on Cmd+Enter when no text input is focused.
+	var pending *ApprovalCard
+	for _, m := range app.activeThread().Messages {
+		if m.Approval != nil && m.Approval.State == ApprovalPending {
+			pending = m.Approval
+			break
+		}
+	}
+	if pending == nil {
+		t.Fatalf("expected seeded pending ApprovalCard on active thread")
+	}
+	tester.Key(ui.Cmd, ui.KeyEnter)
+	if pending.State != ApprovalApproved {
+		t.Fatalf("expected Cmd+Enter shortcut to approve pending ApprovalCard, got state=%v", pending.State)
+	}
 }
 
 func savePNG(t *testing.T, path string, img image.Image) {

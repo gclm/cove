@@ -183,3 +183,80 @@ func TestSearchInputClearButton(t *testing.T) {
 		t.Fatalf("expected Clear search button hidden when query is empty")
 	}
 }
+
+func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
+	selected := 0
+	activeNav := "General"
+	pal := NewPalette(false)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(UITheme(pal))
+		ui.Column(c).Fill().Background(pal.Stage).Padding(16).Gap(16).Children(func() {
+			Segmented(c, pal, &selected, true, "All", "Waiting", "Running")
+			ui.Column(c).Width(200).Gap(4).Children(func() {
+				for _, name := range []string{"General", "Appearance", "Agents"} {
+					if NavItem(c, pal, "nav-"+name, nil, name, activeNav == name) {
+						activeNav = name
+					}
+				}
+			})
+		})
+	}, 360, 260)
+
+	// Helper: assert dark text pixels exist inside the button's rendered bounds
+	// (an occluded blank white pill would have zero dark pixels inside its interior).
+	assertHasVisibleDarkText := func(label, phase string) {
+		t.Helper()
+		r, ok := tester.Find(label)
+		if !ok {
+			t.Fatalf("%s: could not find %q", phase, label)
+		}
+		img := tester.Image()
+		darkPixels := 0
+		x0 := max(img.Bounds().Min.X, int(r.X)+3)
+		x1 := min(img.Bounds().Max.X, int(r.X+r.W)-3)
+		y0 := max(img.Bounds().Min.Y, int(r.Y)+3)
+		y1 := min(img.Bounds().Max.Y, int(r.Y+r.H)-3)
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				if px.R < 150 && px.G < 150 && px.B < 150 {
+					darkPixels++
+				}
+			}
+		}
+		if darkPixels < 8 {
+			t.Fatalf("%s: label %q appears occluded (only %d dark text pixels inside %+v)", phase, label, darkPixels, r)
+		}
+	}
+
+	assertHasVisibleDarkText("All", "initial")
+	assertHasVisibleDarkText("General", "initial")
+
+	if err := tester.Click("Waiting"); err != nil {
+		t.Fatalf("click Waiting: %v", err)
+	}
+	tester.Advance(60 * time.Millisecond)
+	assertHasVisibleDarkText("All", "seg-mid-flight")
+	assertHasVisibleDarkText("Waiting", "seg-mid-flight")
+
+	tester.Advance(300 * time.Millisecond)
+	assertHasVisibleDarkText("Waiting", "seg-settled-waiting")
+
+	if err := tester.Click("All"); err != nil {
+		t.Fatalf("click All: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	assertHasVisibleDarkText("All", "seg-settled-back-all")
+
+	if err := tester.Click("Agents"); err != nil {
+		t.Fatalf("click Agents: %v", err)
+	}
+	tester.Advance(60 * time.Millisecond)
+	assertHasVisibleDarkText("General", "nav-mid-flight")
+	assertHasVisibleDarkText("Appearance", "nav-mid-flight")
+	assertHasVisibleDarkText("Agents", "nav-mid-flight")
+
+	tester.Advance(300 * time.Millisecond)
+	assertHasVisibleDarkText("Agents", "nav-settled-agents")
+}

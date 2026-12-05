@@ -88,7 +88,7 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 		activeThreadID = curTab.ThreadID
 	}
 
-	ui.Column(c).Fill().Background(pal.Stage).Children(func() {
+	ui.Column(c.Key("sidebar-drawer")).Fill().Background(pal.Stage).Transition(components.SidePanelLeftTransition).Children(func() {
 		// Unified Orca-style 40px top titlebar strip: sits flush beside the tab
 		// bar hairline with macOS traffic lights on the left, Cove mark, sidebar
 		// toggle, and Back/Forward thread navigation arrows on the right.
@@ -280,27 +280,42 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 									refreshRepo = &repoCopy
 								}
 
-								rmBtn := ui.ButtonBase(c.Key("rm-repo-"+repo.ID)).
-									Size(18, 18).
+								rmKey := "rm-repo-" + repo.ID
+								rmArmed := a.isConfirmArmed(c, rmKey)
+								rmBtn := ui.ButtonBase(c.Key(rmKey)).
 									Radius(5).
 									Center().
 									Cursor(ui.CursorPointer).
 									Label(a.tf(c, "sidebar.removeRepo", map[string]any{"name": repo.Name})).
-									Transition(components.HoverTransition)
-								if rmBtn.Hovered() {
-									rmBtn.Background(pal.SurfaceActive)
+									Transition(components.StatusMorphTransition)
+								if rmArmed {
+									rmBtn.Padding(2, 6).Background(pal.Danger)
+								} else {
+									rmBtn.Size(18, 18)
+									if rmBtn.Hovered() {
+										rmBtn.Background(pal.SurfaceActive)
+									}
 								}
 								rmOp := float32(0)
-								if repoHovered || rmBtn.Hovered() {
+								if rmArmed || repoHovered || rmBtn.Hovered() {
 									rmOp = 1
 								}
 								components.ApplyHoverFade(rmBtn, rmOp)
-								components.ApplyPressScale(rmBtn, 0.9)
+								components.ApplyPressScale(rmBtn, 0.92)
 								rmBtn.Children(func() {
-									ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+									if rmArmed {
+										ui.Text(c, a.t(c, "common.confirmRemove")).FontSize(10).FontWeight(500).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+									} else {
+										ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+									}
 								})
 								if rmBtn.Clicked() {
-									removeRepoID = repo.ID
+									if rmArmed {
+										a.clearConfirm(rmKey)
+										removeRepoID = repo.ID
+									} else {
+										a.armConfirm(c, rmKey)
+									}
 								}
 
 								addWtBtn := ui.ButtonBase(c.Key("add-wt-"+repo.ID)).
@@ -726,27 +741,42 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 					SingleLine()
 			}
 			if showQuickRemove {
-				rmBtn := ui.ButtonBase(c.Key("rm-sess-"+th.ID)).
-					Size(18, 18).
+				rmKey := "rm-sess-" + th.ID
+				rmArmed := a.isConfirmArmed(c, rmKey)
+				rmBtn := ui.ButtonBase(c.Key(rmKey)).
 					Radius(5).
 					Center().
 					Cursor(ui.CursorPointer).
 					Label(a.tf(c, "sidebar.removeSession", map[string]any{"title": displayTitle})).
-					Transition(components.HoverTransition)
-				if rmBtn.Hovered() {
-					rmBtn.Background(pal.SurfaceHover)
+					Transition(components.StatusMorphTransition)
+				if rmArmed {
+					rmBtn.Padding(2, 6).Background(pal.Danger)
+				} else {
+					rmBtn.Size(18, 18)
+					if rmBtn.Hovered() {
+						rmBtn.Background(pal.SurfaceHover)
+					}
 				}
 				rmOp := float32(0)
-				if rowHovered || rmBtn.Hovered() {
+				if rmArmed || rowHovered || rmBtn.Hovered() {
 					rmOp = 1
 				}
 				components.ApplyHoverFade(rmBtn, rmOp)
-				components.ApplyPressScale(rmBtn, 0.9)
+				components.ApplyPressScale(rmBtn, 0.92)
 				rmBtn.Children(func() {
-					ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+					if rmArmed {
+						ui.Text(c, a.t(c, "common.confirmRemove")).FontSize(10).FontWeight(500).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+					} else {
+						ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
+					}
 				})
 				if rmBtn.Clicked() {
-					wantRemove = true
+					if rmArmed {
+						a.clearConfirm(rmKey)
+						wantRemove = true
+					} else {
+						a.armConfirm(c, rmKey)
+					}
 				}
 			}
 		})

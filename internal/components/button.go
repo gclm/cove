@@ -144,7 +144,7 @@ func IconButton(c *ui.Context, pal Palette, label string, icon *ui.SVG, active b
 	btn.Transition(HoverTransition)
 	ApplyPressScale(btn, 0.94)
 	btn.Children(func() {
-		ui.Icon(c, icon).FontSize(13).TextColor(fg)
+		ui.Icon(c, icon).FontSize(13).TextColor(fg).ContentTransition(ui.ContentTransition{})
 	})
 	return btn.Clicked()
 }

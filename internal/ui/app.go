@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/components"
@@ -32,8 +33,9 @@ type App struct {
 	ChatSplitPct  float32
 	SplitVertical bool
 
-	// Floating right-click context menu, modals, and composer dropdown pickers.
-	TabMenu       TabContextMenuState
+	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
+	CommandPalette CommandPaletteState
+	TabMenu        TabContextMenuState
 	RenameTab     RenameTabState
 	ConfirmDelete ConfirmDeleteState
 	CommitModal   CommitModalState
@@ -111,6 +113,8 @@ type App struct {
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast   string
 	chatAreaBounds ui.Rect
+	copiedUntil    map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
+	confirmUntil   map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
 	testMu         sync.Mutex
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
@@ -537,6 +541,60 @@ func (a *App) lang(c *ui.Context) string {
 	return i18n.Normalize(c.Locale())
 }
 
+func (a *App) markCopied(c *ui.Context, key string) {
+	if a.copiedUntil == nil {
+		a.copiedUntil = map[string]time.Time{}
+	}
+	a.copiedUntil[key] = c.Now().Add(1600 * time.Millisecond)
+	c.After(1600 * time.Millisecond)
+}
+
+func (a *App) isCopied(c *ui.Context, key string) bool {
+	if a.copiedUntil == nil {
+		return false
+	}
+	until, ok := a.copiedUntil[key]
+	if !ok {
+		return false
+	}
+	rem := until.Sub(c.Now())
+	if rem > 0 {
+		c.After(rem)
+		return true
+	}
+	delete(a.copiedUntil, key)
+	return false
+}
+
+func (a *App) armConfirm(c *ui.Context, key string) {
+	if a.confirmUntil == nil {
+		a.confirmUntil = map[string]time.Time{}
+	}
+	a.confirmUntil[key] = c.Now().Add(3 * time.Second)
+	c.After(3 * time.Second)
+}
+
+func (a *App) isConfirmArmed(c *ui.Context, key string) bool {
+	if a.confirmUntil == nil {
+		return false
+	}
+	until, ok := a.confirmUntil[key]
+	if !ok {
+		return false
+	}
+	rem := until.Sub(c.Now())
+	if rem > 0 {
+		c.After(rem)
+		return true
+	}
+	delete(a.confirmUntil, key)
+	return false
+}
+
+func (a *App) clearConfirm(key string) {
+	delete(a.confirmUntil, key)
+}
+
 func (a *App) toast(c *ui.Context, msg string) {
 	if c != nil {
 		c.Toast(msg)
@@ -698,6 +756,13 @@ func (a *App) View(c *ui.Context) {
 		a.renderToastViewport(c, pal, ui.Rect{})
 		return
 	}
+	if c.Shortcut(ui.Cmd, ui.KeyK) {
+		if a.CommandPalette.Open {
+			a.closeCommandPalette()
+		} else {
+			a.OpenCommandPalette()
+		}
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyComma) {
 		if a.ShowSettings {
 			a.closeSettings()
@@ -706,7 +771,7 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	if a.ShowSettings {
-		if c.Shortcut(0, ui.KeyEscape) {
+		if !a.CommandPalette.Open && c.Shortcut(0, ui.KeyEscape) {
 			if strings.TrimSpace(a.SettingsSearch) != "" {
 				a.SettingsSearch = ""
 			} else {
@@ -714,6 +779,7 @@ func (a *App) View(c *ui.Context) {
 			}
 		}
 		a.renderSettingsPage(c, pal)
+		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, ui.Rect{})
 		return
 	}
@@ -783,6 +849,7 @@ func (a *App) View(c *ui.Context) {
 		a.renderTabContextMenu(c, pal, winBounds)
 		a.renderModelPickerPopover(c, pal, winBounds)
 		a.renderSimplePickerPopover(c, pal, winBounds)
+		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, winBounds)
 	})
 }
