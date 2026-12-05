@@ -1540,6 +1540,15 @@ func TestDiffPanelHiddenByDefault(t *testing.T) {
 }
 
 func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) {
+	// Put a synthetic claude stub on PATH so BuildInteractiveCommand succeeds
+	// hermetically on clean CI runners without a real Claude CLI installed.
+	fakeBin := t.TempDir()
+	fakeClaude := filepath.Join(fakeBin, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	repoDir := filepath.Join(t.TempDir(), "sample-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatal(err)
