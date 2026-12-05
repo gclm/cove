@@ -6,6 +6,7 @@
 
 # Build & test artifacts
 /cove
+/dist/
 *.exe
 *.test
 *.out

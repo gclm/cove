@@ -57,25 +57,25 @@ type SavedThread struct {
 
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
-	Onboarded      bool          `json:"onboarded"`
-	Locale         string        `json:"locale"` // "" = follow system, "en", "zh-Hans"
+	Onboarded      bool              `json:"onboarded"`
+	Locale         string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
 	EnabledAgents  []string          `json:"enabled_agents"`
 	DefaultModels  map[string]string `json:"default_models,omitempty"`
 	DefaultEfforts map[string]string `json:"default_efforts,omitempty"`
 	Repos          []SavedRepo       `json:"repos,omitempty"`
-	Threads        []SavedThread `json:"threads,omitempty"`
-	WorkspaceName  string        `json:"workspace_name,omitempty"`
-	ExternalEditor int           `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
-	ThemeMode      int           `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
-	CompactDensity bool          `json:"compact_density,omitempty"`
-	DiffLayout     int           `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
-	WorktreeRoot   string        `json:"worktree_root,omitempty"`
-	BaseBranch     string        `json:"base_branch,omitempty"`
-	RunSetupScript bool          `json:"run_setup_script"`
-	TmuxPersist    bool          `json:"tmux_persist"`
-	NotifyApproval bool          `json:"notify_approval"`
-	NotifyComplete bool          `json:"notify_complete"`
-	HookPort       string        `json:"hook_port,omitempty"`
+	Threads        []SavedThread     `json:"threads,omitempty"`
+	WorkspaceName  string            `json:"workspace_name,omitempty"`
+	ExternalEditor int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
+	ThemeMode      int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
+	CompactDensity bool              `json:"compact_density,omitempty"`
+	DiffLayout     int               `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
+	WorktreeRoot   string            `json:"worktree_root,omitempty"`
+	BaseBranch     string            `json:"base_branch,omitempty"`
+	RunSetupScript bool              `json:"run_setup_script"`
+	TmuxPersist    bool              `json:"tmux_persist"`
+	NotifyApproval bool              `json:"notify_approval"`
+	NotifyComplete bool              `json:"notify_complete"`
+	HookPort       string            `json:"hook_port,omitempty"`
 }
 
 // DefaultPreferences returns initial first-launch defaults (follow system

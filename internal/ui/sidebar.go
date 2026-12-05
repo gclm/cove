@@ -410,7 +410,7 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 	}
 	cardCollapsed := strings.TrimSpace(a.SearchQuery) == "" && a.WorktreeCardCollapsed[g.key]
 
-	box := ui.Column(c.Key("wt-"+g.key)).
+	box := ui.Column(c.Key("wt-" + g.key)).
 		FillWidth().
 		Gap(2)
 	wtHovered := box.Hovered()
@@ -694,7 +694,7 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 	wrap.Transition(components.HoverTransition)
 
 	wrap.Children(func() {
-		sel := ui.ButtonBase(c.Key("sess-sel-"+th.ID)).
+		sel := ui.ButtonBase(c.Key("sess-sel-" + th.ID)).
 			Grow(1).
 			MinWidth(0).
 			Gap(6).

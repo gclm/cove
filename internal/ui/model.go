@@ -183,32 +183,32 @@ type Message struct {
 
 // Thread maps 1:1 to a Git worktree + agent conversation + optional native terminal.
 type Thread struct {
-	ID           string
-	RepoID       string
-	Title        string
-	Branch       string
-	BaseBranch   string
-	WorktreePath string
-	Provider     Provider
-	ModelID      string
-	Effort       string
-	ModelLabel   string
-	SessionID    string
-	Mode         agent.PermissionMode
-	Status       ThreadStatus
-	Elapsed      string
+	ID               string
+	RepoID           string
+	Title            string
+	Branch           string
+	BaseBranch       string
+	WorktreePath     string
+	Provider         Provider
+	ModelID          string
+	Effort           string
+	ModelLabel       string
+	SessionID        string
+	Mode             agent.PermissionMode
+	Status           ThreadStatus
+	Elapsed          string
 	StartedAt        time.Time
 	IsDemo           bool
 	WorktreeCreating bool // True while git worktree add is still running on disk
 	Files            []*DiffFile
-	Messages     []*Message
-	TerminalLogs []string
-	Term         *terminal.Terminal
-	TermErr      string
-	AgentTerm    *terminal.Terminal
-	AgentTermCmd string
-	AgentTermErr string
-	RunHandle    *agent.RunHandle
+	Messages         []*Message
+	TerminalLogs     []string
+	Term             *terminal.Terminal
+	TermErr          string
+	AgentTerm        *terminal.Terminal
+	AgentTermCmd     string
+	AgentTermErr     string
+	RunHandle        *agent.RunHandle
 }
 
 func (t *Thread) diffStats() (added, deleted int) {

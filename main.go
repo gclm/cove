@@ -2,7 +2,9 @@ package main
 
 import (
 	_ "embed"
+	"fmt"
 	"log"
+	"os"
 
 	"cove/internal/config"
 	"cove/internal/i18n"
@@ -11,6 +13,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+// version is overridden at release build time via -ldflags "-X main.version=vX.Y.Z".
+var version = "dev"
 
 //go:embed assets/icon.png
 var appIconPNG []byte
@@ -104,6 +109,11 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version" || os.Args[1] == "-v") {
+		fmt.Printf("cove %s\n", version)
+		return
+	}
+
 	app := coveui.NewApp()
 	if prefsPath, err := config.DefaultPath(); err == nil {
 		if prefs, err := config.Load(prefsPath); err == nil {

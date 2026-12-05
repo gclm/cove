@@ -36,12 +36,12 @@ type App struct {
 	// Floating right-click context menu, command palette, modals, and composer dropdown pickers.
 	CommandPalette CommandPaletteState
 	TabMenu        TabContextMenuState
-	RenameTab     RenameTabState
-	ConfirmDelete ConfirmDeleteState
-	CommitModal   CommitModalState
-	NewWorktree   NewWorktreeModalState
-	ModelPicker   ModelPickerState
-	SimplePicker  SimplePickerState
+	RenameTab      RenameTabState
+	ConfirmDelete  ConfirmDeleteState
+	CommitModal    CommitModalState
+	NewWorktree    NewWorktreeModalState
+	ModelPicker    ModelPickerState
+	SimplePicker   SimplePickerState
 
 	// Per-provider selectable models (populated with defaults + live `agy models`)
 	// and user's last-picked default model & thinking effort per provider.
@@ -160,18 +160,18 @@ func NewApp() *App {
 			ProviderCodex:       agent.DefaultModels(agent.ProviderCodex),
 			ProviderAntigravity: agent.DefaultModels(agent.ProviderAntigravity),
 		},
-		DefaultModels:     map[Provider]string{},
-		DefaultEfforts:    map[Provider]string{},
+		DefaultModels:         map[Provider]string{},
+		DefaultEfforts:        map[Provider]string{},
 		WorktreeCardCollapsed: map[string]bool{},
-		WorkspaceName:     "Cove Workspace",
-		WorktreeRoot:      "~/.worktrees",
-		DefaultBaseBranch: "main",
-		RunSetupScript:    true,
-		NotifyApproval:    true,
-		NotifyComplete:    true,
-		HookPort:          "54912",
-		openTerminal:      defaultOpenTerminal,
-		openAgentTerminal: defaultOpenAgentTerminal,
+		WorkspaceName:         "Cove Workspace",
+		WorktreeRoot:          "~/.worktrees",
+		DefaultBaseBranch:     "main",
+		RunSetupScript:        true,
+		NotifyApproval:        true,
+		NotifyComplete:        true,
+		HookPort:              "54912",
+		openTerminal:          defaultOpenTerminal,
+		openAgentTerminal:     defaultOpenAgentTerminal,
 	}
 	return a
 }

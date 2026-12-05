@@ -58,17 +58,17 @@ func tabColorAt(idx int) ui.Color {
 // ChatTab represents a single open tab inside a ChatPane. When ThreadID is
 // empty, the tab renders the "New Chat / Worktree" composer canvas.
 type ChatTab struct {
-	ID            string
-	ThreadID      string
-	CustomTitle   string
-	Pinned        bool
-	ColorIdx      int
-	ComposerInput    string
-	ComposerCaret    int // >= 0 sets caret rune offset on next frame after Cmd+Enter newline
-	ComposerSelStart int
-	ComposerSelEnd   int
-	ComposerLastLen  int
-	QuotedRefs       []string
+	ID                string
+	ThreadID          string
+	CustomTitle       string
+	Pinned            bool
+	ColorIdx          int
+	ComposerInput     string
+	ComposerCaret     int // >= 0 sets caret rune offset on next frame after Cmd+Enter newline
+	ComposerSelStart  int
+	ComposerSelEnd    int
+	ComposerLastLen   int
+	QuotedRefs        []string
 	ShowTray          bool
 	TrayInput         string
 	ViewMode          int // 0 = Chat, 1 = Interactive TUI
@@ -79,17 +79,17 @@ type ChatTab struct {
 	ForceScrollBottom bool
 
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
-	NewPrompt       string
-	NewPromptCaret  int
-	NewSelStart     int
-	NewSelEnd       int
-	NewLastLen      int
-	NewRepoIdx      int
-	NewBranchIdx int
-	NewModelIdx  int
-	NewModelID   string
-	NewEffort    string
-	NewMode      agent.PermissionMode
+	NewPrompt      string
+	NewPromptCaret int
+	NewSelStart    int
+	NewSelEnd      int
+	NewLastLen     int
+	NewRepoIdx     int
+	NewBranchIdx   int
+	NewModelIdx    int
+	NewModelID     string
+	NewEffort      string
+	NewMode        agent.PermissionMode
 
 	// Optional existing worktree binding when user clicks "+" on a worktree in
 	// the sidebar to launch another agent session inside that same worktree.

@@ -145,7 +145,7 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 						}
 					})
 				}
-				ui.ScrollHorizontal(c.Key("tab-scroll-"+pane.ID)).TrackScroll(&pane.TabScroll).Scrollbars(false).Grow(1).MinWidth(0).Children(func() {
+				ui.ScrollHorizontal(c.Key("tab-scroll-" + pane.ID)).TrackScroll(&pane.TabScroll).Scrollbars(false).Grow(1).MinWidth(0).Children(func() {
 					ui.Row(c).Gap(3).AlignItems(ui.End).Children(func() {
 						// Defer tab closure until after the loop: slices.Delete zeroes the
 						// vacated tail slot in the backing array, which would hand a nil
@@ -296,7 +296,7 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 	tabBox.Transition(components.HoverTransition)
 
 	tabBox.Children(func() {
-		sel := ui.ButtonBase(c.Key("sel-"+tab.ID)).
+		sel := ui.ButtonBase(c.Key("sel-" + tab.ID)).
 			Grow(1).
 			MinWidth(0).
 			FillHeight().
@@ -466,7 +466,7 @@ func (a *App) renderAgentTUIView(c *ui.Context, pal components.Palette, pane *Ch
 		a.ensureAgentTUI(c, t, false)
 	}
 
-	ui.Column(c.Key("tui-"+tab.ID)).Grow(1).FillWidth().Background(pal.Background).Children(func() {
+	ui.Column(c.Key("tui-" + tab.ID)).Grow(1).FillWidth().Background(pal.Background).Children(func() {
 		// Slim TUI toolbar: CLI command preview + PTY status badge + Restart + Diff refresh.
 		ui.Row(c).
 			Height(38).
@@ -561,7 +561,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 		return
 	}
 	if len(a.Repos) == 0 {
-		ui.Column(c.Key("blank-empty-"+tab.ID)).Grow(1).FillWidth().Center().Padding(32).Children(func() {
+		ui.Column(c.Key("blank-empty-" + tab.ID)).Grow(1).FillWidth().Center().Padding(32).Children(func() {
 			ui.Column(c).MaxWidth(440).Gap(16).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).
 					Size(48, 48).
@@ -589,7 +589,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 	bases := a.repoBranches(repo)
 	base := bases[tab.NewBranchIdx%len(bases)]
 
-	ui.Column(c.Key("blank-"+tab.ID)).Grow(1).FillWidth().Children(func() {
+	ui.Column(c.Key("blank-" + tab.ID)).Grow(1).FillWidth().Children(func() {
 		ui.Scroll(c).Grow(1).FillWidth().Padding(32, 24).Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(580).Gap(18).Padding(36, 0, 12, 0).AlignItems(ui.Center).Children(func() {
@@ -829,7 +829,7 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 
 		if !m.ThinkingLive && strings.TrimSpace(m.Text) != "" {
 			canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
-			actions := ui.Row(c.Key("msg-act-"+m.ID)).Gap(4).AlignItems(ui.Center)
+			actions := ui.Row(c.Key("msg-act-" + m.ID)).Gap(4).AlignItems(ui.Center)
 			actOp := float32(0.48)
 			if msgHovered || actions.Hovered() {
 				actOp = 1
@@ -1037,7 +1037,7 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 	hasReasoning := hasInterleavedReasoning || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
 	expanded := m.ThinkingLive || m.WorkOpen
 
-	ui.Column(c.Key("work-"+m.ID)).FillWidth().Gap(6).Children(func() {
+	ui.Column(c.Key("work-" + m.ID)).FillWidth().Gap(6).Children(func() {
 		// Level 0: Full-width subtle hairline under the flush-left duration header.
 		ui.Row(c).
 			FillWidth().

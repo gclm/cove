@@ -223,10 +223,10 @@ func (a *App) buildCommandPaletteItems(c *ui.Context) []paletteItem {
 		}
 		secIdx := sec.idx
 		items = append(items, paletteItem{
-			id:       "set-" + sec.key,
-			group:    grpSettings,
-			label:    grpSettings + " · " + lbl,
-			icon:     sec.icon,
+			id:    "set-" + sec.key,
+			group: grpSettings,
+			label: grpSettings + " · " + lbl,
+			icon:  sec.icon,
 			run: func(c *ui.Context) {
 				a.SettingsSection = secIdx
 				a.OpenSettings()
