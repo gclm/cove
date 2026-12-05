@@ -1201,7 +1201,8 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 		}
 	}
 	hasReasoning := hasInterleavedReasoning || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
-	expanded := m.ThinkingLive || m.WorkOpen
+	// Start live turns expanded by default, but never lock them open once the user collapses them.
+	expanded := (m.ThinkingLive && !m.WorkLiveCollapsed) || (!m.ThinkingLive && m.WorkOpen)
 
 	ui.Column(c.Key("work-" + m.ID)).FillWidth().Gap(6).Children(func() {
 		// Level 0: Full-width subtle hairline under the flush-left duration header.
@@ -1213,10 +1214,28 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 			AlignItems(ui.Center).
 			Children(func() {
 				if m.ThinkingLive {
-					ui.Row(c).Padding(2, 6, 2, 0).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, a.t(c, "chat.working")).FontSize(12).TextColor(pal.TextMuted).SingleLine().Opacity(components.LivePulseOpacity(c))
+					lbl := a.t(c, "chat.working")
+					trig := ui.ButtonBase(c.Key("work-hdr-"+m.ID)).
+						Padding(2, 6, 2, 0).
+						Radius(6).
+						Gap(6).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Label(lbl).
+						Transition(components.HoverTransition)
+					if trig.Hovered() {
+						trig.Background(pal.SurfaceHover)
+					}
+					trig.Children(func() {
+						ui.Text(c, lbl).FontSize(12).TextColor(pal.TextMuted).SingleLine().Opacity(components.LivePulseOpacity(c))
 						ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+						if hasTools || hasReasoning {
+							components.AnimatedChevron(c, icons.chevronR, expanded, 11, pal.TextMuted)
+						}
 					})
+					if trig.Clicked() && (hasTools || hasReasoning) {
+						m.WorkLiveCollapsed = !m.WorkLiveCollapsed
+					}
 					return
 				}
 				lbl := a.tf(c, "chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
@@ -1237,6 +1256,21 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 				})
 				if trig.Clicked() {
 					m.WorkOpen = !m.WorkOpen
+					if m.WorkOpen {
+						if hasTools && m.Tools != nil {
+							m.Tools.Open = true
+						} else if hasReasoning {
+							if hasInterleavedReasoning && m.Tools != nil {
+								for _, it := range m.Tools.Items {
+									if it.Kind == "reasoning" {
+										it.Open = true
+									}
+								}
+							} else if m.Reasoning != nil {
+								m.Reasoning.Open = true
+							}
+						}
+					}
 				}
 			})
 
@@ -1258,11 +1292,11 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 						if hasInterleavedReasoning {
 							for _, item := range m.Tools.Items {
 								if item.Kind == "reasoning" {
-									a.renderReasoningTextRow(c, pal, item.ID, item.Detail, &item.Open, true)
+									a.renderReasoningTextRow(c, pal, item.ID, item.Detail, &item.Open)
 								}
 							}
 						} else if m.Reasoning != nil {
-							a.renderReasoningTextRow(c, pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open, true)
+							a.renderReasoningTextRow(c, pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open)
 						}
 					})
 			}
@@ -1272,7 +1306,7 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 		// Level 1: Categorized monochrome wrench summary row.
 		g := m.Tools
 		groupLabel := a.localizedToolGroupLabel(c, g)
-		railOpen := m.ThinkingLive || g.Open
+		railOpen := g.Open
 		ui.Column(c.Key(g.ID)).FillWidth().Gap(3).Transition(components.DisclosureTransition).Children(func() {
 			hdr := ui.ButtonBase(c).
 				AlignSelf(ui.Start).
@@ -1310,11 +1344,11 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 				Transition(components.DisclosureTransition).
 				Children(func() {
 					if !hasInterleavedReasoning && m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
-						a.renderReasoningTextRow(c, pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open, m.ThinkingLive)
+						a.renderReasoningTextRow(c, pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open)
 					}
 					for _, item := range g.Items {
 						if item.Kind == "reasoning" {
-							a.renderReasoningTextRow(c, pal, item.ID, item.Detail, &item.Open, m.ThinkingLive)
+							a.renderReasoningTextRow(c, pal, item.ID, item.Detail, &item.Open)
 							continue
 						}
 						a.renderToolRailItem(c, pal, item)
@@ -1327,11 +1361,11 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 // renderReasoningTextRow renders a compact "🧠 Reasoning ⌄" row inside the work
 // timeline rail, expanding into borderless muted Markdown prose with inline code
 // pills directly beneath the header (matching Orca).
-func (a *App) renderReasoningTextRow(c *ui.Context, pal components.Palette, key, text string, open *bool, forceOpen bool) {
+func (a *App) renderReasoningTextRow(c *ui.Context, pal components.Palette, key, text string, open *bool) {
 	lbl := a.t(c, "chat.reasoning")
 	body := strings.TrimSpace(text)
 	hasBody := body != ""
-	isOpen := hasBody && (forceOpen || (open != nil && *open))
+	isOpen := hasBody && open != nil && *open
 
 	ui.Column(c.Key(key)).FillWidth().Gap(2).Children(func() {
 		row := ui.ButtonBase(c).

@@ -169,16 +169,17 @@ type ApprovalCard struct {
 
 // Message is one user or assistant turn in a worktree conversation.
 type Message struct {
-	ID           string
-	IsUser       bool
-	Text         string
-	ThinkingLive bool
-	WorkOpen     bool   // Expands the outer "Worked for Xs" work-log section
-	WorkDuration string // Elapsed duration displayed in the work-log header
-	Reasoning    *ReasoningBlock
-	Tools        *ToolCallGroup
-	InlineDiff   *InlineDiffBlock
-	Approval     *ApprovalCard
+	ID                string
+	IsUser            bool
+	Text              string
+	ThinkingLive      bool
+	WorkOpen          bool   // Expands the outer "Worked for Xs" work-log section after completion
+	WorkLiveCollapsed bool   // Tracks explicit user collapse while ThinkingLive is true without mutating post-turn default
+	WorkDuration      string // Elapsed duration displayed in the work-log header
+	Reasoning         *ReasoningBlock
+	Tools             *ToolCallGroup
+	InlineDiff        *InlineDiffBlock
+	Approval          *ApprovalCard
 }
 
 // Thread maps 1:1 to a Git worktree + agent conversation + optional native terminal.

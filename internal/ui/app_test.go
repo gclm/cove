@@ -2073,6 +2073,102 @@ func TestEmptyThreadCanvasDisplaysAndFillsComposer(t *testing.T) {
 	}
 }
 
+func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	msg := &Message{
+		ID:           "m-live-collapse",
+		ThinkingLive: true,
+	}
+	th.Status = StatusRunning
+	th.Messages = []*Message{
+		{ID: "m-live-u", IsUser: true, Text: "Inspect issue 810"},
+		msg,
+	}
+
+	// Simulate streaming reasoning + tool/command events while the turn is still running.
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Reasoning body while running"}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventToolStart,
+		ToolID:     "tc-live-1",
+		ToolKind:   "command",
+		ToolLabel:  "run_command gh issue view 810",
+		ToolDetail: "issue details output",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventToolStart,
+		ToolID:     "tc-live-2",
+		ToolKind:   "file",
+		ToolLabel:  "read_file README.md",
+		ToolDetail: "# README",
+	}, nil, false)
+	tester.Frame()
+
+	// All 3 levels start expanded during live execution.
+	if !tester.HasText("Reasoning body while running") {
+		t.Fatalf("expected live reasoning body visible initially")
+	}
+	if !tester.HasText("run_command gh issue view 810") {
+		t.Fatalf("expected live tool row visible initially")
+	}
+
+	// 1. Collapse and re-expand nested Reasoning while still running.
+	if err := tester.Click("推理"); err != nil {
+		t.Fatalf("click 推理 to collapse during execution: %v", err)
+	}
+	if tester.HasText("Reasoning body while running") {
+		t.Fatalf("expected reasoning body collapsed after clicking 推理 during execution")
+	}
+	if err := tester.Click("推理"); err != nil {
+		t.Fatalf("click 推理 to re-expand during execution: %v", err)
+	}
+	if !tester.HasText("Reasoning body while running") {
+		t.Fatalf("expected reasoning body re-expanded after second click")
+	}
+
+	// 2. Collapse Level-1 tool group while still running, stream another tool, verify it stays collapsed.
+	groupSummary := "正在调用 2 个工具"
+	if err := tester.Click(groupSummary); err != nil {
+		t.Fatalf("click tool summary header to collapse during execution: %v", err)
+	}
+	if msg.Tools.Open || tester.HasText("run_command gh issue view 810") {
+		t.Fatalf("expected tool rail collapsed after clicking %q during execution (Open=%v)", groupSummary, msg.Tools.Open)
+	}
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:      agent.EventToolStart,
+		ToolID:    "tc-live-3",
+		ToolKind:  "command",
+		ToolLabel: "run_command git status",
+	}, nil, false)
+	tester.Frame()
+	if msg.Tools.Open || tester.HasText("run_command git status") {
+		t.Fatalf("expected user-collapsed tool rail to stay collapsed as new tools stream in")
+	}
+
+	// Re-expand Level-1 tool group.
+	updatedSummary := "正在调用 3 个工具"
+	if err := tester.Click(updatedSummary); err != nil {
+		t.Fatalf("click %q to re-expand tool rail: %v", updatedSummary, err)
+	}
+	if !msg.Tools.Open || !tester.HasText("run_command git status") {
+		t.Fatalf("expected tool rail re-expanded after clicking %q", updatedSummary)
+	}
+
+	// 3. Collapse and re-expand outer Level-0 "工作中…" header while still running.
+	if err := tester.Click("工作中…"); err != nil {
+		t.Fatalf("click 工作中… to collapse outer live work-log: %v", err)
+	}
+	if tester.HasText(updatedSummary) {
+		t.Fatalf("expected outer live work-log collapsed after clicking 工作中…")
+	}
+	if err := tester.Click("工作中…"); err != nil {
+		t.Fatalf("click 工作中… to re-expand outer live work-log: %v", err)
+	}
+	if !tester.HasText(updatedSummary) {
+		t.Fatalf("expected outer live work-log re-expanded after second click")
+	}
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

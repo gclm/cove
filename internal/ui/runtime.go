@@ -619,7 +619,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			msg.Reasoning = &ReasoningBlock{
 				ID:       a.nextID("rs"),
 				Duration: "1s",
-				Open:     false,
+				Open:     true,
 			}
 		}
 		// Coalesce streaming thinking chunks cleanly while preserving distinct
@@ -648,6 +648,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 				Kind:   "reasoning",
 				Label:  "Reasoning",
 				Detail: ev.Text,
+				Open:   true,
 			})
 			msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
 		}
@@ -769,6 +770,10 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 	case agent.EventDone:
 		msg.ThinkingLive = false
 		msg.WorkOpen = false
+		msg.WorkLiveCollapsed = false
+		if msg.Reasoning != nil {
+			msg.Reasoning.Open = false
+		}
 		if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
 			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
 			if sec >= 60 {
@@ -783,6 +788,9 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 				if it.Running {
 					it.Running = false
 					it.Meta = "done"
+				}
+				if it.Kind == "reasoning" {
+					it.Open = false
 				}
 			}
 			msg.Tools.Open = false
