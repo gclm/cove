@@ -9,11 +9,11 @@ Cove is a lightweight, pure-Go desktop workspace for running and reviewing multi
 - **Pure Go, `CGO_ENABLED=0` always.** Never introduce `import "C"` or CGO-dependent libraries (such as `git2go` or CGO SQLite). Shell out to system `git` / `gh` via `os/exec` and use MyGo's purego `plugins/terminal` (`libghostty-vt`) for embedded terminals.
 - **Native UI only.** Do not add WebView pages, HTML/JS frontends, Node, or Bun runtime dependencies. All UI is written in Go using `github.com/egoist/mygo/ui`, `ui/editor`, `ui/markdown`, and `plugins/terminal`.
 - **Strict package boundary.** `internal/components` is Cove's reusable, domain-agnostic native UI kit. It must never import `internal/ui` or reference Cove domain types (`Repo`, `Thread`, `ChatTab`). Dependency flow is strictly unidirectional:
-  `main` -> `internal/ui` -> (`internal/components`, `internal/agent`, `internal/git`, `internal/config`, `internal/i18n`) -> `github.com/egoist/mygo/ui`.
+  `main` -> `internal/ui` -> (`internal/components`, `internal/agent`, `internal/git`, `internal/config`, `internal/i18n`, `internal/updater`) -> `github.com/egoist/mygo/ui`.
 - **Unique keys everywhere.** Every dynamic list item, tab, split pane, menu item, and per-tab input must use a stable, unique `c.Key(...)`. Remember that two split panes can render simultaneously; scope per-pane and per-tab widget keys with `pane.ID` / `tab.ID`. `ui.NewTester` panics on duplicate keys under the same parent.
-- **Never block the UI frame.** Run `git`, `gh`, CLI agent streams, and local hook servers on background goroutines, then apply state mutations on the UI thread via `app.Win.Update(func() { ... })`.
-- **Keep headless tests deterministic and isolated.** Never spawn real PTY shells or hit the network in unit tests. Tests must call `app.DisableLiveTerminal()` and use synthetic fixtures only.
-- **Keep translations in sync.** All user-facing UI strings belong in `internal/i18n/locales/en.json` and `internal/i18n/locales/zh-Hans.json` (verified by `TestCatalogKeyParity`). Never hardcode new UI copy in views.
+- **Never block the UI frame.** Run `git`, `gh`, CLI agent streams, update checks/downloads, and local hook servers on background goroutines, then apply state mutations on the UI thread via `app.Win.Update(func() { ... })`.
+- **Keep headless tests deterministic and isolated.** Never spawn real PTY shells or hit the public internet in unit tests (use `httptest.NewServer` for HTTP logic). Tests must call `app.DisableLiveTerminal()` and use synthetic fixtures only.
+- **Keep translations in sync.** All user-facing UI strings belong in all 8 bundled catalogs under `internal/i18n/locales/` (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `es`, `fr`, `de`, verified by `TestCatalogKeyAndPlaceholderParity`). Never hardcode new UI copy in views.
 
 ## Architecture & Directory Map
 
@@ -47,24 +47,76 @@ cove/
     │   ├── prefs.go
     │   └── prefs_test.go
     ├── i18n/                     # Embedded ARB/ICU message catalogs wired into MyGo's CLDR i18n
-    │   ├── i18n.go               # Catalog registration, Normalize, T, Tf, NextLocale, ShortLabel
-    │   ├── i18n_test.go          # Key-parity and ICU formatting unit tests
-    │   └── locales/
-    │       ├── en.json           # Source English catalog
-    │       └── zh-Hans.json      # Simplified Chinese catalog
+    │   ├── i18n.go               # 8-locale registry, Normalize, T, Tf, NextLocale, ShortLabel, NativeName
+    │   ├── i18n_test.go          # Key/placeholder parity, terminology, and ICU formatting unit tests
+    │   └── locales/              # en, zh-Hans, zh-Hant, ja, ko, es, fr, de JSON catalogs
+    ├── updater/                  # Pure-Go GitHub Releases auto-updater (SemVer, SHA-256 verify, atomic swap)
+    │   ├── semver.go             # SemVer comparison & prerelease ordering
+    │   ├── updater.go            # GitHub Releases API client, asset matching, streaming SHA-256 download
+    │   ├── apply.go              # macOS .app ditto swap + relaunch and standalone binary replacement
+    │   └── updater_test.go       # Hermetic httptest & synthetic archive unit tests
     └── ui/                       # Cove workspace views & state (package coveui)
         ├── app.go                # Root App state, global shortcuts, nested ui.Split layout, actions
         ├── runtime.go            # Live agent streaming, real Git worktree/diff/PR wiring, native repo picker, Hook callbacks
         ├── model.go              # Domain models (Repo, Thread, Message, DiffFile, ApprovalCard) & seed data
         ├── tabs.go               # Multi-tab & 4-way split pane state (ChatTab, ChatPane, pin/color/rename/move)
-        ├── sidebar.go            # Left repo/worktree sidebar, search, status filter, hook trigger
+        ├── sidebar.go            # Left repo/worktree sidebar, search, status filter, update pill, hook trigger
         ├── chat.go               # Chat-first pane: tab bar, subheader, inline Agent blocks, libghostty-vt tray, composer
         ├── diffpanel.go          # Right collapsible Changes inspector (Unified/Split editor.DiffView)
-        ├── contextmenu.go        # Floating tab right-click menu, 4-way split submenu, rename modal
+        ├── commandpalette.go     # Global Cmd+K Command Palette
+        ├── contextmenu.go        # Floating tab right-click menu, 4-way split submenu, language picker, modals
+        ├── update.go             # Software Update modal, sidebar update pill, background check & apply wiring
         ├── onboarding.go         # First-launch 2-step language & agent selection wizard
         ├── settings.go           # Settings page (General, Appearance, Agents, Worktrees, Notifications)
         ├── icons.go              # Pre-parsed inline SVG icon set
-        └── app_test.go           # Headless ui.NewTester interaction & Light/Dark render tests
+        ├── app_test.go           # Headless ui.NewTester interaction & Light/Dark render tests
+        └── update_test.go        # End-to-end hermetic in-app updater UI flow tests
+```
+
+## Versioning & Release Convention
+
+Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as the single source of truth.
+
+### Format & Channels
+
+- **Stable releases:** `vMAJOR.MINOR.PATCH` (lowercase `v` prefix, three numeric segments, e.g. `v0.1.0`, `v1.2.3`).
+- **Pre-releases:** `vMAJOR.MINOR.PATCH-<channel>.<n>` where `<channel>` is `alpha`, `beta`, or `rc` (e.g. `v0.2.0-beta.1`, `v0.2.0-rc.2`).
+  - Tags containing `-` are automatically published as GitHub **Pre-releases** by `.github/workflows/release.yml` and are skipped by GitHub's `/releases/latest` endpoint, so stable users are never auto-prompted to install pre-releases.
+  - `internal/updater.CompareVersions` orders pre-releases strictly before their final release (`v0.2.0-alpha.1 < v0.2.0-beta.1 < v0.2.0-rc.1 < v0.2.0`).
+- **Local development builds:** Leave `main.version = "dev"`. Never hardcode a release version into Go files, `Info.plist`, or a separate `VERSION` file. Background auto-update checks are disabled automatically on `dev` builds.
+
+### Increment Rules
+
+- **Pre-`1.0.0` (`v0.MINOR.PATCH`):**
+  - Bump **`PATCH`** (`v0.1.0` -> `v0.1.1`) for bug fixes, copy/i18n fixes, test/CI fixes, and minor UI polish.
+  - Bump **`MINOR`** (`v0.1.0` -> `v0.2.0`) for new user-facing features, new Agent providers, or preference/config changes.
+  - Promote to **`v1.0.0`** once core workspace workflows, preferences schema, and auto-updates are stable.
+- **Post-`1.0.0` (`vMAJOR.MINOR.PATCH`):**
+  - Bump **`MAJOR`** for breaking preference/config migrations or dropped OS support.
+  - Bump **`MINOR`** for backward-compatible features.
+  - Bump **`PATCH`** for backward-compatible bug fixes and security patches.
+
+### Build Injection & Updater Asset Contract
+
+- Release builds inject the Git tag via `-ldflags "-s -w -X main.version=${TAG}"` (exposed by `cove --version`, Settings -> General -> Software updates, and `internal/updater`).
+- `scripts/package-macos.sh` derives macOS `CFBundleShortVersionString` and `CFBundleVersion` by stripping the leading `v` and any `-prerelease` suffix so `Info.plist` always stays numeric (`X.Y.Z`) for Apple codesigning and notarization.
+- **Do not rename release artifacts** without updating both `.github/workflows/release.yml` and `internal/updater.ExpectedAssetName`:
+  - macOS: `Cove-<tag>-macos-<arm64|amd64>.zip` (in-app updater target, stapled when notarized) and `Cove-<tag>-macos-<arm64|amd64>.dmg` (manual installer)
+  - Linux: `Cove-<tag>-linux-<amd64|arm64>.tar.gz`
+  - Windows: `Cove-<tag>-windows-amd64.zip`
+  - Checksums: `SHA256SUMS.txt` (required; the in-app updater verifies SHA-256 before staging)
+
+### Cutting a Release
+
+```sh
+# 1. Verify main is clean and all checks pass
+gofmt -l .
+CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=0 go test -count=1 ./...
+
+# 2. Create and push an annotated SemVer tag to trigger .github/workflows/release.yml
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
 ```
 
 ## Workspace Shortcuts
