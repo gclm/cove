@@ -31,66 +31,82 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
 	}
 	focusSearch := c.Shortcut(ui.Cmd, ui.KeyK)
 
-	ui.Column(c).Fill().Background(pal.Background).Children(func() {
-		// Top header: Back + "Settings" title on left, "Search settings ⌘K" on right.
-		bar := c.TitleBar()
-		padL := max(float32(22), bar.Left+12)
-		padR := max(float32(22), bar.Right+12)
-		ui.Row(c).
-			Height(max(float32(60), bar.Height+14)).
-			Padding(0, padR, 0, padL).
-			BorderWidth(0, 0, 1, 0).
+	bar := c.TitleBar()
+	topH := max(float32(40), bar.Height)
+	padL := float32(12)
+	if bar.Left > 0 {
+		padL = bar.Left + 8
+	}
+
+	// Full-height split layout matching native macOS System Settings & Cove's
+	// main workspace: the left navigation rail extends seamlessly behind the
+	// traffic lights while the right content pane stays open and borderless.
+	ui.Row(c).Fill().Background(pal.Background).AlignItems(ui.Stretch).Children(func() {
+		// Left navigation sidebar (full window height, seamless under traffic lights).
+		ui.Column(c).
+			Width(240).
+			FillHeight().
+			BorderWidth(0, 1, 0, 0).
 			BorderColor(pal.BorderSubtle).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(16).
-			DragWindow().
+			Background(pal.Stage).
 			Shrink(0).
 			Children(func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					if components.IconButton(c, pal, a.t(c, "settings.back"), icons.arrowLeft, false) {
-						a.closeSettings()
-					}
-					ui.Text(c, a.t(c, "settings.title")).FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
+				// Top 40px draggable chrome bar aligned with macOS traffic lights.
+				ui.Row(c).
+					Height(topH).
+					FillWidth().
+					Padding(0, 10, 0, padL).
+					AlignItems(ui.Center).
+					Gap(6).
+					DragWindow().
+					Shrink(0).
+					Children(func() {
+						backBtn := ui.ButtonBase(c.Key("settings-back")).
+							Padding(4, 8, 4, 6).
+							Radius(7).
+							AlignItems(ui.Center).
+							Gap(6).
+							Cursor(ui.CursorPointer).
+							Label(a.t(c, "settings.back"))
+						if backBtn.Hovered() {
+							backBtn.Background(pal.SurfaceHover)
+						}
+						backBtn.Children(func() {
+							ui.Icon(c, icons.arrowLeft).FontSize(13).TextColor(pal.TextMuted)
+							ui.Text(c, a.t(c, "settings.title")).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
+						})
+						if backBtn.Clicked() {
+							a.closeSettings()
+						}
+					})
+
+				// Compact sidebar search input with ⌘K hint (matches main sidebar rhythm).
+				ui.Box(c).FillWidth().Padding(8, 12, 8, 12).Shrink(0).Children(func() {
+					ui.Row(c).
+						FillWidth().
+						Padding(6, 9).
+						Gap(6).
+						Radius(9).
+						Background(pal.Surface).
+						Border(1, pal.Border).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Icon(c, icons.search).FontSize(12).TextColor(pal.TextMuted)
+							searchIn := ui.TextInputBase(c.Key("settings-search"), &a.SettingsSearch).
+								Placeholder(a.t(c, "settings.searchPlaceholder")).
+								PlaceholderColor(pal.TextMuted).
+								FontSize(12).
+								TextColor(pal.Text).
+								Grow(1)
+							if focusSearch {
+								searchIn.Focus()
+							}
+							components.Keycap(c, pal, "⌘K", false)
+						})
 				})
 
-				// Search settings pill input with trailing ⌘K keycap.
-				ui.Row(c).
-					Width(310).
-					Padding(6, 10).
-					Gap(8).
-					Radius(12).
-					Background(pal.Surface).
-					Border(1, pal.Border).
-					AlignItems(ui.Center).
-					Children(func() {
-						ui.Icon(c, icons.search).FontSize(13).TextColor(pal.TextMuted)
-						searchIn := ui.TextInputBase(c.Key("settings-search"), &a.SettingsSearch).
-							Placeholder(a.t(c, "settings.searchPlaceholder")).
-							PlaceholderColor(pal.TextMuted).
-							FontSize(12).
-							TextColor(pal.Text).
-							Grow(1)
-						if focusSearch {
-							searchIn.Focus()
-						}
-						components.Keycap(c, pal, "⌘K", false)
-					})
-			})
-
-		// Body: Left category navigation rail + Right scrollable setting rows.
-		ui.Row(c).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
-			// Left navigation sidebar.
-			ui.Column(c).
-				Width(236).
-				FillHeight().
-				Padding(14, 12).
-				Gap(3).
-				BorderWidth(0, 1, 0, 0).
-				BorderColor(pal.BorderSubtle).
-				Background(pal.Stage).
-				Shrink(0).
-				Children(func() {
+				// Section navigation items.
+				ui.Column(c).FillWidth().Padding(4, 10, 12, 10).Gap(2).Children(func() {
 					type navDef struct {
 						id   int
 						key  string
@@ -111,11 +127,15 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
 						}
 					}
 				})
+			})
 
-			// Right scrollable settings content (horizontally centered on wide windows).
-			ui.Scroll(c.Key("settings-scroll")).Grow(1).FillHeight().Padding(28, 44).Children(func() {
+		// Right scrollable settings content with a clean borderless top drag region.
+		ui.Column(c).Grow(1).FillHeight().Background(pal.Background).Children(func() {
+			ui.Box(c).FillWidth().Height(topH).DragWindow().Shrink(0)
+
+			ui.Scroll(c.Key("settings-scroll")).Grow(1).FillWidth().Padding(6, 44, 32, 44).Children(func() {
 				ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(760).Gap(32).Padding(0, 0, 32, 0).Children(func() {
+					ui.Column(c).FillWidth().MaxWidth(720).Gap(32).Padding(0, 0, 32, 0).Children(func() {
 						q := strings.ToLower(strings.TrimSpace(a.SettingsSearch))
 						matchedAny := false
 

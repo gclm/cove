@@ -142,7 +142,7 @@ func NewApp() *App {
 		ChatSplitPct: 50,
 		SidebarWidth: 260,
 		DiffWidth:    410,
-		ShowDiff:     true,
+		ShowDiff:     false,
 		// Start generated IDs above seeded fixture IDs to avoid key collisions in ui.Context.Key.
 		seq: 100,
 		EnabledAgents: map[Provider]bool{
@@ -686,8 +686,8 @@ func (a *App) renderToastViewport(c *ui.Context, pal components.Palette, winBoun
 	case a.ShowOnboarding:
 		topPad = 18
 	case a.ShowSettings:
-		topPad = 72
-		leftPad = 236
+		topPad = 18
+		leftPad = 240
 	default:
 		topPad = 96
 		if a.chatAreaBounds.W > 0 && winBounds.W > 0 {

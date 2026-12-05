@@ -919,9 +919,12 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 	beforeThreads := len(app.Threads)
 
-	// Clear files on active thread to verify Delete Worktree footer stays visible even at 0 files.
+	// Clear files on active thread and open the Diff panel to verify Delete Worktree footer stays visible even at 0 files.
 	app.activeThread().Files = nil
 	tester.SetLocale("zh-Hans")
+	if err := tester.Click("Diff 0"); err != nil {
+		t.Fatalf("open Diff panel with 0 files: %v", err)
+	}
 
 	if err := tester.Click("删除 Worktree"); err != nil {
 		t.Fatalf("click 删除 Worktree with 0 files: %v", err)
@@ -952,19 +955,25 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 
-	// Verify localized tool group header & always-visible IDE icon button with Diff open.
+	// Verify localized tool group header & IDE button (including compact icon mode when Diff is open).
 	if err := tester.Click("使用了 4 个工具"); err != nil {
 		t.Fatalf("expected localized Chinese tool group header 使用了 4 个工具: %v", err)
 	}
+	if err := tester.Click("Diff 2"); err != nil {
+		t.Fatalf("open Diff panel: %v", err)
+	}
 	if err := tester.Click("编辑器"); err != nil {
 		t.Fatalf("expected compact IDE icon button visible while Diff is open: %v", err)
+	}
+	if err := tester.Click("Diff 2"); err != nil {
+		t.Fatalf("close Diff panel: %v", err)
 	}
 
 	// Open blank tab and select repo + branch via floating dropdown pickers.
 	if err := tester.Click("新建"); err != nil {
 		t.Fatalf("click 新建: %v", err)
 	}
-	if err := tester.Click("api-server ▾"); err != nil {
+	if err := tester.Click("acme/api-server ▾"); err != nil {
 		t.Fatalf("open repo dropdown: %v", err)
 	}
 	if err := tester.Click("acme/web-console"); err != nil {
@@ -1007,7 +1016,10 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 func TestCommitModalAndSingleSessionDelete(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 
-	// Open Commit modal from the Diff panel footer.
+	// Open Diff panel, then open Commit modal from its footer.
+	if err := tester.Click("Diff 2"); err != nil {
+		t.Fatalf("open Diff panel: %v", err)
+	}
 	if err := tester.Click("提交并推送"); err != nil {
 		t.Fatalf("open commit modal: %v", err)
 	}
@@ -1404,6 +1416,34 @@ func TestComposerPopoversAnchorTightlyAboveTrigger(t *testing.T) {
 	modeGap := modeTrig.Y - (bypassRow.Y + bypassRow.H)
 	if modeGap < 8 || modeGap > 48 {
 		t.Fatalf("expected mode picker bottom row 8..48px above trigger, got %.1fpx (rowBottom=%.1f, trigY=%.1f)", modeGap, bypassRow.Y+bypassRow.H, modeTrig.Y)
+	}
+}
+
+func TestDiffPanelHiddenByDefault(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	if app.ShowDiff {
+		t.Fatalf("expected Diff panel hidden by default")
+	}
+	if _, ok := tester.Find("提交并推送"); ok {
+		t.Fatalf("expected Diff panel footer hidden before opening Diff")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-default-no-diff-zh.png"), tester.Image())
+	}
+
+	// Clicking the Diff pill opens the panel; Cmd+D hides it again.
+	if err := tester.Click("Diff 2"); err != nil {
+		t.Fatalf("click Diff 2 to open Diff panel: %v", err)
+	}
+	if !app.ShowDiff {
+		t.Fatalf("expected ShowDiff=true after clicking Diff 2")
+	}
+	if _, ok := tester.Find("提交并推送"); !ok {
+		t.Fatalf("expected Diff panel footer visible after opening Diff")
+	}
+	tester.Key(ui.Cmd, ui.KeyD)
+	if app.ShowDiff {
+		t.Fatalf("expected Cmd+D to hide Diff panel again")
 	}
 }
 
