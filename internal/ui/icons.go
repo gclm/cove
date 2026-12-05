@@ -51,6 +51,8 @@ type iconSet struct {
 	stopSquare  *ui.SVG
 	trash       *ui.SVG
 	panelLeft   *ui.SVG
+	wrench      *ui.SVG
+	brain       *ui.SVG
 }
 
 var icons = loadIcons()
@@ -115,6 +117,8 @@ func loadIcons() iconSet {
 		stopSquare:  mustSVG(`<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>`),
 		trash:       mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`),
 		panelLeft:   mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`),
+		wrench:      mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`),
+		brain:       mustSVG(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M12 18v-5"/></svg>`),
 	}
 }
 
@@ -188,7 +192,11 @@ func brandGhostButton(c *ui.Context, pal components.Palette, label string, p Pro
 	btn.Children(func() {
 		renderProviderIcon(c, p, 13, pal)
 		if label != "" {
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).SingleLine()
+			w := 300
+			if active {
+				w = 400
+			}
+			ui.Text(c, label).FontSize(12).FontWeight(w).TextColor(textColor).SingleLine()
 		}
 	})
 	return btn.Clicked()

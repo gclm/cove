@@ -155,3 +155,18 @@ func TestCreateWorktreeOnEmptyUnbornRepo(t *testing.T) {
 		t.Fatalf("expected added README.md in orphan worktree, got %+v", changes)
 	}
 }
+
+func TestCreateWorktreeRejectsRelativePath(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	cmd := exec.Command("git", "init", "-b", "main")
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, string(out))
+	}
+
+	// Passing a branch name like "main" as worktreePath (e.g. swapped args) must fail cleanly.
+	if _, _, _, err := CreateWorktree(ctx, repo, "main", "feat/demo", "main", false); err == nil {
+		t.Fatalf("expected CreateWorktree to reject relative worktreePath")
+	}
+}

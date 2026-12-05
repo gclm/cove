@@ -41,7 +41,7 @@ func (a *App) completeOnboarding(c *ui.Context) {
 }
 
 func (a *App) renderOnboarding(c *ui.Context, pal components.Palette) {
-	ui.Box(c).Fill().Background(pal.Stage).Center().Padding(24).DragWindow().Children(func() {
+	ui.Box(c).Fill().Background(pal.Stage).Font(components.UIFont).FontWeight(300).Center().Padding(24).DragWindow().Children(func() {
 		ui.Column(c).
 			Width(520).
 			Padding(28).
@@ -101,6 +101,7 @@ func (a *App) renderOnboardingSteps(c *ui.Context, pal components.Palette) {
 				Padding(3, 9).
 				Radius(components.RadiusPill).
 				Background(bg).
+				Transition(components.HoverTransition).
 				Children(func() {
 					ui.Text(c, lbl).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
 				})
@@ -166,6 +167,8 @@ func (a *App) renderOnboardingLanguageStep(c *ui.Context, pal components.Palette
 					card.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
 				}
 			}
+			card.Transition(components.HoverTransition)
+			components.ApplyPressScale(card, 0.985)
 			card.Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -231,6 +234,8 @@ func (a *App) renderOnboardingAgentsStep(c *ui.Context, pal components.Palette) 
 					card.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
 				}
 			}
+			card.Transition(components.HoverTransition)
+			components.ApplyPressScale(card, 0.985)
 			card.Children(func() {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 					ui.Box(c).

@@ -47,6 +47,7 @@ const (
 	RadiusPanel   float32 = 16
 	RadiusSurface float32 = 20
 	RadiusPill    float32 = 999
+	UIFont                = "Inter, Hiragino Sans GB, PingFang SC, system-ui, sans-serif"
 	MonoFont              = "SF Mono, Menlo, Monaco, Consolas, monospace"
 )
 
@@ -56,7 +57,7 @@ func NewPalette(dark bool) Palette {
 		bg := ui.Oklch(0.19, 0, 0)
 		surface := ui.Oklch(0.215, 0, 0)
 		muted := ui.Oklch(0.255, 0, 0)
-		fg := ui.Oklch(0.96, 0, 0)
+		fg := ui.Oklch(0.935, 0, 0)
 		succ := ui.Oklch(0.79, 0.14, 162)
 		warn := ui.Oklch(0.83, 0.12, 78)
 		errC := ui.Oklch(0.71, 0.155, 8)
@@ -90,7 +91,7 @@ func NewPalette(dark bool) Palette {
 	}
 
 	bg := ui.Oklch(1.0, 0, 0)
-	fg := ui.Oklch(0.15, 0, 0)
+	fg := ui.Oklch(0.19, 0, 0)
 	succ := ui.Oklch(0.50, 0.12, 162)
 	warn := ui.Oklch(0.55, 0.12, 68)
 	errC := ui.Oklch(0.53, 0.18, 10)
@@ -148,5 +149,7 @@ func UITheme(p Palette) *ui.Theme {
 	base.Success = p.Success
 	base.Focus = p.Text.Alpha(0.32)
 	base.Radius = RadiusControl
+	base.Font = UIFont
+	base.FontSize = 13
 	return base
 }

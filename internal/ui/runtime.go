@@ -2,12 +2,16 @@ package coveui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"cove/internal/agent"
@@ -126,7 +130,19 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				}
 			}
 			added := false
+			healed := false
 			for _, wt := range wts {
+				// Auto-heal any saved thread whose stored WorktreePath is missing or relative
+				// (e.g. from an earlier worktree path bug) when git reports the real directory.
+				for _, th := range a.Threads {
+					if th.RepoID == repo.ID && th.Branch == wt.Branch && !th.IsDemo {
+						cur := expandHome(th.WorktreePath)
+						if st, statErr := os.Stat(cur); statErr != nil || !st.IsDir() || !filepath.IsAbs(cur) {
+							th.WorktreePath = wt.Path
+							healed = true
+						}
+					}
+				}
 				if a.hasWorktreePath(wt.Path) {
 					continue
 				}
@@ -148,7 +164,7 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 				a.refreshThreadDiffsAsync(th, nil, false)
 				added = true
 			}
-			if added {
+			if added || healed {
 				a.savePreferences()
 			}
 		})
@@ -396,16 +412,20 @@ func (a *App) permissionModeLabel(c *ui.Context, prov Provider, mode agent.Permi
 
 // createStandaloneWorktreeAsync creates an isolated Git worktree on disk from
 // the sidebar repo "+" button without waiting for an initial chat prompt.
-func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread) {
+// When openInTUI is true (or the user switches the tab to TUI while git runs),
+// the interactive agent terminal is launched only after finalWt exists on disk.
+func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI bool) {
 	wtPath := th.WorktreePath
 	branch := th.Branch
 	baseBranch := th.BaseBranch
 	runSetup := a.RunSetupScript
 	go func() {
-		finalBranch, finalWt, logs, err := git.CreateWorktree(context.Background(), repo.Path, baseBranch, branch, wtPath, runSetup)
+		finalBranch, finalWt, logs, err := git.CreateWorktree(context.Background(), repo.Path, wtPath, branch, baseBranch, runSetup)
 		a.runOnUI(func() {
+			th.WorktreeCreating = false
 			th.TerminalLogs = append(th.TerminalLogs, logs...)
 			if err != nil {
+				th.AgentTermErr = err.Error()
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
 				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.gitError", map[string]any{"err": err.Error()})
 				return
@@ -415,6 +435,21 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread) {
 			th.Title = th.shortBranch()
 			a.savePreferences()
 			a.refreshThreadDiffsAsync(th, nil, false)
+
+			wantsTUI := openInTUI
+			if !wantsTUI {
+				for _, p := range a.Panes {
+					for _, tab := range p.Tabs {
+						if tab.ThreadID == th.ID && tab.ViewMode == 1 {
+							wantsTUI = true
+							break
+						}
+					}
+				}
+			}
+			if wantsTUI {
+				a.ensureAgentTUI(nil, th, true)
+			}
 		})
 	}()
 }
@@ -464,9 +499,12 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
 
+	wtPath := expandHome(th.WorktreePath)
+	baseBranch := th.BaseBranch
+	isDemo := th.IsDemo
 	req := agent.RunRequest{
 		Provider:     agent.Provider(th.Provider),
-		WorktreePath: expandHome(th.WorktreePath),
+		WorktreePath: wtPath,
 		Prompt:       prompt,
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
@@ -480,23 +518,85 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
 
-	handle, err := a.Runner.Start(context.Background(), req, func(ev agent.Event) {
-		a.runOnUI(func() {
-			a.applyAgentEvent(th, msg, ev)
-		})
-	})
-	if err != nil {
-		msg.ThinkingLive = false
-		msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
-		th.Status = StatusReady
-		th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
-		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
-		return
+	// Snapshot the worktree's pre-turn diff strictly before spawning the agent CLI
+	// (in the same goroutine to guarantee happens-before ordering without blocking
+	// the UI frame). Wrapping cancellation lets Stop abort even during snapshot capture.
+	runner := a.Runner
+	turnCtx, cancelTurn := context.WithCancel(context.Background())
+	turnDone := make(chan struct{})
+	var (
+		handleMu    sync.Mutex
+		childHandle *agent.RunHandle
+		cancelled   bool
+		closeOnce   sync.Once
+	)
+	finishTurn := func() {
+		closeOnce.Do(func() { close(turnDone) })
 	}
-	th.RunHandle = handle
+	wrapperHandle := agent.NewRunHandle(func() {
+		handleMu.Lock()
+		cancelled = true
+		ch := childHandle
+		handleMu.Unlock()
+		cancelTurn()
+		if ch != nil {
+			ch.Cancel()
+		}
+	}, turnDone)
+	th.RunHandle = wrapperHandle
+
+	go func() {
+		var beforeSnap map[string]string
+		hasBaseline := false
+		if !isDemo && wtPath != "" {
+			if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
+				beforeSnap = fileChangesSnapshot(changes)
+				hasBaseline = true
+			}
+		}
+
+		handleMu.Lock()
+		aborted := cancelled || turnCtx.Err() != nil
+		handleMu.Unlock()
+		if aborted {
+			finishTurn()
+			return
+		}
+
+		handle, err := runner.Start(turnCtx, req, func(ev agent.Event) {
+			if ev.Kind == agent.EventDone {
+				finishTurn()
+			}
+			a.runOnUI(func() {
+				a.applyAgentEvent(th, msg, ev, beforeSnap, hasBaseline)
+			})
+		})
+		if err != nil {
+			finishTurn()
+			a.runOnUI(func() {
+				if th.RunHandle == wrapperHandle {
+					th.RunHandle = nil
+				}
+				msg.ThinkingLive = false
+				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
+				th.Status = StatusReady
+				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
+				a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": err.Error()})
+			})
+			return
+		}
+
+		handleMu.Lock()
+		childHandle = handle
+		abortedAfterStart := cancelled
+		handleMu.Unlock()
+		if abortedAfterStart && handle != nil {
+			handle.Cancel()
+		}
+	}()
 }
 
-func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
+func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
 	if !th.StartedAt.IsZero() {
 		d := time.Since(th.StartedAt).Round(time.Second)
 		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
@@ -522,7 +622,35 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
 				Open:     false,
 			}
 		}
-		msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
+		// Coalesce streaming thinking chunks cleanly while preserving distinct
+		// reasoning phases interleaved between tool calls in chronological order.
+		if msg.Tools == nil {
+			msg.Tools = &ToolCallGroup{
+				ID:   a.nextID("tg"),
+				Open: true,
+			}
+		}
+		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" {
+			last := msg.Tools.Items[n-1]
+			if last.Detail != "" && !strings.HasSuffix(last.Detail, "\n") && len(ev.Text) > 24 && !strings.HasPrefix(ev.Text, " ") {
+				last.Detail += "\n\n" + ev.Text
+			} else {
+				last.Detail += ev.Text
+			}
+			if len(msg.Reasoning.Steps) > 0 {
+				msg.Reasoning.Steps[len(msg.Reasoning.Steps)-1] = last.Detail
+			} else {
+				msg.Reasoning.Steps = append(msg.Reasoning.Steps, last.Detail)
+			}
+		} else {
+			msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+				ID:     a.nextID("rs"),
+				Kind:   "reasoning",
+				Label:  "Reasoning",
+				Detail: ev.Text,
+			})
+			msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
+		}
 		if !th.StartedAt.IsZero() {
 			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
 			msg.Reasoning.Duration = fmt.Sprintf("%ds", sec)
@@ -593,6 +721,10 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
 				if ev.ToolDetail != "" {
 					target.Detail = ev.ToolDetail
 				}
+				if ev.ToolExitCode != nil {
+					code := *ev.ToolExitCode
+					target.ExitCode = &code
+				}
 			}
 			updateToolGroupLabel(msg.Tools)
 		}
@@ -636,6 +768,15 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
 
 	case agent.EventDone:
 		msg.ThinkingLive = false
+		msg.WorkOpen = false
+		if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
+			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
+			if sec >= 60 {
+				msg.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
+			} else {
+				msg.WorkDuration = fmt.Sprintf("%ds", sec)
+			}
+		}
 		th.RunHandle = nil
 		if msg.Tools != nil {
 			for _, it := range msg.Tools.Items {
@@ -644,6 +785,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
 					it.Meta = "done"
 				}
 			}
+			msg.Tools.Open = false
 			updateToolGroupLabel(msg.Tools)
 		}
 		if th.Status == StatusRunning {
@@ -652,7 +794,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event) {
 		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("✓ %s turn finished (%s)", th.ModelLabel, th.Elapsed))
 		if !th.IsDemo {
 			a.savePreferences()
-			a.refreshThreadDiffsAsync(th, msg, false)
+			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeDiffSnap, hasDiffBaseline, false)
 		}
 		if a.NotifyComplete {
 			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
@@ -714,8 +856,16 @@ func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
 }
 
 // refreshThreadDiffsAsync re-reads Git status & diffs for a real worktree and
-// updates both the right-hand Changes inspector and the inline review card.
+// updates the right-hand Changes inspector (never attaching an inline card).
 func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify bool) {
+	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, nil, false, notify)
+}
+
+// refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches an inline
+// diff review card to attachToMsg ONLY when the post-turn diff actually changed
+// compared to the pre-turn baseline snapshot (preventing read-only Q&A turns from
+// surfacing pre-existing worktree changes as new edits).
+func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, beforeSnap map[string]string, hasBaseline bool, notify bool) {
 	if th == nil || th.IsDemo {
 		return
 	}
@@ -731,17 +881,50 @@ func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify b
 			}
 			return
 		}
+		var changedPaths []string
+		if attachToMsg != nil && hasBaseline {
+			changedPaths = diffChangedPaths(beforeSnap, changes)
+		}
 		a.runOnUI(func() {
 			files := make([]*DiffFile, 0, len(changes))
 			for _, ch := range changes {
 				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
 			}
 			th.Files = files
-			if attachToMsg != nil && len(files) > 0 && attachToMsg.InlineDiff == nil {
-				attachToMsg.InlineDiff = &InlineDiffBlock{}
+			if attachToMsg != nil && len(changedPaths) > 0 && attachToMsg.InlineDiff == nil {
+				attachToMsg.InlineDiff = &InlineDiffBlock{Paths: changedPaths}
 			}
 		})
 	}()
+}
+
+func fileChangeSignature(ch git.FileChange) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(ch.ChangeKind))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ch.OldContent))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ch.NewContent))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func fileChangesSnapshot(changes []git.FileChange) map[string]string {
+	snap := make(map[string]string, len(changes))
+	for _, ch := range changes {
+		snap[ch.Path] = fileChangeSignature(ch)
+	}
+	return snap
+}
+
+func diffChangedPaths(before map[string]string, after []git.FileChange) []string {
+	var changed []string
+	for _, ch := range after {
+		sig := fileChangeSignature(ch)
+		if prev, ok := before[ch.Path]; !ok || prev != sig {
+			changed = append(changed, ch.Path)
+		}
+	}
+	return changed
 }
 
 func (a *App) commitAndPushThread(c *ui.Context, th *Thread, message string, push bool) {
@@ -942,7 +1125,7 @@ func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
 	previewSpec, _ := agent.BuildInteractiveCommand(req, false)
 	th.AgentTermCmd = previewSpec.Display
 
-	if th.AgentTerm != nil || a.openAgentTerminal == nil {
+	if th.AgentTerm != nil || a.openAgentTerminal == nil || th.WorktreeCreating {
 		return
 	}
 
@@ -956,7 +1139,12 @@ func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
 	resolvedSpec, err := agent.BuildInteractiveCommand(req, true)
 	if err != nil {
 		th.AgentTermErr = err.Error()
-		c.Toast(a.tf(c, "toast.tuiError", map[string]any{"err": err.Error()}))
+		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})
+		if c != nil {
+			c.Toast(msg)
+		} else {
+			a.pendingToast = msg
+		}
 		return
 	}
 
@@ -971,7 +1159,12 @@ func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
 	term, err := a.openAgentTerminal(th.WorktreePath, resolvedSpec.Command, env)
 	if err != nil {
 		th.AgentTermErr = err.Error()
-		c.Toast(a.tf(c, "toast.tuiError", map[string]any{"err": err.Error()}))
+		msg := i18n.Tf(a.currentLocaleTag(), "toast.tuiError", map[string]any{"err": err.Error()})
+		if c != nil {
+			c.Toast(msg)
+		} else {
+			a.pendingToast = msg
+		}
 		return
 	}
 	th.AgentTerm = term

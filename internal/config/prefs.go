@@ -18,11 +18,12 @@ type SavedRepo struct {
 
 // SavedToolItem persists one completed tool execution row in a chat turn.
 type SavedToolItem struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Label  string `json:"label"`
-	Meta   string `json:"meta,omitempty"`
-	Detail string `json:"detail,omitempty"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Label    string `json:"label"`
+	Meta     string `json:"meta,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
 }
 
 // SavedMessage persists a chat turn (user prompt or assistant reply with

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	tabMenuWidth    float32 = 248
+	tabMenuWidth    float32 = 268
 	tabSubmenuWidth float32 = 148
 	tabMenuEstH     float32 = 308
 )
@@ -500,7 +500,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 					Radius(12).
 					Background(pal.Surface).
 					Border(1, pal.BorderStrong).
-					Shadow(0, 14, 36, 0, pal.ShadowSoft).
+					Shadow(0, 18, 44, 0, pal.ShadowThumb).
 					ZIndex(111).
 					Clip().
 					Children(func() {
@@ -577,7 +577,7 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 				Radius(12).
 				Background(pal.Surface).
 				Border(1, pal.BorderStrong).
-				Shadow(0, 16, 40, 0, pal.ShadowSoft).
+				Shadow(0, 20, 48, 0, pal.ShadowThumb).
 				ZIndex(111).
 				Clip().
 				Children(func() {
@@ -652,9 +652,9 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 							}
 						})
 
-					// Scrollable model list.
+					// Scrollable model list (160px = 5 clean rows without slicing the 6th row in half).
 					mq := strings.ToLower(strings.TrimSpace(a.NewWorktree.ModelSearch))
-					ui.Scroll(c.Key("nw-model-scroll")).MaxHeight(172).FillWidth().Padding(4).Children(func() {
+					ui.Scroll(c.Key("nw-model-scroll")).MaxHeight(160).FillWidth().Padding(4).Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
 							for _, ch := range choices {
 								choice := ch

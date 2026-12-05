@@ -37,11 +37,21 @@ func Segmented(c *ui.Context, pal Palette, selected *int, stretch bool, labels .
 					Border(1, pal.BorderSubtle).
 					Shadow(0, 1, 2, 0, pal.ShadowThumb)
 				fg = pal.Text
-			} else if btn.Hovered() {
-				fg = pal.Text
+			} else {
+				btn.Border(1, ui.Transparent)
+				if btn.Hovered() {
+					btn.Background(pal.SurfaceHover.Alpha(0.6))
+					fg = pal.Text
+				}
 			}
+			btn.Transition(HoverTransition)
+			ApplyPressScale(btn, 0.97)
 			btn.Children(func() {
-				ui.Text(c, lbl).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+				w := 300
+				if active {
+					w = 400
+				}
+				ui.Text(c, lbl).FontSize(12).FontWeight(w).TextColor(fg).SingleLine()
 			})
 			if btn.Clicked() {
 				*selected = i
@@ -116,6 +126,8 @@ func RemovableChip(c *ui.Context, pal Palette, key, text string, closeIcon *ui.S
 	if chip.Hovered() {
 		chip.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
 	}
+	chip.Transition(ChipTransition)
+	ApplyPressScale(chip, 0.96)
 	chip.Children(func() {
 		ui.Text(c, text).Font(MonoFont).FontSize(11).TextColor(pal.Text).SingleLine()
 		if closeIcon != nil {
@@ -125,34 +137,66 @@ func RemovableChip(c *ui.Context, pal Palette, key, text string, closeIcon *ui.S
 	return chip.Clicked()
 }
 
-// SearchInput renders an elevated single-line search field with a leading icon.
+// SearchInput renders an elevated single-line search field with a leading icon,
+// subtle focus border elevation, and a 1-click clear button when non-empty.
 func SearchInput(c *ui.Context, pal Palette, value *string, placeholder string, searchIcon *ui.SVG) ui.Element {
 	var in ui.Element
-	ui.Row(c).
+	box := ui.Row(c).
 		Padding(6, 10).
 		Gap(7).
 		Radius(RadiusControl).
 		Background(pal.Surface).
 		Border(1, pal.Border).
 		AlignItems(ui.Center).
-		Children(func() {
-			if searchIcon != nil {
-				ui.Icon(c, searchIcon).FontSize(13).TextColor(pal.TextMuted)
+		Transition(HoverTransition)
+	if box.FocusWithin() {
+		box.BorderColor(pal.BorderStrong).Shadow(0, 0, 0, 2, pal.Border.Alpha(0.45))
+	} else if box.Hovered() {
+		box.BorderColor(pal.BorderStrong)
+	}
+	box.Children(func() {
+		if searchIcon != nil {
+			iconCol := pal.TextMuted
+			if box.FocusWithin() {
+				iconCol = pal.TextSecondary
 			}
-			in = ui.TextInputBase(c, value).
-				Placeholder(placeholder).
-				PlaceholderColor(pal.TextMuted).
-				FontSize(12).
-				TextColor(pal.Text).
-				Grow(1)
-		})
+			ui.Icon(c, searchIcon).FontSize(13).TextColor(iconCol)
+		}
+		in = ui.TextInputBase(c, value).
+			Placeholder(placeholder).
+			PlaceholderColor(pal.TextMuted).
+			FontSize(12).
+			TextColor(pal.Text).
+			Grow(1)
+		if value != nil && *value != "" {
+			clearBtn := ui.ButtonBase(c.Key("search-clear")).
+				Size(16, 16).
+				Radius(RadiusPill).
+				Center().
+				Background(pal.SurfaceMuted).
+				Cursor(ui.CursorPointer).
+				Shrink(0).
+				Label("Clear search")
+			if clearBtn.Hovered() {
+				clearBtn.Background(pal.SurfaceActive)
+			}
+			clearBtn.Transition(HoverTransition)
+			ApplyPressScale(clearBtn, 0.9)
+			clearBtn.Children(func() {
+				ui.Text(c, "×").FontSize(11).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
+			})
+			if clearBtn.Clicked() {
+				*value = ""
+			}
+		}
+	})
 	return in
 }
 
 // TextField renders a crisp Arc-styled single-line text input suitable for
-// dialogs and settings forms.
+// dialogs and settings forms with smooth focus ring elevation.
 func TextField(c *ui.Context, pal Palette, key string, value *string, placeholder string) ui.Element {
-	return ui.TextInputBase(c.Key(key), value).
+	in := ui.TextInputBase(c.Key(key), value).
 		Placeholder(placeholder).
 		PlaceholderColor(pal.TextMuted).
 		Padding(8, 11).
@@ -161,17 +205,25 @@ func TextField(c *ui.Context, pal Palette, key string, value *string, placeholde
 		Border(1, pal.Border).
 		FontSize(13).
 		TextColor(pal.Text).
-		FillWidth()
+		FillWidth().
+		Transition(HoverTransition)
+	if in.Focused() {
+		in.BorderColor(pal.BorderStrong).Shadow(0, 0, 0, 2, pal.Border.Alpha(0.45))
+	} else if in.Hovered() {
+		in.BorderColor(pal.BorderStrong)
+	}
+	return in
 }
 
-// Switch renders a calm monochrome pill toggle switch. Returns true when toggled.
+// Switch renders a calm monochrome pill toggle switch with a spring-animated
+// sliding thumb and smooth track color interpolation. Returns true when toggled.
 func Switch(c *ui.Context, pal Palette, key string, value *bool, label string) bool {
 	on := *value
 	trackBg := pal.BorderStrong
-	justify := ui.Start
+	targetX := float32(0)
 	if on {
 		trackBg = pal.PrimaryBg
-		justify = ui.End
+		targetX = 18
 	}
 	btn := ui.ButtonBase(c.Key(key)).
 		Size(40, 22).
@@ -179,16 +231,22 @@ func Switch(c *ui.Context, pal Palette, key string, value *bool, label string) b
 		Radius(RadiusPill).
 		Background(trackBg).
 		AlignItems(ui.Center).
-		Justify(justify).
+		Justify(ui.Start).
 		Cursor(ui.CursorPointer).
 		Shrink(0).
-		Label(label)
+		Label(label).
+		Transition(HoverTransition)
+	ApplyPressScale(btn, 0.95)
 	btn.Children(func() {
-		ui.Box(c).
+		thumb := ui.Box(c).
 			Size(16, 16).
 			Radius(RadiusPill).
 			Background(pal.PrimaryText).
 			Shadow(0, 1, 2, 0, pal.ShadowThumb)
+		x := thumb.AnimateTo("thumb-x", targetX, AnimSpring)
+		if x != 0 {
+			thumb.Translate(x, 0)
+		}
 	})
 	if btn.Clicked() {
 		*value = !on
@@ -222,11 +280,17 @@ func NavItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label string,
 			btn.Background(pal.SurfaceHover)
 		}
 	}
+	btn.Transition(HoverTransition)
+	ApplyPressScale(btn, 0.985)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).FontSize(14).TextColor(fg)
 		}
-		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(fg).SingleLine()
+		w := 300
+		if active {
+			w = 400
+		}
+		ui.Text(c, label).FontSize(13).FontWeight(w).TextColor(fg).SingleLine()
 	})
 	return btn.Clicked()
 }
@@ -244,7 +308,7 @@ func SettingRow(c *ui.Context, pal Palette, title, description string, control f
 		Justify(ui.SpaceBetween).
 		Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.Text)
+				ui.Text(c, title).FontSize(13).FontWeight(400).TextColor(pal.Text)
 				if description != "" {
 					ui.Text(c, description).FontSize(12).TextColor(pal.TextMuted)
 				}

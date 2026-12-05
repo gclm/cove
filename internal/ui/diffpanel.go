@@ -32,9 +32,9 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 					if t != nil {
 						add, del := t.diffStats()
 						ui.Row(c).Gap(4).Children(func() {
-							ui.Text(c, fmt.Sprintf("+%d", add)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine()
+							ui.Text(c, fmt.Sprintf("+%d", add)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
 							if del > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", del)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine()
+								ui.Text(c, fmt.Sprintf("-%d", del)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine().ContentTransition(ui.ContentTransition{Numeric: true})
 							}
 						})
 					}
@@ -114,6 +114,8 @@ func (a *App) renderDiffPanel(c *ui.Context, pal components.Palette) {
 									row.Background(pal.SurfaceHover)
 								}
 							}
+							row.Transition(components.HoverTransition)
+							components.ApplyPressScale(row, 0.985)
 							row.Children(func() {
 								ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 									ui.Text(c, f.ChangeKind).Font(components.MonoFont).FontSize(11).FontWeight(600).TextColor(kindColor).SingleLine()

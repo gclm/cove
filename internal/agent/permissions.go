@@ -73,7 +73,7 @@ func PermissionChoices(p Provider) []PermissionOption {
 			},
 			{
 				ID:       ModeCodexBypass,
-				FlagHint: "--dangerously-bypass-approvals-and-sandbox",
+				FlagHint: "--yolo",
 				LabelKey: "perm.codex.bypass",
 				DescKey:  "perm.codex.bypassDesc",
 				Danger:   true,

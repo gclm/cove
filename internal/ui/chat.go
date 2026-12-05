@@ -40,11 +40,11 @@ func (a *App) renderChatPane(c *ui.Context, pal components.Palette, pane *ChatPa
 			return
 		}
 
-		// Auto-follow the bottom whenever new messages, tokens, or tool calls
-		// arrive (or immediately after sending), unless the user manually scrolled up.
+		// Auto-follow the bottom on initial open and whenever new messages, tokens,
+		// or tool calls arrive (unless the user manually scrolled up to read history).
 		sig := threadContentSignature(t)
 		nearBottom := tab.ChatScroll.MaxY <= 0 || tab.ChatScroll.Y >= tab.ChatScroll.MaxY-24
-		if tab.ForceScrollBottom || (tab.LastContentSig != 0 && sig != tab.LastContentSig && nearBottom) {
+		if tab.ForceScrollBottom || (tab.LastContentSig == 0 && len(t.Messages) > 0) || (sig != tab.LastContentSig && nearBottom) {
 			tab.ChatScroll.Y = math.MaxFloat32
 			tab.ForceScrollBottom = false
 		}
@@ -67,7 +67,7 @@ func (a *App) renderChatPane(c *ui.Context, pal components.Palette, pane *ChatPa
 			if tab.ChatScroll.MaxY > 40 && tab.ChatScroll.Y < tab.ChatScroll.MaxY-48 {
 				jump := ui.ButtonBase(c.Key("jump-bottom-"+tab.ID)).
 					Absolute().
-					Bottom(10).
+					Bottom(14).
 					ZIndex(10).
 					Padding(5, 12).
 					Radius(components.RadiusPill).
@@ -86,6 +86,8 @@ func (a *App) renderChatPane(c *ui.Context, pal components.Palette, pane *ChatPa
 				if jump.Hovered() {
 					jump.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
 				}
+				jump.Transition(components.FloatingPillTransition)
+				components.ApplyPressScale(jump, 0.96)
 				jump.Children(func() {
 					ui.Icon(c, icons.arrowDown).FontSize(12).TextColor(pal.TextSecondary)
 					ui.Text(c, a.t(c, "chat.scrollToBottom")).FontSize(11).FontWeight(500).TextColor(pal.Text).SingleLine()
@@ -135,7 +137,9 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 
 			ui.Row(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.End).Children(func() {
 				if paneIdx == 0 && a.SidebarHidden {
-					ui.Box(c).Margin(0, 2, 4, 0).Shrink(0).Children(func() {
+					// Keep the 28px toggle vertically centered inside the 40px bar (center y=20)
+					// so toggling Cmd+B never shifts the button vertically relative to traffic lights.
+					ui.Box(c).Margin(0, 2, 6, 0).Shrink(0).Children(func() {
 						if components.IconButton(c, pal, a.t(c, "tab.toggleSidebarLabel"), icons.panelLeft, false) {
 							a.SidebarHidden = false
 						}
@@ -169,6 +173,8 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 				if addBtn.Hovered() {
 					addBtn.Background(pal.SurfaceHover)
 				}
+				addBtn.Transition(components.HoverTransition)
+				components.ApplyPressScale(addBtn, 0.92)
 				addBtn.Children(func() {
 					ui.Icon(c, icons.plus).FontSize(13).TextColor(pal.TextMuted)
 				})
@@ -197,6 +203,8 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 						langBtn.Background(pal.SurfaceHover)
 						langFg = pal.Text
 					}
+					langBtn.Transition(components.HoverTransition)
+					components.ApplyPressScale(langBtn, 0.94)
 					langBtn.Children(func() {
 						ui.Text(c, i18n.ShortLabel(a.lang(c))).FontSize(11).FontWeight(500).TextColor(langFg).SingleLine()
 					})
@@ -278,10 +286,14 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 		}
 	} else {
 		tabBox.Background(ui.Transparent).BorderWidth(1, 1, 0, 1).BorderColor(ui.Transparent)
+		if tabHovered {
+			tabBox.Background(pal.SurfaceHover.Alpha(0.55))
+		}
 		if accentColor != ui.Transparent {
 			tabBox.BorderWidth(2, 0, 0, 0).BorderColor(accentColor.Alpha(0.75))
 		}
 	}
+	tabBox.Transition(components.HoverTransition)
 
 	tabBox.Children(func() {
 		sel := ui.ButtonBase(c.Key("sel-"+tab.ID)).
@@ -317,6 +329,11 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 			pane.ActiveTab = tabIdx
 			a.focusPane(pane)
 		}
+		if sel.DoubleClicked() {
+			pane.ActiveTab = tabIdx
+			a.focusPane(pane)
+			a.startRenameTab(a.lang(c), pane, tab)
+		}
 		if sel.RightClicked() {
 			pane.ActiveTab = tabIdx
 			a.focusPane(pane)
@@ -332,13 +349,17 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 				Center().
 				Cursor(ui.CursorPointer).
 				Shrink(0).
-				Label("Close " + title)
+				Label("Close " + title).
+				Transition(components.HoverTransition)
 			if closeBtn.Hovered() {
 				closeBtn.Background(pal.SurfaceHover)
 			}
-			if !active && !tabHovered && !closeBtn.Hovered() {
-				closeBtn.Opacity(0)
+			closeOp := float32(0)
+			if active || tabHovered || closeBtn.Hovered() {
+				closeOp = 1
 			}
+			components.ApplyHoverFade(closeBtn, closeOp)
+			components.ApplyPressScale(closeBtn, 0.9)
 			closeBtn.Children(func() {
 				ui.Icon(c, icons.closeX).FontSize(11).TextColor(pal.TextMuted)
 			})
@@ -363,18 +384,29 @@ func (a *App) renderThreadSubheader(c *ui.Context, pal components.Palette, pane 
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-				ui.Row(c).
+				branchPill := ui.ButtonBase(c.Key("copy-branch-"+t.ID)).
 					Padding(3, 8).
 					Gap(5).
 					Radius(components.RadiusPill).
 					Background(pal.SurfaceMuted).
 					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
 					Shrink(1).
 					MinWidth(0).
-					Children(func() {
-						ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
-						ui.Text(c, t.Branch).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-					})
+					Label("Copy branch " + t.Branch).
+					Transition(components.HoverTransition)
+				if branchPill.Hovered() {
+					branchPill.Background(pal.SurfaceHover)
+				}
+				components.ApplyPressScale(branchPill, 0.97)
+				branchPill.Children(func() {
+					ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
+					ui.Text(c, t.Branch).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+				})
+				if branchPill.Clicked() {
+					c.WriteClipboard(t.Branch)
+					c.Toast(a.tf(c, "toast.branchCopied", map[string]any{"branch": t.Branch}))
+				}
 
 				switch t.Status {
 				case StatusWaiting:
@@ -587,6 +619,8 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 									if btn.Hovered() {
 										btn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
 									}
+									btn.Transition(components.HoverTransition)
+									components.ApplyPressScale(btn, 0.985)
 									btn.Children(func() {
 										ui.Text(c, s).FontSize(12).TextColor(pal.TextSecondary).SingleLine()
 									})
@@ -757,51 +791,24 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 		return
 	}
 
-	msgCol := ui.Column(c.Key(m.ID)).FillWidth().Gap(12)
+	msgCol := ui.Column(c.Key(m.ID)).FillWidth().Gap(10)
 	msgHovered := msgCol.Hovered()
 	msgCol.Children(func() {
-		if m.ThinkingLive {
-			// Calm, borderless inline thinking indicator aligned with the finished
-			// ReasoningBlock trigger; Stop lives naturally on the composer CTA.
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Row(c).
-					AlignSelf(ui.Start).
-					Padding(4, 2).
-					Gap(7).
-					AlignItems(ui.Center).
-					Children(func() {
-						renderProviderIcon(c, t.Provider, 14, pal)
-						ui.Text(c, a.t(c, "chat.thinking")).FontSize(12).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
-						ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
-					})
-				if m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
-					ui.Column(c).
-						MarginStart(6).
-						PaddingStart(12).
-						BorderWidth(0, 0, 0, 2).
-						BorderColor(pal.BorderSubtle).
-						Gap(4).
-						Children(func() {
-							for _, step := range m.Reasoning.Steps {
-								ui.Text(c, step).FontSize(12).TextColor(pal.TextMuted)
-							}
-						})
-				}
-			})
-		} else if m.Reasoning != nil {
-			a.renderReasoningBlock(c, pal, t, m.Reasoning)
+		// Unified Orca-style 2-level work-log ("Worked for Xs" + hairline ->
+		// categorized tool summary -> single vertical rail holding both Reasoning
+		// and tool calls) sits cleanly above the final Markdown answer.
+		if m.ThinkingLive || m.Reasoning != nil || m.Tools != nil {
+			a.renderWorkLog(c, pal, m)
 		}
 
 		if m.Text != "" {
-			markdown.View(c, m.Text, &a.MarkdownOpts)
+			markdown.View(c, m.Text, &a.MarkdownOpts).FontWeight(300)
 		}
 
-		if m.Tools != nil {
-			a.renderToolCallGroup(c, pal, t, m.Tools)
-		}
-
-		if m.InlineDiff != nil && len(t.Files) > 0 {
-			a.renderInlineDiffCard(c, pal, pane, tab, t, m.InlineDiff)
+		if m.InlineDiff != nil {
+			if files := inlineDiffFiles(t, m.InlineDiff); len(files) > 0 {
+				a.renderInlineDiffCard(c, pal, pane, tab, t, m.InlineDiff, files)
+			}
 		}
 
 		if m.Approval != nil {
@@ -811,9 +818,11 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 		if !m.ThinkingLive && strings.TrimSpace(m.Text) != "" {
 			canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 			actions := ui.Row(c.Key("msg-act-"+m.ID)).Gap(4).AlignItems(ui.Center)
-			if !msgHovered && !actions.Hovered() {
-				actions.Opacity(0.55)
+			actOp := float32(0.48)
+			if msgHovered || actions.Hovered() {
+				actOp = 1
 			}
+			components.ApplyHoverFade(actions, actOp)
 			actions.Children(func() {
 				copyBtn := ui.ButtonBase(c.Key("copy-msg-"+m.ID)).
 					Padding(3, 7).
@@ -821,10 +830,12 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 					Gap(5).
 					AlignItems(ui.Center).
 					Cursor(ui.CursorPointer).
-					Label(a.t(c, "chat.copyResponse"))
+					Label(a.t(c, "chat.copyResponse")).
+					Transition(components.HoverTransition)
 				if copyBtn.Hovered() {
 					copyBtn.Background(pal.SurfaceHover)
 				}
+				components.ApplyPressScale(copyBtn, 0.96)
 				copyBtn.Children(func() {
 					ui.Icon(c, icons.copyIcon).FontSize(11).TextColor(pal.TextMuted)
 					ui.Text(c, a.t(c, "chat.copyResponse")).FontSize(11).TextColor(pal.TextMuted).SingleLine()
@@ -841,10 +852,12 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 						Gap(5).
 						AlignItems(ui.Center).
 						Cursor(ui.CursorPointer).
-						Label(a.t(c, "chat.retryResponse"))
+						Label(a.t(c, "chat.retryResponse")).
+						Transition(components.HoverTransition)
 					if retryBtn.Hovered() {
 						retryBtn.Background(pal.SurfaceHover)
 					}
+					components.ApplyPressScale(retryBtn, 0.96)
 					retryBtn.Children(func() {
 						ui.Icon(c, icons.refresh).FontSize(11).TextColor(pal.TextMuted)
 						ui.Text(c, a.t(c, "chat.retryResponse")).FontSize(11).TextColor(pal.TextMuted).SingleLine()
@@ -880,59 +893,51 @@ func (a *App) retryLastPrompt(c *ui.Context, pane *ChatPane, tab *ChatTab, t *Th
 	a.sendMessageInTab(c, pane, tab)
 }
 
-func (a *App) renderReasoningBlock(c *ui.Context, pal components.Palette, t *Thread, r *ReasoningBlock) {
-	ui.Column(c.Key(r.ID)).FillWidth().Gap(6).Children(func() {
-		chev := icons.chevronR
-		if r.Open {
-			chev = icons.chevronD
-		}
-		lbl := a.tf(c, "chat.thoughtFor", map[string]any{"duration": r.Duration})
-		trig := ui.ButtonBase(c).
-			AlignSelf(ui.Start).
-			Padding(4, 9).
-			Radius(components.RadiusControl).
-			Gap(7).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label(lbl)
-		if trig.Hovered() {
-			trig.Background(pal.SurfaceHover)
-		}
-		trig.Children(func() {
-			renderProviderIcon(c, t.Provider, 14, pal)
-			ui.Text(c, lbl).FontSize(12).TextColor(pal.TextMuted).SingleLine()
-			ui.Icon(c, chev).FontSize(12).TextColor(pal.TextMuted)
-		})
-		if trig.Clicked() {
-			r.Open = !r.Open
-		}
+func isCommandTool(item *ToolCallItem) bool {
+	if item == nil {
+		return false
+	}
+	if item.Kind == "command" || item.ExitCode != nil {
+		return true
+	}
+	low := strings.ToLower(item.Label)
+	return strings.HasPrefix(low, "run ") || strings.HasPrefix(low, "run_command") || strings.HasPrefix(low, "running ")
+}
 
-		if r.Open {
-			ui.Column(c).
-				MarginStart(6).
-				PaddingStart(12).
-				BorderWidth(0, 0, 0, 2).
-				BorderColor(pal.Border).
-				Gap(4).
-				Children(func() {
-					for _, step := range r.Steps {
-						ui.Text(c, step).FontSize(12).TextColor(pal.TextMuted)
-					}
-				})
+func countRealTools(g *ToolCallGroup) int {
+	if g == nil {
+		return 0
+	}
+	n := 0
+	for _, it := range g.Items {
+		if it.Kind != "reasoning" {
+			n++
 		}
-	})
+	}
+	return n
 }
 
 func (a *App) localizedToolGroupLabel(c *ui.Context, g *ToolCallGroup) string {
-	n := len(g.Items)
+	n := countRealTools(g)
 	if n == 0 {
 		return g.Label
 	}
 	running := false
+	var otherCount, editCount, cmdCount int
 	for _, it := range g.Items {
+		if it.Kind == "reasoning" {
+			continue
+		}
 		if it.Running {
 			running = true
-			break
+		}
+		switch {
+		case isCommandTool(it):
+			cmdCount++
+		case it.Kind == "edit":
+			editCount++
+		default:
+			otherCount++
 		}
 	}
 	if running {
@@ -940,6 +945,25 @@ func (a *App) localizedToolGroupLabel(c *ui.Context, g *ToolCallGroup) string {
 			return a.t(c, "chat.usingToolOne")
 		}
 		return a.tf(c, "chat.usingTools", map[string]any{"count": n})
+	}
+	var parts []string
+	if otherCount == 1 {
+		parts = append(parts, a.t(c, "chat.summaryUsedToolOne"))
+	} else if otherCount > 1 {
+		parts = append(parts, a.tf(c, "chat.summaryUsedTools", map[string]any{"count": otherCount}))
+	}
+	if editCount == 1 {
+		parts = append(parts, a.t(c, "chat.summaryEditedFileOne"))
+	} else if editCount > 1 {
+		parts = append(parts, a.tf(c, "chat.summaryEditedFiles", map[string]any{"count": editCount}))
+	}
+	if cmdCount == 1 {
+		parts = append(parts, a.t(c, "chat.summaryRanCmdOne"))
+	} else if cmdCount > 1 {
+		parts = append(parts, a.tf(c, "chat.summaryRanCmds", map[string]any{"count": cmdCount}))
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, a.t(c, "chat.summarySep"))
 	}
 	if n == 1 {
 		return a.t(c, "chat.usedToolOne")
@@ -960,97 +984,323 @@ func (a *App) localizedToolMeta(c *ui.Context, meta string) string {
 	}
 }
 
-func (a *App) renderToolCallGroup(c *ui.Context, pal components.Palette, t *Thread, g *ToolCallGroup) {
-	groupLabel := a.localizedToolGroupLabel(c, g)
-	components.Card(c.Key(g.ID), pal).Clip().Children(func() {
-		chev := icons.chevronR
-		if g.Open {
-			chev = icons.chevronD
-		}
-		hdr := ui.ButtonBase(c).
-			FillWidth().
-			Padding(10, 14).
-			Justify(ui.SpaceBetween).
-			AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).
-			Label(groupLabel)
-		if hdr.Hovered() {
-			hdr.Background(pal.SurfaceHover)
-		}
-		hdr.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				renderProviderIcon(c, t.Provider, 14, pal)
-				ui.Text(c, groupLabel).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
-			})
-			ui.Icon(c, chev).FontSize(13).TextColor(pal.TextMuted)
-		})
-		if hdr.Clicked() {
-			g.Open = !g.Open
-		}
+func (a *App) workDurationFor(m *Message) string {
+	if strings.TrimSpace(m.WorkDuration) != "" {
+		return strings.TrimSpace(m.WorkDuration)
+	}
+	if m.Reasoning != nil && strings.TrimSpace(m.Reasoning.Duration) != "" {
+		return strings.TrimSpace(m.Reasoning.Duration)
+	}
+	return "1s"
+}
 
-		if !g.Open {
+// renderWorkLog renders the Orca-style collapsible turn work-log:
+// Level 0: "Worked for Xs ⌄" + full-width subtle hairline.
+// Level 1: "🔧 Used X tools, edited Y files, ran Z commands ⌄"
+// Level 2: Single vertical left guide rail containing interleaved "🧠 Reasoning"
+// prose (inline Markdown) and tool/command items (scrollable monospace cards).
+func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
+	hasTools := countRealTools(m.Tools) > 0
+	hasInterleavedReasoning := false
+	if m.Tools != nil {
+		for _, it := range m.Tools.Items {
+			if it.Kind == "reasoning" {
+				hasInterleavedReasoning = true
+				break
+			}
+		}
+	}
+	hasReasoning := hasInterleavedReasoning || (m.Reasoning != nil && len(m.Reasoning.Steps) > 0)
+	expanded := m.ThinkingLive || m.WorkOpen
+
+	ui.Column(c.Key("work-"+m.ID)).FillWidth().Gap(6).Children(func() {
+		// Level 0: Full-width subtle hairline under the flush-left duration header.
+		ui.Row(c).
+			FillWidth().
+			Padding(0, 0, 6, 0).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(pal.BorderSubtle).
+			AlignItems(ui.Center).
+			Children(func() {
+				if m.ThinkingLive {
+					ui.Row(c).Padding(2, 6, 2, 0).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, a.t(c, "chat.working")).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+						ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+					})
+					return
+				}
+				lbl := a.tf(c, "chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
+				trig := ui.ButtonBase(c.Key("work-hdr-"+m.ID)).
+					Padding(2, 6, 2, 0).
+					Radius(6).
+					Gap(5).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Label(lbl).
+					Transition(components.HoverTransition)
+				if trig.Hovered() {
+					trig.Background(pal.SurfaceHover)
+				}
+				trig.Children(func() {
+					ui.Text(c, lbl).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+					components.AnimatedChevron(c, icons.chevronR, expanded, 11, pal.TextMuted)
+				})
+				if trig.Clicked() {
+					m.WorkOpen = !m.WorkOpen
+				}
+			})
+
+		if !expanded {
 			return
 		}
 
-		for _, item := range g.Items {
-			ic := icons.file
-			switch item.Kind {
-			case "search":
-				ic = icons.search
-			case "edit":
-				ic = icons.edit
-			}
-			ui.Column(c.Key(item.ID)).
-				FillWidth().
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(pal.BorderSubtle).
-				Children(func() {
-					row := ui.ButtonBase(c).
-						FillWidth().
-						Padding(8, 14).
-						Justify(ui.SpaceBetween).
-						AlignItems(ui.Center).
-						Gap(10).
-						Cursor(ui.CursorPointer).
-						Label(item.Label)
-					if row.Hovered() {
-						row.Background(pal.SurfaceHover)
-					}
-					row.Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-							ui.Icon(c, ic).FontSize(13).TextColor(pal.TextMuted)
-							ui.Text(c, item.Label).FontSize(12).TextColor(pal.Text).SingleLine()
-						})
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-							ui.Text(c, a.localizedToolMeta(c, item.Meta)).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-							if item.Running {
-								ui.Spinner(c).FontSize(12).TextColor(pal.TextMuted)
-							} else {
-								ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
+		// When a turn has only Reasoning (no tools), expand Reasoning directly under the hairline.
+		if !hasTools {
+			if hasReasoning {
+				ui.Column(c).
+					FillWidth().
+					Margin(0, 0, 2, 6).
+					Padding(1, 0, 1, 12).
+					BorderWidth(0, 0, 0, 1).
+					BorderColor(pal.BorderSubtle).
+					Gap(4).
+					Children(func() {
+						if hasInterleavedReasoning {
+							for _, item := range m.Tools.Items {
+								if item.Kind == "reasoning" {
+									a.renderReasoningTextRow(c, pal, item.ID, item.Detail, &item.Open, true)
+								}
 							}
-						})
+						} else if m.Reasoning != nil {
+							a.renderReasoningTextRow(c, pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open, true)
+						}
 					})
-					if row.Clicked() {
-						item.Open = !item.Open
-					}
+			}
+			return
+		}
 
-					if item.Open {
-						ui.Box(c).Padding(0, 14, 10, 14).FillWidth().Children(func() {
-							components.Inset(c, pal).Padding(8, 11).Radius(10).Children(func() {
-								ui.Text(c, item.Detail).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted)
-							})
-						})
+		// Level 1: Categorized monochrome wrench summary row.
+		g := m.Tools
+		groupLabel := a.localizedToolGroupLabel(c, g)
+		railOpen := m.ThinkingLive || g.Open
+		ui.Column(c.Key(g.ID)).FillWidth().Gap(3).Transition(components.DisclosureTransition).Children(func() {
+			hdr := ui.ButtonBase(c).
+				AlignSelf(ui.Start).
+				Padding(2, 6, 2, 0).
+				Radius(6).
+				Gap(6).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).
+				Label(groupLabel).
+				Transition(components.HoverTransition)
+			if hdr.Hovered() {
+				hdr.Background(pal.SurfaceHover)
+			}
+			hdr.Children(func() {
+				ui.Icon(c, icons.wrench).FontSize(13).TextColor(pal.TextMuted)
+				ui.Text(c, groupLabel).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+				components.AnimatedChevron(c, icons.chevronR, railOpen, 11, pal.TextMuted)
+			})
+			if hdr.Clicked() {
+				g.Open = !g.Open
+			}
+
+			if !railOpen {
+				return
+			}
+
+			// Level 2: Single vertical timeline rail holding interleaved Reasoning + tool rows.
+			ui.Column(c.Key("rail-"+g.ID)).
+				FillWidth().
+				Margin(2, 0, 2, 6).
+				Padding(1, 0, 1, 12).
+				BorderWidth(0, 0, 0, 1).
+				BorderColor(pal.BorderSubtle).
+				Gap(2).
+				Transition(components.DisclosureTransition).
+				Children(func() {
+					if !hasInterleavedReasoning && m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
+						a.renderReasoningTextRow(c, pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open, m.ThinkingLive)
+					}
+					for _, item := range g.Items {
+						if item.Kind == "reasoning" {
+							a.renderReasoningTextRow(c, pal, item.ID, item.Detail, &item.Open, m.ThinkingLive)
+							continue
+						}
+						a.renderToolRailItem(c, pal, item)
 					}
 				})
+		})
+	})
+}
+
+// renderReasoningTextRow renders a compact "🧠 Reasoning ⌄" row inside the work
+// timeline rail, expanding into borderless muted Markdown prose with inline code
+// pills directly beneath the header (matching Orca).
+func (a *App) renderReasoningTextRow(c *ui.Context, pal components.Palette, key, text string, open *bool, forceOpen bool) {
+	lbl := a.t(c, "chat.reasoning")
+	body := strings.TrimSpace(text)
+	hasBody := body != ""
+	isOpen := hasBody && (forceOpen || (open != nil && *open))
+
+	ui.Column(c.Key(key)).FillWidth().Gap(2).Children(func() {
+		row := ui.ButtonBase(c).
+			AlignSelf(ui.Start).
+			Padding(4, 8).
+			Radius(7).
+			Gap(6).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label(lbl).
+			Transition(components.HoverTransition)
+		if hasBody && row.Hovered() {
+			row.Background(pal.SurfaceHover)
+		}
+		row.Children(func() {
+			ui.Icon(c, icons.brain).FontSize(12).TextColor(pal.TextMuted).Shrink(0)
+			ui.Text(c, lbl).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+			if hasBody {
+				components.AnimatedChevron(c, icons.chevronR, isOpen, 11, pal.TextMuted)
+			}
+		})
+		if row.Clicked() && hasBody && open != nil {
+			*open = !*open
+		}
+
+		if isOpen {
+			ui.Box(c.Key("rs-body-"+key)).Padding(2, 8, 8, 22).FillWidth().Transition(components.DisclosureTransition).Children(func() {
+				markdown.View(c, body, &a.ReasoningMDOpts)
+			})
 		}
 	})
 }
 
-func (a *App) renderInlineDiffCard(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, block *InlineDiffBlock) {
-	if block.Active >= len(t.Files) {
+func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *ToolCallItem) {
+	ic := icons.wrench
+	isCmd := isCommandTool(item)
+	switch {
+	case isCmd:
+		ic = icons.terminal
+	case item.Kind == "edit":
+		ic = icons.edit
+	case item.Kind == "search":
+		ic = icons.search
+	case item.Kind == "file":
+		ic = icons.file
+	}
+	detail := strings.TrimSpace(item.Detail)
+	hasDetail := detail != ""
+
+	ui.Column(c.Key(item.ID)).FillWidth().Gap(3).Children(func() {
+		row := ui.ButtonBase(c).
+			FillWidth().
+			Padding(4, 8).
+			Radius(7).
+			Justify(ui.SpaceBetween).
+			AlignItems(ui.Center).
+			Gap(10).
+			Cursor(ui.CursorPointer).
+			Label(item.Label).
+			Transition(components.HoverTransition)
+		if row.Hovered() {
+			row.Background(pal.SurfaceHover)
+		}
+		row.Children(func() {
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+				ui.Icon(c, ic).FontSize(12).TextColor(pal.TextMuted).Shrink(0)
+				lblCol := pal.Text
+				if !item.Running && !isCmd {
+					lblCol = pal.TextSecondary
+				}
+				lblText := ui.Text(c, item.Label).FontSize(12).TextColor(lblCol).SingleLine().Grow(1).MinWidth(0)
+				if isCmd {
+					lblText.Font(components.MonoFont).FontSize(11.5)
+				}
+			})
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if item.Running {
+					if meta := a.localizedToolMeta(c, item.Meta); meta != "" {
+						ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+					}
+					ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+				} else if item.ExitCode != nil {
+					code := *item.ExitCode
+					codeCol := pal.TextMuted
+					if code != 0 {
+						codeCol = pal.Danger
+					}
+					ui.Text(c, a.tf(c, "chat.exitCode", map[string]any{"code": code})).
+						FontSize(11).
+						TextColor(codeCol).
+						SingleLine()
+				} else if meta := a.localizedToolMeta(c, item.Meta); meta != "" && meta != a.t(c, "chat.toolDone") {
+					ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+				}
+				if hasDetail {
+					components.AnimatedChevron(c, icons.chevronR, item.Open, 11, pal.TextMuted)
+				}
+			})
+		})
+		if row.Clicked() && hasDetail {
+			item.Open = !item.Open
+		}
+
+		if item.Open && hasDetail {
+			// Orca-style bordered scrollable monospace output card aligned beneath the row text.
+			ui.Box(c.Key("tool-card-"+item.ID)).Padding(4, 0, 8, 22).FillWidth().Transition(components.DisclosureTransition).Children(func() {
+				ui.Box(c).
+					FillWidth().
+					Radius(10).
+					Background(pal.Stage).
+					Border(1, pal.BorderSubtle).
+					Clip().
+					Children(func() {
+						ui.Scroll(c.Key("tool-out-"+item.ID)).
+							MaxHeight(220).
+							FillWidth().
+							Padding(10, 12).
+							Children(func() {
+								ui.Text(c, detail).
+									Font(components.MonoFont).
+									FontSize(11).
+									LineHeight(1.45).
+									TextColor(pal.TextSecondary).
+									Selectable()
+							})
+					})
+			})
+		}
+	})
+}
+
+func inlineDiffFiles(t *Thread, block *InlineDiffBlock) []*DiffFile {
+	if t == nil || len(t.Files) == 0 {
+		return nil
+	}
+	if block == nil || len(block.Paths) == 0 {
+		return t.Files
+	}
+	allowed := make(map[string]struct{}, len(block.Paths))
+	for _, p := range block.Paths {
+		allowed[p] = struct{}{}
+	}
+	scoped := make([]*DiffFile, 0, len(block.Paths))
+	for _, f := range t.Files {
+		if _, ok := allowed[f.Path]; ok {
+			scoped = append(scoped, f)
+		}
+	}
+	return scoped
+}
+
+func (a *App) renderInlineDiffCard(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, block *InlineDiffBlock, files []*DiffFile) {
+	if len(files) == 0 {
+		return
+	}
+	if block.Active >= len(files) {
 		block.Active = 0
 	}
-	cur := t.Files[block.Active]
+	cur := files[block.Active]
 
 	components.Card(c, pal).Clip().Children(func() {
 		ui.Row(c).
@@ -1063,7 +1313,7 @@ func (a *App) renderInlineDiffCard(c *ui.Context, pal components.Palette, pane *
 			Gap(8).
 			Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for i, f := range t.Files {
+					for i, f := range files {
 						active := i == block.Active
 						ftab := ui.ButtonBase(c.Key(f.Path)).
 							Padding(4, 9).
@@ -1080,6 +1330,8 @@ func (a *App) renderInlineDiffCard(c *ui.Context, pal components.Palette, pane *
 								ftab.Background(pal.SurfaceHover)
 							}
 						}
+						ftab.Transition(components.HoverTransition)
+						components.ApplyPressScale(ftab, 0.96)
 						ftab.Children(func() {
 							fg := pal.TextMuted
 							if active {
@@ -1239,13 +1491,14 @@ func (a *App) approveToolCall(c *ui.Context, t *Thread, ap *ApprovalCard, always
 }
 
 func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *ChatTab, t *Thread) {
-	ui.Column(c).
+	ui.Column(c.Key("tray-"+tab.ID)).
 		Height(200).
 		FillWidth().
 		BorderWidth(1, 0, 0, 0).
 		BorderColor(pal.BorderSubtle).
 		Background(pal.Surface).
 		Shrink(0).
+		Transition(components.TrayTransition).
 		Children(func() {
 			ui.Row(c).
 				Height(34).

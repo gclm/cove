@@ -24,16 +24,21 @@ func Inset(c *ui.Context, pal Palette) ui.Element {
 }
 
 // ComposerSurface creates the floating rounded composer container pinned at
-// the bottom of a chat workspace.
+// the bottom of a chat workspace, subtly elevating its border when focused.
 func ComposerSurface(c *ui.Context, pal Palette) ui.Element {
-	return ui.Column(c).
+	el := ui.Column(c).
 		FillWidth().
 		Padding(12, 14, 10, 14).
 		Gap(10).
 		Radius(RadiusSurface).
 		Background(pal.Surface).
 		Border(1, pal.Border).
-		Shadow(0, 6, 20, 0, pal.ShadowSoft)
+		Shadow(0, 6, 20, 0, pal.ShadowSoft).
+		Transition(HoverTransition)
+	if el.FocusWithin() {
+		el.BorderColor(pal.BorderStrong).Shadow(0, 8, 26, 0, pal.ShadowSoft)
+	}
+	return el
 }
 
 // Divider renders a subtle 1px horizontal hairline separator.

@@ -151,20 +151,13 @@ func newCodexParser() func(string, func(Event)) {
 					emit(Event{Kind: EventText, Text: ev.Item.Text})
 				}
 			case "command_execution":
-				detail := truncateLine(ev.Item.AggregatedOutput, 260)
-				if ev.Item.ExitCode != nil {
-					prefix := fmt.Sprintf("exit %d", *ev.Item.ExitCode)
-					if detail != "" {
-						detail = prefix + " · " + detail
-					} else {
-						detail = prefix
-					}
-				}
+				detail := truncateBlock(ev.Item.AggregatedOutput, 6000)
 				emit(Event{
-					Kind:       EventToolEnd,
-					ToolID:     ev.Item.ID,
-					ToolLabel:  "Run " + truncateLine(ev.Item.Command, 54),
-					ToolDetail: detail,
+					Kind:         EventToolEnd,
+					ToolID:       ev.Item.ID,
+					ToolLabel:    "Run " + truncateLine(ev.Item.Command, 54),
+					ToolDetail:   detail,
+					ToolExitCode: ev.Item.ExitCode,
 				})
 			case "file_change":
 				var paths []string

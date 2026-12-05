@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -92,12 +93,12 @@ type App struct {
 	SearchQuery           string
 	StatusFilter          int // 0 All, 1 Waiting, 2 Running
 	RepoCollapsed         map[string]bool
-	WorktreeCardCollapsed map[string]bool // Collapses an entire worktree card (1 or N sessions)
-	WorktreeCollapsed     map[string]bool // Collapses multi-agent list into avatar summary pill
+	WorktreeCardCollapsed map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection and Markdown options.
-	ActiveFileIdx int
-	MarkdownOpts  markdown.Options
+	ActiveFileIdx   int
+	MarkdownOpts    markdown.Options
+	ReasoningMDOpts markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner     agent.Runner
@@ -157,7 +158,7 @@ func NewApp() *App {
 		},
 		DefaultModels:     map[Provider]string{},
 		DefaultEfforts:    map[Provider]string{},
-		WorktreeCollapsed: map[string]bool{},
+		WorktreeCardCollapsed: map[string]bool{},
 		WorkspaceName:     "Cove Workspace",
 		WorktreeRoot:      "~/.worktrees",
 		DefaultBaseBranch: "main",
@@ -208,14 +209,38 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		}
 	}
 	if len(p.Repos) > 0 {
+		// Advance a.seq past every persisted numeric ID before allocating any new
+		// IDs so newly created repos/threads/messages after restart never collide
+		// with restored items (which would cause two sidebar rows to share one ID).
+		for _, sr := range p.Repos {
+			a.bumpSeqFromID(sr.ID)
+		}
+		for _, st := range p.Threads {
+			a.bumpSeqFromID(st.ID)
+			for _, sm := range st.Messages {
+				a.bumpSeqFromID(sm.ID)
+				for _, ti := range sm.Tools {
+					a.bumpSeqFromID(ti.ID)
+				}
+			}
+		}
+
+		repairedIDs := false
 		a.Repos = make([]Repo, 0, len(p.Repos))
+		seenRepoIDs := map[string]bool{}
 		for _, sr := range p.Repos {
 			base := sr.BaseBranch
 			if base == "" {
 				base = a.DefaultBaseBranch
 			}
+			repoID := sr.ID
+			if repoID == "" || seenRepoIDs[repoID] {
+				repoID = a.nextID("repo")
+				repairedIDs = true
+			}
+			seenRepoIDs[repoID] = true
 			a.Repos = append(a.Repos, Repo{
-				ID:         sr.ID,
+				ID:         repoID,
 				Name:       sr.Name,
 				Path:       sr.Path,
 				BaseBranch: base,
@@ -224,6 +249,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			})
 		}
 		a.Threads = nil
+		seenThreadIDs := map[string]bool{}
 		for _, st := range p.Threads {
 			if fi, err := os.Stat(expandHome(st.WorktreePath)); err != nil || !fi.IsDir() {
 				continue
@@ -237,9 +263,16 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				lbl = modelLabelFor(prov)
 			}
 			var restoredMsgs []*Message
+			seenMsgIDs := map[string]bool{}
 			for _, sm := range st.Messages {
+				msgID := sm.ID
+				if msgID == "" || seenMsgIDs[msgID] {
+					msgID = a.nextID("msg")
+					repairedIDs = true
+				}
+				seenMsgIDs[msgID] = true
 				msg := &Message{
-					ID:     sm.ID,
+					ID:     msgID,
 					IsUser: sm.IsUser,
 					Text:   sm.Text,
 				}
@@ -257,12 +290,18 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				if len(sm.Tools) > 0 {
 					items := make([]*ToolCallItem, 0, len(sm.Tools))
 					for _, ti := range sm.Tools {
+						tiID := ti.ID
+						if tiID == "" {
+							tiID = a.nextID("tc")
+							repairedIDs = true
+						}
 						items = append(items, &ToolCallItem{
-							ID:     ti.ID,
-							Kind:   ti.Kind,
-							Label:  ti.Label,
-							Meta:   ti.Meta,
-							Detail: ti.Detail,
+							ID:       tiID,
+							Kind:     ti.Kind,
+							Label:    ti.Label,
+							Meta:     ti.Meta,
+							Detail:   ti.Detail,
+							ExitCode: ti.ExitCode,
 						})
 					}
 					tg := &ToolCallGroup{
@@ -281,8 +320,14 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			} else {
 				mode = agent.NormalizePermissionMode(agent.Provider(prov), mode)
 			}
+			thID := st.ID
+			if thID == "" || seenThreadIDs[thID] {
+				thID = a.nextID("th")
+				repairedIDs = true
+			}
+			seenThreadIDs[thID] = true
 			a.Threads = append(a.Threads, &Thread{
-				ID:           st.ID,
+				ID:           thID,
 				RepoID:       st.RepoID,
 				Title:        st.Title,
 				Branch:       st.Branch,
@@ -298,6 +343,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				IsDemo:       false,
 				Messages:     restoredMsgs,
 			})
+		}
+		if repairedIDs {
+			a.savePreferences()
 		}
 		if len(a.Threads) > 0 {
 			a.ActiveThreadID = a.Threads[0].ID
@@ -374,11 +422,12 @@ func (a *App) savePreferences() {
 			if m.Tools != nil && len(m.Tools.Items) > 0 {
 				for _, it := range m.Tools.Items {
 					sm.Tools = append(sm.Tools, config.SavedToolItem{
-						ID:     it.ID,
-						Kind:   it.Kind,
-						Label:  it.Label,
-						Meta:   it.Meta,
-						Detail: it.Detail,
+						ID:       it.ID,
+						Kind:     it.Kind,
+						Label:    it.Label,
+						Meta:     it.Meta,
+						Detail:   truncateRunes(it.Detail, 4000),
+						ExitCode: it.ExitCode,
 					})
 				}
 			}
@@ -516,8 +565,11 @@ func (a *App) ToggleSplit() {
 
 func defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
 	workDir := expandHome(dir)
-	if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
+	if strings.TrimSpace(workDir) == "" {
 		workDir, _ = os.Getwd()
+	} else if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
+		// Never silently fall back to Cove's own process CWD when a worktree path is missing.
+		return nil, fmt.Errorf("worktree directory does not exist: %s", workDir)
 	}
 	return terminal.New(terminal.Options{
 		Dir:              workDir,
@@ -528,8 +580,11 @@ func defaultOpenTerminal(dir string, env []string) (*terminal.Terminal, error) {
 
 func defaultOpenAgentTerminal(dir string, command []string, env []string) (*terminal.Terminal, error) {
 	workDir := expandHome(dir)
-	if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
+	if strings.TrimSpace(workDir) == "" {
 		workDir, _ = os.Getwd()
+	} else if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
+		// Never silently fall back to Cove's own process CWD when a worktree path is missing.
+		return nil, fmt.Errorf("worktree directory does not exist: %s", workDir)
 	}
 	return terminal.New(terminal.Options{
 		Command:          command,
@@ -582,6 +637,16 @@ func (a *App) activeThread() *Thread {
 	return nil
 }
 
+// bumpSeqFromID advances a.seq past the numeric suffix of any persisted ID
+// (e.g. "th-142", "repo-108") so IDs allocated after restart stay globally unique.
+func (a *App) bumpSeqFromID(id string) {
+	if i := strings.LastIndexByte(id, '-'); i >= 0 && i+1 < len(id) {
+		if n, err := strconv.Atoi(id[i+1:]); err == nil && n > a.seq {
+			a.seq = n
+		}
+	}
+}
+
 func (a *App) nextID(prefix string) string {
 	a.seq++
 	return fmt.Sprintf("%s-%d", prefix, a.seq)
@@ -596,7 +661,25 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 		dark = true
 	}
 	pal := components.NewPalette(dark)
-	c.SetTheme(components.UITheme(pal))
+	uiTheme := components.UITheme(pal)
+	c.SetTheme(uiTheme)
+	mdTheme := markdown.DefaultTheme(uiTheme)
+	mdTheme.Font = components.UIFont
+	mdTheme.CodeFont = components.MonoFont
+	mdTheme.FontSize = 13.5
+	mdTheme.LineHeight = 1.55
+	mdTheme.Text = pal.Text
+	mdTheme.Muted = pal.TextMuted
+	a.MarkdownOpts.Theme = mdTheme
+
+	rsTheme := markdown.DefaultTheme(uiTheme)
+	rsTheme.Font = components.UIFont
+	rsTheme.CodeFont = components.MonoFont
+	rsTheme.FontSize = 12
+	rsTheme.LineHeight = 1.55
+	rsTheme.Text = pal.TextSecondary
+	rsTheme.Muted = pal.TextMuted
+	a.ReasoningMDOpts.Theme = rsTheme
 	return pal
 }
 
@@ -623,6 +706,13 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	if a.ShowSettings {
+		if c.Shortcut(0, ui.KeyEscape) {
+			if strings.TrimSpace(a.SettingsSearch) != "" {
+				a.SettingsSearch = ""
+			} else {
+				a.closeSettings()
+			}
+		}
 		a.renderSettingsPage(c, pal)
 		a.renderToastViewport(c, pal, ui.Rect{})
 		return
@@ -651,13 +741,34 @@ func (a *App) View(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
 		a.toggleSplitPane()
 	}
+	if c.Shortcut(ui.Cmd, ui.KeyBracketLeft) && a.canNavBack() {
+		a.navBack()
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyBracketRight) && a.canNavForward() {
+		a.navForward()
+	}
+	tabNumKeys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+	for idx, k := range tabNumKeys {
+		if c.Shortcut(ui.Cmd, k) {
+			p := a.focusedPane()
+			if len(p.Tabs) > 0 {
+				target := idx
+				if idx == 8 || target >= len(p.Tabs) {
+					target = len(p.Tabs) - 1
+				}
+				p.ActiveTab = target
+				a.focusPane(p)
+			}
+			break
+		}
+	}
 	if c.Shortcut(ui.Ctrl, ui.KeyBackquote) {
 		if tab := a.activeTab(); tab != nil {
 			a.toggleTerminalTrayForTab(c, tab)
 		}
 	}
 
-	root := ui.Box(c).Fill().Background(pal.Background)
+	root := ui.Box(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300)
 	winBounds := root.Bounds()
 	root.Children(func() {
 		if a.SidebarHidden {
@@ -714,7 +825,8 @@ func (a *App) renderToastViewport(c *ui.Context, pal components.Palette, winBoun
 				Radius(10).
 				Background(pal.Surface).
 				Border(1, pal.BorderStrong).
-				Shadow(0, 8, 24, 0, pal.ShadowSoft)
+				Shadow(0, 8, 24, 0, pal.ShadowSoft).
+				Transition(components.ToastTransition)
 			toast.Root.Children(func() {
 				ui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
 				if t.Action != "" {
@@ -899,6 +1011,14 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		fullText = strings.Join(tags, " ") + " " + text
 	}
 
+	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
+	if len(t.Messages) == 0 {
+		curTitle := strings.TrimSpace(t.Title)
+		if curTitle == "" || strings.EqualFold(curTitle, t.Branch) || strings.EqualFold(curTitle, t.shortBranch()) {
+			t.Title = truncateRunes(text, 44)
+		}
+	}
+
 	t.Messages = append(t.Messages, &Message{
 		ID:     a.nextID("msg-u"),
 		IsUser: true,
@@ -926,6 +1046,14 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		t.Files[0].Added += 3
 	}
 	tgID := a.nextID("tg")
+	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
+	if len(t.Messages) == 0 {
+		curTitle := strings.TrimSpace(t.Title)
+		if curTitle == "" || strings.EqualFold(curTitle, t.Branch) || strings.EqualFold(curTitle, t.shortBranch()) {
+			t.Title = truncateRunes(text, 44)
+		}
+	}
+
 	t.Messages = append(t.Messages, &Message{
 		ID: a.nextID("msg-a"),
 		Reasoning: &ReasoningBlock{
@@ -1315,10 +1443,14 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 		if tab := pane.currentTab(); tab != nil {
 			tab.ViewMode = 1
 		}
-		a.ensureAgentTUI(c, th, false)
 	}
 	if !repo.IsDemo {
-		a.createStandaloneWorktreeAsync(repo, th)
+		// Defer launching the interactive TUI until git worktree add has finished
+		// creating the directory on disk so the CLI never starts in the wrong CWD.
+		th.WorktreeCreating = true
+		a.createStandaloneWorktreeAsync(repo, th, openInTUI)
+	} else if openInTUI {
+		a.ensureAgentTUI(c, th, false)
 	}
 }
 

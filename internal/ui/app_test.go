@@ -15,6 +15,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/config"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -140,8 +141,19 @@ func TestInlineBlocksAndTerminalTray(t *testing.T) {
 	}
 	assistant := th.Messages[1]
 
-	if err := tester.Click("Thought for 4s"); err != nil {
-		t.Fatalf("click reasoning toggle: %v", err)
+	// Chat threads open scrolled to the latest message at bottom; scroll to top to interact with the first turn's reasoning block.
+	app.activeTab().ChatScroll.Y = 0
+	tester.Frame()
+
+	// Expand the unified "Worked for 4s" work-log, then expand the nested "Reasoning" item inside the vertical rail.
+	if err := tester.Click("Worked for 4s"); err != nil {
+		t.Fatalf("click Worked for 4s toggle: %v", err)
+	}
+	if !assistant.WorkOpen {
+		t.Fatalf("expected work-log expanded after clicking Worked for 4s")
+	}
+	if err := tester.Click("Reasoning"); err != nil {
+		t.Fatalf("click nested Reasoning item: %v", err)
 	}
 	if !assistant.Reasoning.Open {
 		t.Fatalf("expected reasoning block open")
@@ -251,6 +263,14 @@ func TestTabContextMenuPinColorCopyRenameCloseOthers(t *testing.T) {
 
 	if err := tester.RightClick("Tab Add rate limiting to the public API"); err != nil {
 		t.Fatalf("right-click tab for color: %v", err)
+	}
+	firstSw, ok1 := tester.Find("标签颜色 无颜色")
+	lastSw, ok2 := tester.Find("标签颜色 青色")
+	if !ok1 || !ok2 {
+		t.Fatalf("expected first and last color swatches in tab context menu")
+	}
+	if span := (lastSw.X + lastSw.W) - firstSw.X; span > tabMenuWidth-24 {
+		t.Fatalf("color swatches overflow tab menu width %.1f (span=%.1f)", tabMenuWidth, span)
 	}
 	if err := tester.Click("标签颜色 蓝色"); err != nil {
 		t.Fatalf("click blue swatch: %v", err)
@@ -576,8 +596,8 @@ func TestRealRepoWorktreeAndStreamingAgentSession(t *testing.T) {
 	if th.Status != StatusReady {
 		t.Fatalf("expected StatusReady after turn completion, got %v", th.Status)
 	}
-	if len(th.Messages) < 2 || th.Messages[1].Tools == nil || len(th.Messages[1].Tools.Items) != 1 {
-		t.Fatalf("expected streamed tool call in assistant message, got %+v", th.Messages)
+	if len(th.Messages) < 2 || th.Messages[1].Tools == nil || countRealTools(th.Messages[1].Tools) != 1 {
+		t.Fatalf("expected 1 streamed tool call in assistant message, got %+v", th.Messages)
 	}
 
 	// Send follow-up message and verify session ID & permission mode are forwarded.
@@ -891,27 +911,64 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 		t.Fatalf("click start in worktree: %v", err)
 	}
 
-	// Verify 2 sessions now exist under the same worktree and expanded group renders "2 个智能体".
+	// Verify 2 sessions now exist directly under the worktree tree rail without
+	// a redundant secondary "2 个智能体" collapse row; collapsing uses the worktree's
+	// single left chevron.
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-sidebar-nested-expanded-zh.png"), tester.Image())
 	}
-	if err := tester.Click("2 个智能体"); err != nil {
-		t.Fatalf("click 2 个智能体 to collapse: %v", err)
+	if err := tester.Click("2 个智能体"); err == nil {
+		t.Fatalf("expected redundant secondary '2 个智能体' collapse row to be removed")
+	}
+	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+		t.Fatalf("click worktree chevron to collapse: %v", err)
 	}
 	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
-	if !app.WorktreeCollapsed[wtKey] {
-		t.Fatalf("expected worktree group collapsed after clicking 2 个智能体")
+	if !app.WorktreeCardCollapsed[wtKey] {
+		t.Fatalf("expected worktree group collapsed after clicking worktree chevron")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-sidebar-nested-collapsed-zh.png"), tester.Image())
 	}
 
-	// Clicking the collapsed summary pill expands it back.
-	if err := tester.Click("2 个智能体"); err != nil {
-		t.Fatalf("click collapsed pill to re-expand: %v", err)
+	// Clicking the worktree chevron again expands all nested sessions back.
+	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+		t.Fatalf("click worktree chevron to re-expand: %v", err)
 	}
-	if app.WorktreeCollapsed[wtKey] {
+	if app.WorktreeCardCollapsed[wtKey] {
 		t.Fatalf("expected worktree group expanded after second click")
+	}
+
+	// Sessions whose title still matches the worktree branch name must display
+	// the agent/model name instead of repeating the branch name verbatim.
+	dupTitle, dupTag := sessionDisplayLabel(&Thread{
+		Title:      "bright-pier",
+		Branch:     "feat/bright-pier",
+		Provider:   ProviderAntigravity,
+		ModelID:    "gemini-4-neon-high",
+		ModelLabel: "Gemini 4 Neon",
+	}, "bright-pier")
+	if dupTitle == "bright-pier" || dupTitle != "Gemini 4 Neon" {
+		t.Fatalf("expected deduplicated model label for untitled worktree session, got title=%q tag=%q", dupTitle, dupTag)
+	}
+	claudeTitle, claudeTag := sessionDisplayLabel(&Thread{
+		Title:      "bright-pier",
+		Branch:     "feat/bright-pier",
+		Provider:   ProviderClaude,
+		ModelLabel: "Claude",
+	}, "bright-pier")
+	if claudeTitle != "Claude" || claudeTag != "" {
+		t.Fatalf("expected Claude with no duplicate right-side tag, got title=%q tag=%q", claudeTitle, claudeTag)
+	}
+	promptTitle, promptTag := sessionDisplayLabel(&Thread{
+		Title:      "审查限流中间件边界条件",
+		Branch:     "feat/api-rate-limit",
+		Provider:   ProviderCodex,
+		ModelID:    "gpt-5.4",
+		ModelLabel: "GPT-5.4",
+	}, "api-rate-limit")
+	if promptTitle != "审查限流中间件边界条件" || promptTag != "gpt-5.4" {
+		t.Fatalf("expected prompt title + model tag preserved, got title=%q tag=%q", promptTitle, promptTag)
 	}
 }
 
@@ -933,6 +990,7 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 		t.Fatalf("expected confirmation modal open before deleting thread")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-confirm-delete-zh.png"), tester.Image())
 	}
 
@@ -955,9 +1013,25 @@ func TestDeleteWorktreeConfirmModalAndRemoveRepo(t *testing.T) {
 func TestRepoAndBranchDropdownPickersAndLocalizedTools(t *testing.T) {
 	app, tester := newHeadlessApp(false, "zh-Hans")
 
-	// Verify localized tool group header & IDE button (including compact icon mode when Diff is open).
-	if err := tester.Click("使用了 4 个工具"); err != nil {
-		t.Fatalf("expected localized Chinese tool group header 使用了 4 个工具: %v", err)
+	// Chat threads start scrolled to bottom; scroll to top to inspect the first turn's tool group header.
+	app.activeTab().ChatScroll.Y = 0
+	tester.Frame()
+
+	// Expand unified Chinese work-log -> verify categorized tool summary & nested 推理 + multiline tool output.
+	if err := tester.Click("工作了 4s"); err != nil {
+		t.Fatalf("expected localized Chinese work-log header 工作了 4s: %v", err)
+	}
+	if err := tester.Click("推理"); err != nil {
+		t.Fatalf("expand 推理 inside work-log: %v", err)
+	}
+	if err := tester.Click("Read internal/api/routes.go"); err != nil {
+		t.Fatalf("expand Read internal/api/routes.go multiline output card: %v", err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-worklog-expanded-zh.png"), tester.Image())
+	}
+	if err := tester.Click("已使用 2 个工具、已编辑 2 个文件"); err != nil {
+		t.Fatalf("expected categorized Chinese tool summary: %v", err)
 	}
 	if err := tester.Click("Diff 2"); err != nil {
 		t.Fatalf("open Diff panel: %v", err)
@@ -1078,6 +1152,11 @@ func TestChatCopyRetryAndScrollToBottomButton(t *testing.T) {
 	th := app.activeThread()
 	tab := app.activeTab()
 	initialMsgs := len(th.Messages)
+
+	// Opening an existing thread starts at the bottom, so the floating 回到底部 button must be hidden initially.
+	if _, ok := tester.Find("回到底部"); ok {
+		t.Fatalf("expected 回到底部 hidden when thread initially opens at bottom")
+	}
 
 	// Copy response action should work without error.
 	if err := tester.Click("复制"); err != nil {
@@ -1445,6 +1524,386 @@ func TestDiffPanelHiddenByDefault(t *testing.T) {
 	if app.ShowDiff {
 		t.Fatalf("expected Cmd+D to hide Diff panel again")
 	}
+}
+
+func TestStandaloneNewWorktreeCreatesAtConfiguredPathAndDefersTUI(t *testing.T) {
+	repoDir := filepath.Join(t.TempDir(), "sample-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# sample\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+
+	wtRoot := filepath.Join(t.TempDir(), "wt-root")
+	app := NewApp()
+	app.ShowOnboarding = false
+	app.WorktreeRoot = wtRoot
+	app.Repos = []Repo{{ID: "r-real", Name: "org/sample-repo", Path: repoDir, BaseBranch: "main", Branches: []string{"main"}}}
+	app.Threads = nil
+	app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
+
+	var (
+		mu          sync.Mutex
+		openedDir   string
+		existedWhen bool
+		tuiDone     = make(chan struct{}, 1)
+	)
+	app.openAgentTerminal = func(dir string, command []string, env []string) (*terminal.Terminal, error) {
+		st, err := os.Stat(dir)
+		mu.Lock()
+		openedDir = dir
+		existedWhen = err == nil && st.IsDir()
+		mu.Unlock()
+		select {
+		case tuiDone <- struct{}{}:
+		default:
+		}
+		return nil, nil
+	}
+
+	tester := ui.NewTester(app.View, 1280, 820)
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("在 org/sample-repo 新建 Worktree"); err != nil {
+		t.Fatalf("open new worktree modal: %v", err)
+	}
+	if err := tester.Click("以终端方式打开"); err != nil {
+		t.Fatalf("submit modal with TUI: %v", err)
+	}
+
+	select {
+	case <-tuiDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for standalone worktree creation and deferred TUI launch")
+	}
+	// Give async worktree goroutine a moment if TUI fired prematurely on buggy code.
+	time.Sleep(150 * time.Millisecond)
+	tester.Frame()
+
+	mu.Lock()
+	gotDir := openedDir
+	gotExisted := existedWhen
+	mu.Unlock()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatalf("expected active worktree thread")
+	}
+	if !strings.HasPrefix(th.WorktreePath, filepath.Join(wtRoot, "sample-repo")) {
+		t.Fatalf("expected worktree under %s, got %q", filepath.Join(wtRoot, "sample-repo"), th.WorktreePath)
+	}
+	if !gotExisted {
+		t.Fatalf("expected worktree directory %q to exist on disk BEFORE launching TUI (openedDir=%q)", th.WorktreePath, gotDir)
+	}
+	if gotDir != th.WorktreePath {
+		t.Fatalf("expected TUI opened in %q, got %q", th.WorktreePath, gotDir)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "main")); err == nil {
+		t.Fatalf("regression: stray relative directory <repo>/main was created")
+	}
+}
+
+func TestApplyPreferencesPreservesSeqAndDeduplicatesThreadIDs(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	app := NewApp()
+	app.DisableLiveTerminal()
+
+	// Simulate a persisted preferences.json from an earlier launch where two threads
+	// under different repos collided on "th-105", plus another thread at "th-120".
+	p := config.DefaultPreferences()
+	p.Onboarded = true
+	p.Repos = []config.SavedRepo{
+		{ID: "repo-101", Name: "org/repo-a", Path: "/tmp/repo-a", BaseBranch: "main"},
+		{ID: "repo-102", Name: "org/repo-b", Path: "/tmp/repo-b", BaseBranch: "main"},
+	}
+	wtAlpha := filepath.Join(t.TempDir(), "alpha")
+	wtBeta := filepath.Join(t.TempDir(), "beta")
+	wtGamma := filepath.Join(t.TempDir(), "gamma")
+	for _, d := range []string{wtAlpha, wtBeta, wtGamma} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Threads = []config.SavedThread{
+		{ID: "th-105", RepoID: "repo-101", Title: "alpha-task", Branch: "feat/alpha", WorktreePath: wtAlpha, Provider: "claude", ModelLabel: "Claude"},
+		{ID: "th-105", RepoID: "repo-102", Title: "beta-task", Branch: "feat/beta", WorktreePath: wtBeta, Provider: "codex", ModelLabel: "Codex"},
+		{ID: "th-120", RepoID: "repo-102", Title: "gamma-task", Branch: "feat/gamma", WorktreePath: wtGamma, Provider: "antigravity", ModelLabel: "Antigravity"},
+	}
+	app.ApplyPreferences(prefsPath, p)
+
+	if len(app.Threads) != 3 {
+		t.Fatalf("expected 3 restored threads, got %d", len(app.Threads))
+	}
+	seen := map[string]bool{}
+	for _, th := range app.Threads {
+		if th.ID == "" {
+			t.Fatalf("expected non-empty thread ID")
+		}
+		if seen[th.ID] {
+			t.Fatalf("duplicate thread ID %q survived ApplyPreferences", th.ID)
+		}
+		seen[th.ID] = true
+	}
+
+	// Next generated IDs must never collide with restored IDs (including th-120).
+	for i := 0; i < 30; i++ {
+		id := app.nextID("th")
+		if seen[id] {
+			t.Fatalf("nextID generated colliding thread ID %q", id)
+		}
+		seen[id] = true
+	}
+
+	// Selecting the second thread must mark ONLY its own worktree group active.
+	betaID := app.Threads[1].ID
+	groupsA := app.groupThreadsByWorktree(app.Repos[0], []*Thread{app.Threads[0]}, betaID)
+	groupsB := app.groupThreadsByWorktree(app.Repos[1], []*Thread{app.Threads[1]}, betaID)
+	if groupsA[0].containsActive {
+		t.Fatalf("expected repo-a worktree NOT active when repo-b thread %q is selected", betaID)
+	}
+	if !groupsB[0].containsActive {
+		t.Fatalf("expected repo-b worktree active when its thread %q is selected", betaID)
+	}
+}
+
+type scriptedAgentRunner struct {
+	mu     sync.Mutex
+	onTurn func(req agent.RunRequest, onEvent func(agent.Event))
+	doneCh chan struct{}
+}
+
+func (s *scriptedAgentRunner) Start(_ context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	go func() {
+		s.mu.Lock()
+		fn := s.onTurn
+		s.mu.Unlock()
+		if fn != nil {
+			fn(req, onEvent)
+		}
+		onEvent(agent.Event{Kind: agent.EventDone})
+		if s.doneCh != nil {
+			s.doneCh <- struct{}{}
+		}
+	}()
+	return &agent.RunHandle{}, nil
+}
+
+func TestInlineDiffOnlyAttachesToTurnsThatModifyFiles(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, string(out))
+		}
+	}
+	runGit(repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "existing.go"), []byte("package demo\n\nconst V = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "notes.md"), []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repoDir, "add", "existing.go", "notes.md")
+	runGit(repoDir, "commit", "-m", "init")
+
+	wtDir := filepath.Join(t.TempDir(), "wt-existing")
+	runGit(repoDir, "worktree", "add", "-b", "feat/pre-existing", wtDir, "main")
+
+	// Pre-existing modification in the worktree BEFORE the user runs a read-only turn.
+	if err := os.WriteFile(filepath.Join(wtDir, "existing.go"), []byte("package demo\n\nconst V = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &scriptedAgentRunner{doneCh: make(chan struct{}, 4)}
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.Runner = runner
+
+	repo, err := app.AddLocalRepo(repoDir)
+	if err != nil {
+		t.Fatalf("AddLocalRepo failed: %v", err)
+	}
+
+	// Simulate an agent thread on the dirty worktree whose th.Files has NOT even been
+	// populated yet (matching a newly opened agent session in an existing worktree).
+	th := &Thread{
+		ID:           app.nextID("th"),
+		RepoID:       repo.ID,
+		Title:        "feat/pre-existing",
+		Branch:       "feat/pre-existing",
+		BaseBranch:   "main",
+		WorktreePath: wtDir,
+		Provider:     ProviderCodex,
+		ModelLabel:   "Codex",
+		Status:       StatusReady,
+		IsDemo:       false,
+	}
+	app.Threads = []*Thread{th}
+	app.ActiveThreadID = th.ID
+	app.Panes[0].Tabs[0].ThreadID = th.ID
+
+	// Turn 1: strictly read-only Q&A (0 files edited).
+	runner.onTurn = func(req agent.RunRequest, onEvent func(agent.Event)) {
+		onEvent(agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolKind: "command", ToolLabel: `Run sed -n '1,10p' notes.md`})
+		onEvent(agent.Event{Kind: agent.EventToolEnd, ToolID: "c1", ToolDetail: "# Notes"})
+		onEvent(agent.Event{Kind: agent.EventText, Text: "This is a demo project."})
+	}
+	reply1 := &Message{ID: app.nextID("msg-a"), ThinkingLive: true}
+	th.Messages = append(th.Messages, &Message{ID: app.nextID("msg-u"), IsUser: true, Text: "What is this project?"}, reply1)
+	app.launchAgentTurn(th, reply1, "What is this project?")
+
+	select {
+	case <-runner.doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for read-only turn")
+	}
+
+	// Wait for post-turn refreshThreadDiffsAsync to finish updating th.Files.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		n := len(th.Files)
+		app.testMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	app.testMu.Lock()
+	fileCountAfterReadOnly := len(th.Files)
+	inlineAfterReadOnly := reply1.InlineDiff
+	app.testMu.Unlock()
+
+	if fileCountAfterReadOnly != 1 {
+		t.Fatalf("expected worktree inspector th.Files to still track 1 pre-existing file, got %d", fileCountAfterReadOnly)
+	}
+	if inlineAfterReadOnly != nil {
+		t.Fatalf("read-only turn must NOT attach InlineDiff card for pre-existing worktree changes, got %+v", inlineAfterReadOnly)
+	}
+
+	// Turn 2: modifies notes.md -> must attach InlineDiff scoped ONLY to notes.md.
+	runner.mu.Lock()
+	runner.onTurn = func(req agent.RunRequest, onEvent func(agent.Event)) {
+		_ = os.WriteFile(filepath.Join(req.WorktreePath, "notes.md"), []byte("# Notes\n\nAdded by turn 2.\n"), 0o644)
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Updated notes.md."})
+	}
+	runner.mu.Unlock()
+
+	reply2 := &Message{ID: app.nextID("msg-a"), ThinkingLive: true}
+	th.Messages = append(th.Messages, &Message{ID: app.nextID("msg-u"), IsUser: true, Text: "Update notes.md"}, reply2)
+	app.launchAgentTurn(th, reply2, "Update notes.md")
+
+	select {
+	case <-runner.doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for editing turn")
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		ready := len(th.Files) == 2 && reply2.InlineDiff != nil
+		app.testMu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	app.testMu.Lock()
+	inlineAfterEdit := reply2.InlineDiff
+	totalFiles := len(th.Files)
+	app.testMu.Unlock()
+
+	if totalFiles != 2 {
+		t.Fatalf("expected 2 total worktree diff files after turn 2, got %d", totalFiles)
+	}
+	if inlineAfterEdit == nil {
+		t.Fatalf("expected editing turn to attach InlineDiff")
+	}
+	scoped := inlineDiffFiles(th, inlineAfterEdit)
+	if len(scoped) != 1 || scoped[0].Path != "notes.md" {
+		t.Fatalf("expected turn 2 inline diff card to show ONLY notes.md, got %+v", scoped)
+	}
+}
+
+func TestWorkspaceKeyboardShortcutsAndMicroInteractions(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+
+	// 1. Cmd+2 switches to second tab; Cmd+1 returns to first tab.
+	pane := app.focusedPane()
+	if len(pane.Tabs) < 2 {
+		t.Fatalf("expected at least 2 seeded tabs, got %d", len(pane.Tabs))
+	}
+	tester.Key(ui.Cmd, ui.Key2)
+	if pane.ActiveTab != 1 {
+		t.Fatalf("expected Cmd+2 to switch to tab 1, got %d", pane.ActiveTab)
+	}
+	tester.Key(ui.Cmd, ui.Key1)
+	if pane.ActiveTab != 0 {
+		t.Fatalf("expected Cmd+1 to switch back to tab 0, got %d", pane.ActiveTab)
+	}
+
+	// 2. Cmd+[ / Cmd+] navigates Back / Forward across thread history.
+	if err := tester.Click("Fix concurrent JWT refresh race condition"); err != nil {
+		t.Fatalf("select second thread: %v", err)
+	}
+	secondID := app.ActiveThreadID
+	tester.Key(ui.Cmd, ui.KeyBracketLeft)
+	if app.ActiveThreadID == secondID {
+		t.Fatalf("expected Cmd+[ to navigate back from %q", secondID)
+	}
+	tester.Key(ui.Cmd, ui.KeyBracketRight)
+	if app.ActiveThreadID != secondID {
+		t.Fatalf("expected Cmd+] to navigate forward to %q, got %q", secondID, app.ActiveThreadID)
+	}
+
+	// 3. Clicking the subheader branch pill copies the branch name to clipboard.
+	curBranch := app.activeThread().Branch
+	if err := tester.Click("Copy branch " + curBranch); err != nil {
+		t.Fatalf("click subheader branch pill: %v", err)
+	}
+	if got := tester.Clipboard(); got != curBranch {
+		t.Fatalf("expected clipboard %q after clicking branch pill, got %q", curBranch, got)
+	}
+
+	// 4. Esc in Settings clears search first, then exits Settings on second Esc.
+	app.OpenSettings()
+	app.SettingsSearch = "tmux"
+	tester.Frame()
+	tester.Key(0, ui.KeyEscape)
+	if !app.ShowSettings || app.SettingsSearch != "" {
+		t.Fatalf("expected first Esc to clear SettingsSearch while keeping Settings open, ShowSettings=%v search=%q", app.ShowSettings, app.SettingsSearch)
+	}
+	tester.Key(0, ui.KeyEscape)
+	if app.ShowSettings {
+		t.Fatalf("expected second Esc to close Settings")
+	}
+
+	// 5. Advance animation clock to confirm transitions settle cleanly.
+	tester.Advance(300 * time.Millisecond)
 }
 
 func savePNG(t *testing.T, path string, img image.Image) {

@@ -17,11 +17,13 @@ func PrimaryButton(c *ui.Context, pal Palette, label string, icon *ui.SVG) bool 
 	if btn.Hovered() {
 		btn.Background(pal.PrimaryBg.Alpha(0.88))
 	}
+	btn.Transition(HoverTransition)
+	ApplyPressScale(btn, 0.97)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).FontSize(13).TextColor(pal.PrimaryText)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.PrimaryText).SingleLine()
+		ui.Text(c, label).FontSize(12).FontWeight(400).TextColor(pal.PrimaryText).SingleLine()
 	})
 	return btn.Clicked()
 }
@@ -46,8 +48,10 @@ func PrimaryKeycapButton(c *ui.Context, pal Palette, label, keycap, accessibleLa
 	if btn.Hovered() {
 		btn.Background(pal.PrimaryBg.Alpha(0.88))
 	}
+	btn.Transition(HoverTransition)
+	ApplyPressScale(btn, 0.97)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.PrimaryText).SingleLine()
+		ui.Text(c, label).FontSize(12).FontWeight(400).TextColor(pal.PrimaryText).SingleLine()
 		Keycap(c, pal, keycap, true)
 	})
 	return btn.Clicked()
@@ -69,11 +73,13 @@ func SecondaryButton(c *ui.Context, pal Palette, label string, icon *ui.SVG) boo
 	if btn.Hovered() {
 		btn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
 	}
+	btn.Transition(HoverTransition)
+	ApplyPressScale(btn, 0.975)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).FontSize(13).TextColor(pal.TextMuted)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+		ui.Text(c, label).FontSize(12).FontWeight(400).TextColor(pal.Text).SingleLine()
 	})
 	return btn.Clicked()
 }
@@ -100,12 +106,18 @@ func GhostButton(c *ui.Context, pal Palette, label string, icon *ui.SVG, textCol
 			textColor = pal.Text
 		}
 	}
+	btn.Transition(HoverTransition)
+	ApplyPressScale(btn, 0.97)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).FontSize(13).TextColor(textColor)
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).SingleLine()
+			w := 300
+			if active {
+				w = 400
+			}
+			ui.Text(c, label).FontSize(12).FontWeight(w).TextColor(textColor).SingleLine()
 		}
 	})
 	return btn.Clicked()
@@ -129,6 +141,8 @@ func IconButton(c *ui.Context, pal Palette, label string, icon *ui.SVG, active b
 		btn.Background(pal.SurfaceHover)
 		fg = pal.Text
 	}
+	btn.Transition(HoverTransition)
+	ApplyPressScale(btn, 0.94)
 	btn.Children(func() {
 		ui.Icon(c, icon).FontSize(13).TextColor(fg)
 	})

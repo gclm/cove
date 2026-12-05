@@ -194,6 +194,12 @@ func listBranches(ctx context.Context, root, base string) []string {
 func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBranch string, runSetup bool) (string, string, []string, error) {
 	root := expandHome(repoRoot)
 	wt := expandHome(worktreePath)
+	// Require an absolute worktree path so swapped arguments (e.g. a branch name
+	// like "main" passed as worktreePath) fail fast instead of creating a stray
+	// directory inside repoRoot.
+	if !filepath.IsAbs(wt) {
+		return branch, wt, nil, fmt.Errorf("worktree path must be absolute: %q", worktreePath)
+	}
 	if err := os.MkdirAll(filepath.Dir(wt), 0o755); err != nil {
 		return branch, wt, nil, fmt.Errorf("create worktree parent: %w", err)
 	}

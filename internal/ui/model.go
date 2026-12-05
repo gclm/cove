@@ -113,13 +113,14 @@ type ReasoningBlock struct {
 
 // ToolCallItem is one tool execution row inside a grouped ToolCallGroup.
 type ToolCallItem struct {
-	ID      string
-	Kind    string // "file", "search", "edit"
-	Label   string
-	Meta    string
-	Running bool
-	Detail  string
-	Open    bool
+	ID       string
+	Kind     string // "reasoning", "file", "search", "edit", "command"
+	Label    string
+	Meta     string
+	Running  bool
+	Detail   string
+	ExitCode *int
+	Open     bool
 }
 
 // ToolCallGroup mirrors Arc UI's grouped collapsible Tool call card.
@@ -131,10 +132,13 @@ type ToolCallGroup struct {
 }
 
 // InlineDiffBlock attaches a multi-file review card directly to an assistant turn.
+// When Paths is non-empty, the card scopes its tabs strictly to the files changed
+// during this specific turn rather than unrelated pre-existing worktree edits.
 type InlineDiffBlock struct {
 	Note     string
 	Approved bool
 	Active   int
+	Paths    []string
 }
 
 // ApprovalState tracks whether an inline permission gate is still pending.
@@ -169,6 +173,8 @@ type Message struct {
 	IsUser       bool
 	Text         string
 	ThinkingLive bool
+	WorkOpen     bool   // Expands the outer "Worked for Xs" work-log section
+	WorkDuration string // Elapsed duration displayed in the work-log header
 	Reasoning    *ReasoningBlock
 	Tools        *ToolCallGroup
 	InlineDiff   *InlineDiffBlock
@@ -191,9 +197,10 @@ type Thread struct {
 	Mode         agent.PermissionMode
 	Status       ThreadStatus
 	Elapsed      string
-	StartedAt    time.Time
-	IsDemo       bool
-	Files        []*DiffFile
+	StartedAt        time.Time
+	IsDemo           bool
+	WorktreeCreating bool // True while git worktree add is still running on disk
+	Files            []*DiffFile
 	Messages     []*Message
 	TerminalLogs []string
 	Term         *terminal.Terminal
@@ -379,9 +386,7 @@ func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
 						ID:       "rs-1",
 						Duration: "4s",
 						Steps: []string{
-							"1. 检查 internal/api/routes.go，确认所有 /v1 路由共用同一个 ServeMux。",
-							"2. 新增 internal/middleware/rate_limit.go，使用固定 60 秒窗口计数并返回 RateLimit-Remaining / Retry-After 头。",
-							"3. 保持存储依赖为 CounterStore 接口，便于单元测试无 Redis 依赖。",
+							"检查 `internal/api/routes.go`，确认所有 `/v1` 路由共用同一个 `ServeMux`，准备新增 `internal/middleware/rate_limit.go` 并使用固定 60 秒窗口计数与 `CounterStore` 接口以便无 Redis 单测。",
 						},
 					},
 					Text: "已经梳理完公开路由结构，我新建了固定窗口限流中间件 `internal/middleware/rate_limit.go` 并挂载到了 `NewRouter` 上。",
@@ -390,7 +395,7 @@ func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
 						Label: "Used 4 tools",
 						Open:  true,
 						Items: []*ToolCallItem{
-							{ID: "tc-1", Kind: "file", Label: "Read internal/api/routes.go", Meta: "0.9s", Detail: "Found /v1/orders mounted on NewRouter()."},
+							{ID: "tc-1", Kind: "file", Label: "Read internal/api/routes.go", Meta: "0.9s", Detail: "Showing lines 1-14 of 14\n1: package api\n2:\n3: import \"net/http\"\n4:\n5: func NewRouter() http.Handler {\n6: \tmux := http.NewServeMux()\n7: \tmux.HandleFunc(\"/v1/orders\", handleOrders)\n8: \treturn mux\n9: }"},
 							{ID: "tc-2", Kind: "search", Label: "Searched for rate limit middleware", Meta: "1.0s", Detail: "0 existing rate limit handlers found."},
 							{ID: "tc-3", Kind: "edit", Label: "Created internal/middleware/rate_limit.go", Meta: "1.2s", Detail: "Added 60 req/min CounterStore middleware."},
 							{ID: "tc-4", Kind: "edit", Label: "Edited internal/api/routes.go", Meta: "0.6s", Detail: "Wrapped mux with middleware.RateLimit(store)."},

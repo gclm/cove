@@ -54,7 +54,8 @@ func MenuCard(c *ui.Context, pal Palette, key string, x, y, width float32, zInde
 		Background(pal.Surface).
 		Border(1, pal.Border).
 		Shadow(0, 12, 32, 0, pal.ShadowSoft).
-		ZIndex(zIndex)
+		ZIndex(zIndex).
+		Transition(PopoverDownTransition)
 }
 
 // MenuCardBottom creates a bottom-anchored floating menu container whose bottom
@@ -72,7 +73,8 @@ func MenuCardBottom(c *ui.Context, pal Palette, key string, x, bottom, width flo
 		Background(pal.Surface).
 		Border(1, pal.Border).
 		Shadow(0, 12, 32, 0, pal.ShadowSoft).
-		ZIndex(zIndex)
+		ZIndex(zIndex).
+		Transition(PopoverUpTransition)
 }
 
 // MenuItem renders a standard context menu row with leading icon, label, and
@@ -93,6 +95,8 @@ func MenuItem(c *ui.Context, pal Palette, key string, icon *ui.SVG, label, short
 		}
 		row.Background(pal.SurfaceHover)
 	}
+	row.Transition(HoverTransition)
+	ApplyPressScale(row, 0.985)
 	row.Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			if icon != nil {
@@ -124,6 +128,7 @@ func MenuSubmenuTrigger(c *ui.Context, pal Palette, key string, icon, chevron *u
 	if *open || row.Hovered() {
 		row.Background(pal.SurfaceActive)
 	}
+	row.Transition(HoverTransition)
 	row.Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			if icon != nil {
@@ -167,6 +172,16 @@ func ColorSwatches(c *ui.Context, pal Palette, title string, swatches []Swatch, 
 					sw.Border(1.5, pal.Text)
 				} else if sw.Hovered() {
 					sw.Border(1.5, pal.BorderStrong)
+				}
+				sw.Transition(HoverTransition)
+				hoverTarget := float32(1)
+				if sw.Pressed() {
+					hoverTarget = 0.92
+				} else if sw.Hovered() {
+					hoverTarget = 1.12
+				}
+				if s := sw.AnimateTo("sw-scale", hoverTarget, AnimSpring); s != 1 {
+					sw.Scale(s, s)
 				}
 				sw.Children(func() {
 					if spec.Color == ui.Transparent {

@@ -105,9 +105,10 @@ func newClaudeParser() func(string, func(Event)) {
 				if blk.Type == "tool_result" {
 					detail := extractToolResultText(blk.Content)
 					emit(Event{
-						Kind:       EventToolEnd,
-						ToolID:     blk.ToolUseID,
-						ToolDetail: detail,
+						Kind:         EventToolEnd,
+						ToolID:       blk.ToolUseID,
+						ToolDetail:   detail,
+						ToolExitCode: extractExitCode(detail),
 					})
 				}
 			}
@@ -168,7 +169,7 @@ func extractToolResultText(raw json.RawMessage) string {
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return truncateLine(s, 260)
+		return truncateBlock(s, 6000)
 	}
 	var arr []struct {
 		Text string `json:"text"`
@@ -180,7 +181,7 @@ func extractToolResultText(raw json.RawMessage) string {
 				parts = append(parts, a.Text)
 			}
 		}
-		return truncateLine(strings.Join(parts, " "), 260)
+		return truncateBlock(strings.Join(parts, "\n"), 6000)
 	}
-	return truncateLine(string(raw), 260)
+	return truncateBlock(string(raw), 6000)
 }

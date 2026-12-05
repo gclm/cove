@@ -76,6 +76,10 @@ type agyStepUpdate struct {
 	TextDelta       string       `json:"text_delta"`
 	ThinkingDelta   string       `json:"thinking_delta"`
 	Thinking        string       `json:"thinking"`
+	ThoughtDelta    string       `json:"thought_delta"`
+	Thought         string       `json:"thought"`
+	ReasoningDelta  string       `json:"reasoning_delta"`
+	Reasoning       string       `json:"reasoning"`
 	ToolName        string       `json:"tool_name"`
 	DurationSeconds float64      `json:"duration_seconds"`
 	Error           string       `json:"error"`
@@ -152,7 +156,7 @@ func newAntigravityParser() func(string, func(Event)) {
 				return
 
 			case "agent_response":
-				if th := firstNonEmpty(su.ThinkingDelta, su.Thinking); th != "" {
+				if th := firstNonEmpty(su.ThinkingDelta, su.Thinking, su.ThoughtDelta, su.Thought, su.ReasoningDelta, su.Reasoning); th != "" {
 					streamedThinking = true
 					emit(Event{Kind: EventThinking, Text: th})
 				}
@@ -201,11 +205,12 @@ func newAntigravityParser() func(string, func(Event)) {
 						meta = fmt.Sprintf("%.1fs", su.DurationSeconds)
 					}
 					emit(Event{
-						Kind:       EventToolEnd,
-						ToolID:     toolID,
-						ToolLabel:  label,
-						ToolMeta:   meta,
-						ToolDetail: resDetail,
+						Kind:         EventToolEnd,
+						ToolID:       toolID,
+						ToolLabel:    label,
+						ToolMeta:     meta,
+						ToolDetail:   resDetail,
+						ToolExitCode: extractExitCode(resDetail),
 					})
 				}
 			}

@@ -76,8 +76,8 @@ func (a *App) openNewSessionInWorktree(g *worktreeGroup) {
 	tab.TargetBaseBranch = g.baseBranch
 	tab.TargetWorktreePath = g.worktreePath
 	tab.TargetIsDemo = g.isDemo
-	if a.WorktreeCollapsed != nil {
-		a.WorktreeCollapsed[g.key] = false
+	if a.WorktreeCardCollapsed != nil {
+		a.WorktreeCardCollapsed[g.key] = false
 	}
 }
 
@@ -129,9 +129,15 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 					if canBack && backBtn.Hovered() {
 						backBtn.Background(pal.SurfaceHover)
 					}
-					if !canBack {
-						backBtn.Opacity(0.32)
+					backBtn.Transition(components.HoverTransition)
+					if canBack {
+						components.ApplyPressScale(backBtn, 0.92)
 					}
+					backOp := float32(0.32)
+					if canBack {
+						backOp = 1
+					}
+					components.ApplyHoverFade(backBtn, backOp)
 					backBtn.Children(func() {
 						ui.Icon(c, icons.arrowLeft).FontSize(12).TextColor(pal.TextMuted)
 					})
@@ -149,9 +155,15 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 					if canFwd && fwdBtn.Hovered() {
 						fwdBtn.Background(pal.SurfaceHover)
 					}
-					if !canFwd {
-						fwdBtn.Opacity(0.32)
+					fwdBtn.Transition(components.HoverTransition)
+					if canFwd {
+						components.ApplyPressScale(fwdBtn, 0.92)
 					}
+					fwdOp := float32(0.32)
+					if canFwd {
+						fwdOp = 1
+					}
+					components.ApplyHoverFade(fwdBtn, fwdOp)
 					fwdBtn.Children(func() {
 						ui.Icon(c, icons.arrowRight).FontSize(12).TextColor(pal.TextMuted)
 					})
@@ -164,14 +176,9 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 		// Compact workspace actions (+ Repo / + New) + Search + Status Filter.
 		ui.Column(c).Padding(10, 12, 12, 12).Gap(8).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if bar.Left > 0 {
-						ui.Image(c, icons.logo).Size(20, 20).Shrink(0)
-					}
-					if components.GhostButton(c, pal, a.t(c, "sidebar.addRepo"), nil, pal.TextMuted, false) {
-						a.addLocalRepoDialog(c)
-					}
-				})
+				if components.GhostButton(c, pal, a.t(c, "sidebar.addRepo"), nil, pal.TextMuted, false) {
+					a.addLocalRepoDialog(c)
+				}
 				if components.SecondaryButton(c, pal, a.t(c, "sidebar.new"), icons.plus) {
 					a.openBlankTab(a.focusedPane())
 				}
@@ -184,16 +191,14 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 			)
 		})
 
-		// Repo -> Worktree -> Agent Sessions 3-level hierarchy (Orca style).
+		// Repo -> Worktree -> Agent Sessions 3-level indented tree hierarchy.
 		ui.Scroll(c).Grow(1).FillWidth().Padding(0, 10, 12, 10).Children(func() {
-			ui.Column(c).FillWidth().Gap(14).Children(func() {
+			ui.Column(c).FillWidth().Gap(12).Children(func() {
 				if len(a.Repos) == 0 {
-					ui.Column(c).FillWidth().Padding(18, 10).Gap(10).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, a.t(c, "sidebar.emptyReposTitle")).FontSize(13).FontWeight(600).TextColor(pal.Text)
-						ui.Text(c, a.t(c, "sidebar.emptyReposSubtitle")).FontSize(12).TextColor(pal.TextMuted)
-						if components.SecondaryButton(c, pal, a.t(c, "blank.addRepoCTA"), icons.folder) {
-							a.addLocalRepoDialog(c)
-						}
+					// Keep the sidebar empty state lightweight; the main canvas displays the primary Add Repository CTA.
+					ui.Column(c).FillWidth().Padding(24, 12).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, a.t(c, "sidebar.emptyReposTitle")).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary)
+						ui.Text(c, a.t(c, "sidebar.emptyReposSubtitle")).FontSize(11).TextColor(pal.TextMuted)
 					})
 					return
 				}
@@ -226,8 +231,8 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 					}
 					repoCollapsed := q == "" && a.RepoCollapsed[repo.ID]
 
-					ui.Column(c.Key(repo.ID)).FillWidth().Gap(6).Children(func() {
-						repoHdr := ui.Row(c.Key("repo-hdr-"+repo.ID)).Padding(2, 6, 2, 4).Radius(7).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4)
+					ui.Column(c.Key(repo.ID)).FillWidth().Gap(3).Children(func() {
+						repoHdr := ui.Row(c.Key("repo-hdr-"+repo.ID)).Padding(2, 4, 2, 2).Radius(7).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Transition(components.HoverTransition)
 						repoHovered := repoHdr.Hovered()
 						if repoHovered {
 							repoHdr.Background(pal.SurfaceHover)
@@ -244,13 +249,9 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 								Cursor(ui.CursorPointer).
 								Label(repo.Name)
 							toggleBtn.Children(func() {
-								chev := icons.chevronD
-								if repoCollapsed {
-									chev = icons.chevronR
-								}
-								ui.Icon(c, chev).FontSize(11).TextColor(pal.TextMuted)
+								components.AnimatedChevron(c, icons.chevronR, !repoCollapsed, 10, pal.TextMuted)
 								ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextMuted)
-								ui.Text(c, repo.Name).FontSize(12).FontWeight(500).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
+								ui.Text(c, repo.Name).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine().Grow(1).MinWidth(0)
 							})
 							if toggleBtn.Clicked() {
 								a.RepoCollapsed[repo.ID] = !a.RepoCollapsed[repo.ID]
@@ -261,13 +262,17 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 									Radius(5).
 									Center().
 									Cursor(ui.CursorPointer).
-									Label(a.tf(c, "sidebar.syncRepo", map[string]any{"name": repo.Name}))
+									Label(a.tf(c, "sidebar.syncRepo", map[string]any{"name": repo.Name})).
+									Transition(components.HoverTransition)
 								if refBtn.Hovered() {
 									refBtn.Background(pal.SurfaceActive)
 								}
-								if !repoHovered && !refBtn.Hovered() {
-									refBtn.Opacity(0)
+								refOp := float32(0)
+								if repoHovered || refBtn.Hovered() {
+									refOp = 1
 								}
+								components.ApplyHoverFade(refBtn, refOp)
+								components.ApplyPressScale(refBtn, 0.9)
 								refBtn.Children(func() {
 									ui.Icon(c, icons.refresh).FontSize(10).TextColor(pal.TextMuted)
 								})
@@ -280,13 +285,17 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 									Radius(5).
 									Center().
 									Cursor(ui.CursorPointer).
-									Label(a.tf(c, "sidebar.removeRepo", map[string]any{"name": repo.Name}))
+									Label(a.tf(c, "sidebar.removeRepo", map[string]any{"name": repo.Name})).
+									Transition(components.HoverTransition)
 								if rmBtn.Hovered() {
 									rmBtn.Background(pal.SurfaceActive)
 								}
-								if !repoHovered && !rmBtn.Hovered() {
-									rmBtn.Opacity(0)
+								rmOp := float32(0)
+								if repoHovered || rmBtn.Hovered() {
+									rmOp = 1
 								}
+								components.ApplyHoverFade(rmBtn, rmOp)
+								components.ApplyPressScale(rmBtn, 0.9)
 								rmBtn.Children(func() {
 									ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
 								})
@@ -299,10 +308,12 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 									Radius(5).
 									Center().
 									Cursor(ui.CursorPointer).
-									Label(a.tf(c, "sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name}))
+									Label(a.tf(c, "sidebar.newWorktreeInRepo", map[string]any{"name": repo.Name})).
+									Transition(components.HoverTransition)
 								if addWtBtn.Hovered() {
 									addWtBtn.Background(pal.SurfaceActive)
 								}
+								components.ApplyPressScale(addWtBtn, 0.9)
 								addWtBtn.Children(func() {
 									ui.Icon(c, icons.plus).FontSize(11).TextColor(pal.TextMuted)
 								})
@@ -327,9 +338,12 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 							return
 						}
 
-						for _, grp := range groups {
-							a.renderWorktreeGroup(c, pal, grp, activeThreadID)
-						}
+						// Indent worktrees cleanly under their parent repository so Level 1 -> Level 2 is unmistakable.
+						ui.Column(c.Key("repo-wts-"+repo.ID)).FillWidth().Padding(0, 0, 0, 10).Gap(4).Transition(components.DisclosureTransition).Children(func() {
+							for _, grp := range groups {
+								a.renderWorktreeGroup(c, pal, grp, activeThreadID)
+							}
+						})
 					})
 				}
 				if newWorktreeRepo != nil {
@@ -376,55 +390,47 @@ func (a *App) renderSidebar(c *ui.Context, pal components.Palette) {
 }
 
 func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *worktreeGroup, activeThreadID string) {
-	if a.WorktreeCollapsed == nil {
-		a.WorktreeCollapsed = map[string]bool{}
-	}
 	if a.WorktreeCardCollapsed == nil {
 		a.WorktreeCardCollapsed = map[string]bool{}
 	}
 	cardCollapsed := strings.TrimSpace(a.SearchQuery) == "" && a.WorktreeCardCollapsed[g.key]
-	collapsed := len(g.threads) > 1 && a.WorktreeCollapsed[g.key]
 
-	boxPad := float32(8)
-	boxGap := float32(5)
-	if a.CompactDensity {
-		boxPad = 5
-		boxGap = 3
-	}
 	box := ui.Column(c.Key("wt-"+g.key)).
 		FillWidth().
-		Padding(boxPad, 8).
-		Gap(boxGap).
-		Radius(12)
+		Gap(2)
 	wtHovered := box.Hovered()
-	if g.containsActive {
-		box.Background(pal.Surface).
-			Border(1, pal.Border).
-			Shadow(0, 1, 2, 0, pal.ShadowSoft)
-	} else {
-		box.Border(1, ui.Transparent)
-	}
 
 	var removeSessionID string
 	box.Children(func() {
-		// Worktree header row: [chevron] [branch icon] branch-name   +add -del  [+] [trash]
-		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		// Level 2 — Worktree row: single left chevron + branch icon + short branch name,
+		// with compact diff stats and hover-only actions (+ / trash) on the right.
+		hdrRow := ui.Row(c.Key("wt-row-"+g.key)).
+			FillWidth().
+			Padding(3, 4, 3, 2).
+			Radius(7).
+			Gap(4).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Transition(components.HoverTransition)
+		rowHovered := hdrRow.Hovered()
+		if rowHovered {
+			hdrRow.Background(pal.SurfaceHover)
+		}
+		hdrRow.Children(func() {
 			foldBtn := ui.ButtonBase(c.Key("wt-fold-"+g.key)).
 				Size(18, 18).
 				Radius(5).
 				Center().
 				Cursor(ui.CursorPointer).
 				Shrink(0).
-				Label(a.tf(c, "sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch}))
+				Label(a.tf(c, "sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})).
+				Transition(components.HoverTransition)
 			if foldBtn.Hovered() {
-				foldBtn.Background(pal.SurfaceHover)
+				foldBtn.Background(pal.SurfaceActive)
 			}
+			components.ApplyPressScale(foldBtn, 0.9)
 			foldBtn.Children(func() {
-				chev := icons.chevronD
-				if cardCollapsed {
-					chev = icons.chevronR
-				}
-				ui.Icon(c, chev).FontSize(11).TextColor(pal.TextMuted)
+				components.AnimatedChevron(c, icons.chevronR, !cardCollapsed, 10, pal.TextMuted)
 			})
 			if foldBtn.Clicked() {
 				a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
@@ -433,26 +439,27 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 			hdrBtn := ui.ButtonBase(c.Key("wt-hdr-"+g.key)).
 				Grow(1).
 				MinWidth(0).
-				Padding(2, 3).
-				Radius(7).
-				Gap(6).
+				Padding(2, 2).
+				Radius(6).
+				Gap(5).
 				AlignItems(ui.Center).
 				Justify(ui.Start).
 				Cursor(ui.CursorPointer).
 				Label(g.shortBranch)
-			if hdrBtn.Hovered() {
-				hdrBtn.Background(pal.SurfaceHover)
-			}
 			hdrBtn.Children(func() {
 				branchCol := pal.TextMuted
+				nameCol := pal.TextSecondary
+				nameWeight := 400
 				if g.containsActive {
 					branchCol = pal.Text
+					nameCol = pal.Text
+					nameWeight = 500
 				}
 				ui.Icon(c, icons.branch).FontSize(12).TextColor(branchCol)
 				ui.Text(c, g.shortBranch).
 					FontSize(12).
-					FontWeight(600).
-					TextColor(pal.Text).
+					FontWeight(nameWeight).
+					TextColor(nameCol).
 					SingleLine().
 					Grow(1).
 					MinWidth(0)
@@ -464,47 +471,62 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 			}
 
 			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if cardCollapsed && len(g.threads) > 1 {
+					ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(1, 5).Radius(components.RadiusPill).Background(pal.SurfaceMuted).Children(func() {
+						a.renderAggregateStatusIcon(c, pal, g.threads)
+						ui.Text(c, fmt.Sprintf("%d", len(g.threads))).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+					})
+				}
 				if g.added > 0 || g.deleted > 0 {
 					ui.Text(c, fmt.Sprintf("+%d", g.added)).Font(components.MonoFont).FontSize(10).TextColor(pal.Success).SingleLine()
 					if g.deleted > 0 {
 						ui.Text(c, fmt.Sprintf("-%d", g.deleted)).Font(components.MonoFont).FontSize(10).TextColor(pal.Danger).SingleLine()
 					}
 				}
-				addBtn := ui.ButtonBase(c.Key("wt-add-"+g.key)).
-					Size(20, 20).
-					Radius(6).
-					Center().
-					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch}))
-				if addBtn.Hovered() {
-					addBtn.Background(pal.SurfaceHover)
-				}
-				if !wtHovered && !addBtn.Hovered() {
-					addBtn.Opacity(0)
-				}
-				addBtn.Children(func() {
-					ui.Icon(c, icons.plus).FontSize(11).TextColor(pal.TextMuted)
-				})
-				if addBtn.Clicked() {
-					a.openNewSessionInWorktree(g)
-				}
 				delBtn := ui.ButtonBase(c.Key("wt-del-"+g.key)).
-					Size(20, 20).
-					Radius(6).
+					Size(18, 18).
+					Radius(5).
 					Center().
 					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch}))
+					Label(a.tf(c, "sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch})).
+					Transition(components.HoverTransition)
 				if delBtn.Hovered() {
-					delBtn.Background(pal.SurfaceHover)
+					delBtn.Background(pal.SurfaceActive)
 				}
-				if !wtHovered && !delBtn.Hovered() {
-					delBtn.Opacity(0)
+				delOp := float32(0)
+				if wtHovered || rowHovered || delBtn.Hovered() {
+					delOp = 1
 				}
+				components.ApplyHoverFade(delBtn, delOp)
+				components.ApplyPressScale(delBtn, 0.9)
 				delBtn.Children(func() {
-					ui.Icon(c, icons.trash).FontSize(11).TextColor(pal.TextMuted)
+					ui.Icon(c, icons.trash).FontSize(10).TextColor(pal.TextMuted)
 				})
 				if delBtn.Clicked() && len(g.threads) > 0 {
 					a.requestDeleteWorktree(g.threads[0])
+				}
+
+				addBtn := ui.ButtonBase(c.Key("wt-add-"+g.key)).
+					Size(18, 18).
+					Radius(5).
+					Center().
+					Cursor(ui.CursorPointer).
+					Label(a.tf(c, "sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})).
+					Transition(components.HoverTransition)
+				if addBtn.Hovered() {
+					addBtn.Background(pal.SurfaceActive)
+				}
+				addOp := float32(0.45)
+				if wtHovered || rowHovered || addBtn.Hovered() {
+					addOp = 1
+				}
+				components.ApplyHoverFade(addBtn, addOp)
+				components.ApplyPressScale(addBtn, 0.9)
+				addBtn.Children(func() {
+					ui.Icon(c, icons.plus).FontSize(10).TextColor(pal.TextMuted)
+				})
+				if addBtn.Clicked() {
+					a.openNewSessionInWorktree(g)
 				}
 			})
 		})
@@ -513,81 +535,29 @@ func (a *App) renderWorktreeGroup(c *ui.Context, pal components.Palette, g *work
 			return
 		}
 
-		// Single session inside worktree: render indented session row directly (matches Orca).
-		if len(g.threads) == 1 {
-			if a.renderSessionRow(c, pal, g.threads[0], g.threads[0].ID == activeThreadID, false) {
-				a.requestDeleteWorktree(g.threads[0])
-			}
-			return
+		// Level 3 — Agent sessions nested directly under the worktree chevron via a
+		// 1px vertical guide rail (no secondary "N agents" collapse header).
+		// Use an outer padded wrapper instead of FillWidth()+left Margin so active
+		// session pills stay flush inside the sidebar's right boundary.
+		railColor := pal.BorderSubtle
+		if g.containsActive {
+			railColor = pal.Border
 		}
-
-		// Multiple sessions inside worktree: collapsed avatar summary bar OR expanded list.
-		if collapsed {
-			pill := ui.ButtonBase(c.Key("wt-pill-"+g.key)).
+		ui.Box(c.Key("wt-children-wrap-"+g.key)).FillWidth().Padding(1, 0, 2, 10).Transition(components.DisclosureTransition).Children(func() {
+			ui.Column(c.Key("wt-children-"+g.key)).
 				FillWidth().
-				Padding(5, 8).
-				Radius(9).
-				Background(pal.SurfaceMuted).
-				Border(1, pal.BorderSubtle).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Cursor(ui.CursorPointer).
-				Label(a.tf(c, "sidebar.agentCount", map[string]any{"count": len(g.threads)}))
-			if pill.Hovered() {
-				pill.Background(pal.SurfaceHover)
-			}
-			pill.Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					a.renderAggregateStatusIcon(c, pal, g.threads)
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						for _, th := range g.threads {
-							renderProviderIcon(c, th.Provider, 13, pal)
+				Padding(1, 0, 1, 8).
+				BorderWidth(0, 0, 0, 1).
+				BorderColor(railColor).
+				Gap(2).
+				Children(func() {
+					showQuickRemove := len(g.threads) > 1
+					for _, th := range g.threads {
+						if a.renderSessionRow(c, pal, th, g.shortBranch, th.ID == activeThreadID, showQuickRemove) {
+							removeSessionID = th.ID
 						}
-					})
-					ui.Text(c, a.tf(c, "sidebar.agentCount", map[string]any{"count": len(g.threads)})).
-						FontSize(11).
-						TextColor(pal.TextMuted).
-						SingleLine()
+					}
 				})
-				ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
-			})
-			if pill.Clicked() {
-				a.WorktreeCollapsed[g.key] = false
-			}
-			return
-		}
-
-		// Expanded multi-agent header ("2 个智能体 ⌄").
-		toggle := ui.ButtonBase(c.Key("wt-exp-"+g.key)).
-			FillWidth().
-			Padding(3, 6).
-			Radius(7).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Cursor(ui.CursorPointer).
-			Label(a.tf(c, "sidebar.agentCount", map[string]any{"count": len(g.threads)}))
-		if toggle.Hovered() {
-			toggle.Background(pal.SurfaceHover)
-		}
-		toggle.Children(func() {
-			ui.Text(c, a.tf(c, "sidebar.agentCount", map[string]any{"count": len(g.threads)})).
-				FontSize(11).
-				FontWeight(500).
-				TextColor(pal.TextMuted).
-				SingleLine()
-			ui.Icon(c, icons.chevronD).FontSize(11).TextColor(pal.TextMuted)
-		})
-		if toggle.Clicked() {
-			a.WorktreeCollapsed[g.key] = true
-		}
-
-		ui.Column(c).FillWidth().Gap(2).Children(func() {
-			for _, th := range g.threads {
-				if a.renderSessionRow(c, pal, th, th.ID == activeThreadID, true) {
-					removeSessionID = th.ID
-				}
-			}
 		})
 	})
 	if removeSessionID != "" {
@@ -646,24 +616,67 @@ func shortModelTag(th *Thread) string {
 	}
 }
 
-func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread, active, showQuickRemove bool) (wantRemove bool) {
-	padV := float32(6)
-	if a.CompactDensity {
-		padV = 4
+// sessionDisplayLabel avoids repeating the parent worktree branch name verbatim
+// on untitled sessions, falling back to the agent/model label and suppressing
+// redundant right-side model tags.
+func sessionDisplayLabel(th *Thread, worktreeShortBranch string) (title, tag string) {
+	if th == nil {
+		return "", ""
 	}
+	rawTitle := strings.TrimSpace(th.Title)
+	shortB := strings.TrimSpace(worktreeShortBranch)
+	fullB := strings.TrimSpace(th.Branch)
+	tag = shortModelTag(th)
+
+	isBranchDup := rawTitle == "" ||
+		strings.EqualFold(rawTitle, shortB) ||
+		strings.EqualFold(rawTitle, fullB)
+	if !isBranchDup {
+		return rawTitle, tag
+	}
+
+	title = strings.TrimSpace(th.ModelLabel)
+	if title == "" {
+		switch th.Provider {
+		case ProviderAntigravity:
+			title = "Antigravity"
+		case ProviderCodex:
+			title = "Codex"
+		default:
+			title = "Claude"
+		}
+	}
+	if tag != "" && strings.Contains(strings.ToLower(title), strings.ToLower(tag)) {
+		tag = ""
+	}
+	return title, tag
+}
+
+func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread, worktreeShortBranch string, active, showQuickRemove bool) (wantRemove bool) {
+	padV := float32(5)
+	if a.CompactDensity {
+		padV = 3
+	}
+	displayTitle, modelTag := sessionDisplayLabel(th, worktreeShortBranch)
 	wrap := ui.Row(c.Key("sess-"+th.ID)).
 		FillWidth().
-		Padding(padV, 6).
-		Radius(8).
+		Padding(padV, 7).
+		Radius(7).
 		Gap(5).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween)
 	rowHovered := wrap.Hovered()
 	if active {
-		wrap.Background(pal.SurfaceMuted)
-	} else if rowHovered {
-		wrap.Background(pal.SurfaceHover)
+		wrap.Background(pal.Surface).
+			Border(1, pal.BorderSubtle).
+			Shadow(0, 1, 2, 0, pal.ShadowSoft)
+	} else {
+		wrap.Border(1, ui.Transparent)
+		if rowHovered {
+			wrap.Background(pal.SurfaceHover)
+		}
 	}
+	wrap.Transition(components.HoverTransition)
 
 	wrap.Children(func() {
 		sel := ui.ButtonBase(c.Key("sess-sel-"+th.ID)).
@@ -673,15 +686,15 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 			AlignItems(ui.Center).
 			Justify(ui.Start).
 			Cursor(ui.CursorPointer).
-			Label(th.Title)
+			Label(displayTitle)
 		sel.Children(func() {
 			switch th.Status {
 			case StatusWaiting:
-				ui.Box(c).Size(7, 7).Radius(components.RadiusPill).Background(pal.Warning).Shrink(0)
+				ui.Box(c).Size(6, 6).Radius(components.RadiusPill).Background(pal.Warning).Shrink(0)
 			case StatusRunning:
-				ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+				ui.Spinner(c).FontSize(10).TextColor(pal.TextMuted)
 			default:
-				ui.Icon(c, icons.check).FontSize(11).TextColor(pal.Success)
+				ui.Icon(c, icons.check).FontSize(10).TextColor(pal.Success)
 			}
 			renderProviderIcon(c, th.Provider, 13, pal)
 			titleColor := pal.TextSecondary
@@ -690,7 +703,7 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 				titleColor = pal.Text
 				weight = 500
 			}
-			ui.Text(c, th.Title).
+			ui.Text(c, displayTitle).
 				FontSize(12).
 				FontWeight(weight).
 				TextColor(titleColor).
@@ -705,8 +718,8 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if th.Status == StatusWaiting {
 				components.Badge(c, pal.WarningBg, pal.Warning, a.t(c, "sidebar.badgeWaiting"))
-			} else {
-				ui.Text(c, shortModelTag(th)).
+			} else if modelTag != "" {
+				ui.Text(c, modelTag).
 					Font(components.MonoFont).
 					FontSize(10).
 					TextColor(pal.TextMuted).
@@ -718,13 +731,17 @@ func (a *App) renderSessionRow(c *ui.Context, pal components.Palette, th *Thread
 					Radius(5).
 					Center().
 					Cursor(ui.CursorPointer).
-					Label(a.tf(c, "sidebar.removeSession", map[string]any{"title": th.Title}))
+					Label(a.tf(c, "sidebar.removeSession", map[string]any{"title": displayTitle})).
+					Transition(components.HoverTransition)
 				if rmBtn.Hovered() {
 					rmBtn.Background(pal.SurfaceHover)
 				}
-				if !rowHovered && !rmBtn.Hovered() {
-					rmBtn.Opacity(0)
+				rmOp := float32(0)
+				if rowHovered || rmBtn.Hovered() {
+					rmOp = 1
 				}
+				components.ApplyHoverFade(rmBtn, rmOp)
+				components.ApplyPressScale(rmBtn, 0.9)
 				rmBtn.Children(func() {
 					ui.Icon(c, icons.closeX).FontSize(10).TextColor(pal.TextMuted)
 				})

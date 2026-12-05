@@ -54,6 +54,7 @@ type Event struct {
 	ToolLabel        string
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
+	ToolExitCode     *int
 	ApprovalID       string
 	ApprovalHeadline string
 	ApprovalRisk     string // "high", "medium", "low"
@@ -79,6 +80,15 @@ type RunRequest struct {
 type RunHandle struct {
 	cancel func()
 	done   chan struct{}
+}
+
+// NewRunHandle constructs a RunHandle with custom cancellation and completion
+// signaling (for example, wrapping pre-launch setup before Runner.Start returns).
+func NewRunHandle(cancel func(), done chan struct{}) *RunHandle {
+	return &RunHandle{
+		cancel: cancel,
+		done:   done,
+	}
 }
 
 // Cancel terminates the running agent process group immediately.
@@ -186,9 +196,14 @@ func startSubprocess(
 	runCtx, cancelCtx := context.WithCancel(ctx)
 	cmd := exec.Command(binPath, args...)
 	if req.WorktreePath != "" {
-		if st, err := os.Stat(req.WorktreePath); err == nil && st.IsDir() {
-			cmd.Dir = req.WorktreePath
+		// Fail fast if the target worktree directory is missing; silently falling
+		// back to the Cove process's CWD would run the agent in the wrong repository.
+		st, err := os.Stat(req.WorktreePath)
+		if err != nil || !st.IsDir() {
+			cancelCtx()
+			return nil, fmt.Errorf("worktree directory does not exist: %s", req.WorktreePath)
 		}
+		cmd.Dir = req.WorktreePath
 	}
 	env := os.Environ()
 	if req.HookURL != "" {
@@ -335,4 +350,54 @@ func truncateLine(s string, maxLen int) string {
 		return s
 	}
 	return string(r[:maxLen]) + "…"
+}
+
+// truncateBlock preserves multi-line formatting for expanded tool outputs
+// (file reads, command stdout/stderr) while capping total rune count so huge
+// outputs never bloat UI layout or persisted preferences.
+func truncateBlock(s string, maxRunes int) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.TrimRight(s, " \t\n")
+	s = strings.TrimLeft(s, "\n")
+	if s == "" {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "\n…"
+}
+
+// extractExitCode scans tool output text for common shell exit-code footers
+// (e.g. "Command exited with code 1") so UI rows can render semantic exit pills.
+func extractExitCode(text string) *int {
+	for _, prefix := range []string{"Command exited with code ", "exit code ", "Exit code: "} {
+		idx := strings.Index(text, prefix)
+		if idx < 0 {
+			continue
+		}
+		rest := text[idx+len(prefix):]
+		var n int
+		var neg bool
+		if strings.HasPrefix(rest, "-") {
+			neg = true
+			rest = rest[1:]
+		}
+		digits := 0
+		for _, ch := range rest {
+			if ch < '0' || ch > '9' {
+				break
+			}
+			n = n*10 + int(ch-'0')
+			digits++
+		}
+		if digits > 0 {
+			if neg {
+				n = -n
+			}
+			return &n
+		}
+	}
+	return nil
 }

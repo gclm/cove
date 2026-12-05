@@ -41,7 +41,7 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
 	// Full-height split layout matching native macOS System Settings & Cove's
 	// main workspace: the left navigation rail extends seamlessly behind the
 	// traffic lights while the right content pane stays open and borderless.
-	ui.Row(c).Fill().Background(pal.Background).AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).AlignItems(ui.Stretch).Children(func() {
 		// Left navigation sidebar (full window height, seamless under traffic lights).
 		ui.Column(c).
 			Width(240).

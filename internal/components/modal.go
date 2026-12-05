@@ -13,7 +13,7 @@ func Modal(c *ui.Context, pal Palette, open *bool, width float32, title string, 
 		return
 	}
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.28)).Center()
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.28)).Center().Transition(ModalBackdropTransition)
 		panel.
 			Width(width).
 			Padding(18).
@@ -21,6 +21,7 @@ func Modal(c *ui.Context, pal Palette, open *bool, width float32, title string, 
 			Background(pal.Surface).
 			Border(1, pal.Border).
 			Shadow(0, 16, 40, 0, pal.ShadowSoft).
+			Transition(ModalPanelTransition).
 			Children(func() {
 				ui.Column(c).FillWidth().Gap(12).Children(func() {
 					if title != "" {

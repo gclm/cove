@@ -79,7 +79,7 @@ func TestParseCodexStream(t *testing.T) {
 		case EventToolStart:
 			gotToolStart = e.ToolID == "cmd-1" && e.ToolKind == "search"
 		case EventToolEnd:
-			gotToolEnd = e.ToolID == "cmd-1" && strings.Contains(e.ToolDetail, "exit 0")
+			gotToolEnd = e.ToolID == "cmd-1" && e.ToolExitCode != nil && *e.ToolExitCode == 0 && strings.Contains(e.ToolDetail, "ok")
 		case EventThinking:
 			gotThinking = strings.Contains(e.Text, "All checks pass")
 		case EventText:
@@ -386,5 +386,45 @@ func TestBuildAntigravityArgsAttachesPromptToPrintFlag(t *testing.T) {
 		if args[i] == "-p" {
 			t.Fatalf("must not emit bare -p before other flags: %v", args)
 		}
+	}
+}
+
+func TestStartSubprocessRejectsMissingWorktreeDir(t *testing.T) {
+	missing := t.TempDir() + "/does-not-exist"
+	_, err := startSubprocess(context.Background(), "/bin/sh", []string{"-c", "pwd"}, RunRequest{
+		Provider:     ProviderCodex,
+		WorktreePath: missing,
+		Prompt:       "hi",
+	}, func(string, func(Event)) {}, nil)
+	if err == nil {
+		t.Fatalf("expected startSubprocess to reject nonexistent WorktreePath %q instead of falling back to process CWD", missing)
+	}
+}
+
+func TestParsersPreserveMultilineOutputAndExitCodes(t *testing.T) {
+	// 1. Codex command_execution preserves multiline output and structured ExitCode.
+	codexParse := newCodexParser()
+	var codexEvs []Event
+	codexParse(`{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"go test ./...","aggregated_output":"ok\tcove/internal/git\t0.4s\nFAIL\tcove/internal/ui\t1.2s","exit_code":1}}`, func(ev Event) {
+		codexEvs = append(codexEvs, ev)
+	})
+	if len(codexEvs) != 1 || codexEvs[0].ToolExitCode == nil || *codexEvs[0].ToolExitCode != 1 {
+		t.Fatalf("expected Codex ToolExitCode=1, got %+v", codexEvs)
+	}
+	if !strings.Contains(codexEvs[0].ToolDetail, "\nFAIL\t") {
+		t.Fatalf("expected multiline Codex output preserved, got %q", codexEvs[0].ToolDetail)
+	}
+
+	// 2. Claude tool_result preserves multiline file contents and extracts command exit code.
+	claudeParse := newClaudeParser()
+	var claudeEvs []Event
+	claudeParse(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"1: package main\n2: func main() {}\nCommand exited with code 0"}]}}`, func(ev Event) {
+		claudeEvs = append(claudeEvs, ev)
+	})
+	if len(claudeEvs) != 1 || claudeEvs[0].ToolExitCode == nil || *claudeEvs[0].ToolExitCode != 0 {
+		t.Fatalf("expected Claude ToolExitCode=0, got %+v", claudeEvs)
+	}
+	if !strings.Contains(claudeEvs[0].ToolDetail, "\n2: func main()") {
+		t.Fatalf("expected multiline Claude tool_result preserved, got %q", claudeEvs[0].ToolDetail)
 	}
 }

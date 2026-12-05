@@ -2,6 +2,7 @@ package components
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -106,6 +107,23 @@ func TestClampPosition(t *testing.T) {
 	}
 }
 
+func TestEmbeddedInterFontRegistered(t *testing.T) {
+	found := false
+	for _, f := range ui.FontFamilies() {
+		if f.Name == "Inter" && f.Registered {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected embedded Inter font family to be registered")
+	}
+	th := UITheme(NewPalette(false))
+	if th.Font != UIFont {
+		t.Fatalf("expected UITheme.Font=%q, got %q", UIFont, th.Font)
+	}
+}
+
 func TestSwitchAndNavItem(t *testing.T) {
 	enabled := false
 	activeNav := "general"
@@ -138,5 +156,30 @@ func TestSwitchAndNavItem(t *testing.T) {
 	}
 	if !enabled {
 		t.Fatalf("expected switch toggled true")
+	}
+	// Advance frames across spring animation to verify smooth settling without panics.
+	tester.Advance(60 * time.Millisecond)
+	tester.Advance(250 * time.Millisecond)
+}
+
+func TestSearchInputClearButton(t *testing.T) {
+	query := "rate-limit"
+	pal := NewPalette(false)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(UITheme(pal))
+		ui.Column(c).Fill().Padding(16).Children(func() {
+			SearchInput(c, pal, &query, "Search...", nil)
+		})
+	}, 420, 140)
+
+	if err := tester.Click("Clear search"); err != nil {
+		t.Fatalf("click Clear search: %v", err)
+	}
+	if query != "" {
+		t.Fatalf("expected query cleared, got %q", query)
+	}
+	if err := tester.Click("Clear search"); err == nil {
+		t.Fatalf("expected Clear search button hidden when query is empty")
 	}
 }
