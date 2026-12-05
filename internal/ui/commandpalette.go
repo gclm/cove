@@ -178,6 +178,14 @@ func (a *App) buildCommandPaletteItems(c *ui.Context) []paletteItem {
 			},
 		},
 		{
+			id:       "act-check-updates",
+			labelKey: "cmdPalette.checkUpdates",
+			icon:     icons.refresh,
+			run: func(c *ui.Context) {
+				a.CheckForUpdates(true)
+			},
+		},
+		{
 			id:       "act-open-settings",
 			labelKey: "cmdPalette.openSettings",
 			shortcut: "⌘,",

@@ -213,13 +213,18 @@ func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q str
 	nameTitle, nameDesc := a.t(c, "settings.general.workspaceName"), a.t(c, "settings.general.workspaceNameDesc")
 	langTitle, langDesc := a.t(c, "settings.general.language"), a.t(c, "settings.general.languageDesc")
 	edTitle, edDesc := a.t(c, "settings.general.editor"), a.t(c, "settings.general.editorDesc")
+	updTitle := a.t(c, "settings.general.updates")
+	updDesc := a.tf(c, "settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
+	autoUpdTitle, autoUpdDesc := a.t(c, "settings.general.autoUpdate"), a.t(c, "settings.general.autoUpdateDesc")
 	obTitle, obDesc := a.t(c, "settings.general.setupGuide"), a.t(c, "settings.general.setupGuideDesc")
 
 	showName := matchesQuery(q, nameTitle, nameDesc)
 	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
+	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
+	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showOb {
+	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -280,6 +285,43 @@ func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q str
 				prev := a.ExternalEditor
 				components.Segmented(c, pal, &a.ExternalEditor, false, "VS Code", "Cursor", "Zed")
 				if a.ExternalEditor != prev {
+					a.savePreferences()
+				}
+			})
+		}
+
+		if showUpd {
+			components.SettingRow(c, pal, updTitle, updDesc, func() {
+				switch a.Update.Phase {
+				case UpdateReady:
+					if components.PrimaryButton(c, pal, a.t(c, "update.restartAndUpdate"), icons.refresh) {
+						a.ApplyStagedUpdate()
+					}
+				case UpdateAvailable:
+					ver := ""
+					if a.Update.Release != nil {
+						ver = a.Update.Release.Version
+					}
+					if components.PrimaryButton(c, pal, a.tf(c, "update.sidebarPill", map[string]any{"version": ver}), icons.arrowDown) {
+						a.Update.ModalOpen = true
+					}
+				case UpdateDownloading, UpdateVerifying:
+					if components.SecondaryButton(c, pal, a.tf(c, "update.sidebarDownloading", map[string]any{"pct": a.updateProgressPct()}), nil) {
+						a.Update.ModalOpen = true
+					}
+				default:
+					if components.SecondaryButton(c, pal, a.t(c, "update.checkNow"), icons.refresh) {
+						a.CheckForUpdates(true)
+					}
+				}
+			})
+		}
+
+		if showAutoUpd {
+			components.SettingRow(c, pal, autoUpdTitle, autoUpdDesc, func() {
+				autoEnabled := !a.DisableAutoUpdate
+				if components.Switch(c, pal, "set-auto-update", &autoEnabled, "Toggle "+autoUpdTitle) {
+					a.DisableAutoUpdate = !autoEnabled
 					a.savePreferences()
 				}
 			})

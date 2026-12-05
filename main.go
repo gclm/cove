@@ -9,6 +9,7 @@ import (
 	"cove/internal/config"
 	"cove/internal/i18n"
 	coveui "cove/internal/ui"
+	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -97,6 +98,14 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 			mygo.Separator(),
 			{Label: t("app.menu.language"), Submenu: langItems},
 			{
+				Label: t("app.menu.checkUpdates"),
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if app.Win != nil {
+						app.Win.Update(func() { app.CheckForUpdates(true) })
+					}
+				},
+			},
+			{
 				Label:       t("app.menu.settings"),
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -125,6 +134,8 @@ func main() {
 	}
 
 	app := coveui.NewApp()
+	app.AppVersion = version
+	app.Updater = updater.NewClient()
 	if prefsPath, err := config.DefaultPath(); err == nil {
 		if prefs, err := config.Load(prefsPath); err == nil {
 			app.ApplyPreferences(prefsPath, prefs)
@@ -158,6 +169,7 @@ func main() {
 		app.Win.OnClosed(func() {
 			app.Close()
 		})
+		app.StartAutoUpdateCheck()
 	})
 
 	if err := mygo.App.Run(); err != nil {

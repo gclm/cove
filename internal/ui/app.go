@@ -13,6 +13,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/i18n"
+	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -43,6 +44,17 @@ type App struct {
 	ModelPicker    ModelPickerState
 	SimplePicker   SimplePickerState
 	LangPicker     LangPickerState
+
+	// Online software updater state, version metadata, and test hooks.
+	AppVersion        string
+	Updater           *updater.Client
+	Update            UpdateState
+	DisableAutoUpdate bool
+	SkippedVersion    string
+	stageUpdateFunc   func(archivePath, version, execPath string) (*updater.StagedUpdate, error)
+	applyUpdateFunc   func(*updater.StagedUpdate) error
+	quitAppFunc       func()
+	openURLFunc       func(string)
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
@@ -199,6 +211,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.NotifyApproval = p.NotifyApproval
 	a.NotifyComplete = p.NotifyComplete
 	a.HookPort = p.HookPort
+	a.DisableAutoUpdate = p.DisableAutoUpdate
+	a.SkippedVersion = p.SkippedVersion
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -477,25 +491,27 @@ func (a *App) savePreferences() {
 		}
 	}
 	_ = config.Save(a.PrefsPath, config.Preferences{
-		Onboarded:      !a.ShowOnboarding,
-		Locale:         a.LocaleOverride,
-		EnabledAgents:  enabled,
-		DefaultModels:  defaultModels,
-		DefaultEfforts: defaultEfforts,
-		Repos:          savedRepos,
-		Threads:        savedThreads,
-		WorkspaceName:  a.WorkspaceName,
-		ExternalEditor: a.ExternalEditor,
-		ThemeMode:      a.ThemeMode,
-		CompactDensity: a.CompactDensity,
-		DiffLayout:     a.DiffLayout,
-		WorktreeRoot:   a.WorktreeRoot,
-		BaseBranch:     a.DefaultBaseBranch,
-		RunSetupScript: a.RunSetupScript,
-		TmuxPersist:    a.TmuxPersist,
-		NotifyApproval: a.NotifyApproval,
-		NotifyComplete: a.NotifyComplete,
-		HookPort:       a.HookPort,
+		Onboarded:         !a.ShowOnboarding,
+		Locale:            a.LocaleOverride,
+		EnabledAgents:     enabled,
+		DefaultModels:     defaultModels,
+		DefaultEfforts:    defaultEfforts,
+		Repos:             savedRepos,
+		Threads:           savedThreads,
+		WorkspaceName:     a.WorkspaceName,
+		ExternalEditor:    a.ExternalEditor,
+		ThemeMode:         a.ThemeMode,
+		CompactDensity:    a.CompactDensity,
+		DiffLayout:        a.DiffLayout,
+		WorktreeRoot:      a.WorktreeRoot,
+		BaseBranch:        a.DefaultBaseBranch,
+		RunSetupScript:    a.RunSetupScript,
+		TmuxPersist:       a.TmuxPersist,
+		NotifyApproval:    a.NotifyApproval,
+		NotifyComplete:    a.NotifyComplete,
+		HookPort:          a.HookPort,
+		DisableAutoUpdate: a.DisableAutoUpdate,
+		SkippedVersion:    a.SkippedVersion,
 	})
 }
 
@@ -685,6 +701,10 @@ func expandHome(p string) string {
 
 // Close shuts down active agent processes, Ghostty terminals, and the Hook server.
 func (a *App) Close() {
+	if a.Update.cancel != nil {
+		a.Update.cancel()
+		a.Update.cancel = nil
+	}
 	for _, t := range a.Threads {
 		if t.RunHandle != nil {
 			t.RunHandle.Cancel()
@@ -791,7 +811,7 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	if a.ShowSettings {
-		if !a.CommandPalette.Open && c.Shortcut(0, ui.KeyEscape) {
+		if !a.CommandPalette.Open && !a.Update.ModalOpen && c.Shortcut(0, ui.KeyEscape) {
 			if a.LangPicker.Open {
 				a.LangPicker.Open = false
 			} else if strings.TrimSpace(a.SettingsSearch) != "" {
@@ -802,6 +822,7 @@ func (a *App) View(c *ui.Context) {
 		}
 		settingsBounds := a.renderSettingsPage(c, pal)
 		a.renderLangPickerPopover(c, pal, settingsBounds)
+		a.renderUpdateModal(c, pal)
 		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, ui.Rect{})
 		return
@@ -873,6 +894,7 @@ func (a *App) View(c *ui.Context) {
 		a.renderModelPickerPopover(c, pal, winBounds)
 		a.renderSimplePickerPopover(c, pal, winBounds)
 		a.renderLangPickerPopover(c, pal, winBounds)
+		a.renderUpdateModal(c, pal)
 		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, winBounds)
 	})

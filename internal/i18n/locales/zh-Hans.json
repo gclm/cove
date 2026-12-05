@@ -1,6 +1,5 @@
 {
   "@@locale": "zh-Hans",
-
   "app.menu.workspace": "工作区",
   "app.menu.newTab": "新建对话标签页",
   "app.menu.toggleSplit": "切换分屏对话",
@@ -12,7 +11,6 @@
   "app.menu.langZhHans": "简体中文",
   "app.menu.setupGuide": "重新打开引导…",
   "app.menu.settings": "设置…",
-
   "sidebar.new": "新建",
   "sidebar.addRepo": "+ 仓库",
   "sidebar.addRepoTitle": "选择本地 Git 仓库",
@@ -37,7 +35,6 @@
   "sidebar.removeSession": "移除会话 {title}",
   "sidebar.deleteWorktreeAction": "删除 Worktree {branch}",
   "sidebar.simulateHook": "模拟 Hook",
-
   "tab.newChat": "新对话",
   "tab.newTabLabel": "新建标签页",
   "tab.toggleSidebarLabel": "切换侧边栏",
@@ -46,14 +43,11 @@
   "tab.toggleThemeLabel": "切换明暗主题",
   "tab.toggleLangLabel": "切换语言",
   "tab.diffCount": "Diff {count}",
-
   "status.waiting": "待确认",
   "status.running": "运行中",
   "status.runningElapsed": "运行中 · {elapsed}",
   "status.ready": "就绪",
-
   "header.ide": "编辑器",
-
   "blank.title": "开始新的 Cove Worktree 对话",
   "blank.noRepoTitle": "先添加一个本地 Git 仓库",
   "blank.noRepoSubtitle": "Cove 会为每个任务创建独立 Git Worktree，让 Claude、Codex 和 Antigravity 并行修改互不冲突。",
@@ -67,7 +61,6 @@
   "blank.suggestion2": "排查 WebSocket 重连内存泄漏并修复",
   "blank.suggestion3": "升级 Go 依赖并修复 linter 警告",
   "blank.suggestion4": "给 CLI 新增 JSON 输出模式与文档",
-
   "chat.thinking": "思考中…",
   "chat.working": "工作中…",
   "chat.workedFor": "工作了 {duration}",
@@ -130,7 +123,6 @@
   "chat.emptyHintTerm": "终端",
   "chat.emptyHintDiff": "变更",
   "chat.emptyHintNewline": "换行",
-
   "diff.changes": "变更",
   "diff.refresh": "刷新 Diff",
   "diff.unified": "单栏",
@@ -141,7 +133,6 @@
   "diff.quoteInChat": "+ 引用到对话",
   "diff.deleteWorktree": "删除 Worktree",
   "diff.commitPush": "提交并推送",
-
   "menu.moveToSplit": "将标签页移至拆分",
   "menu.splitRight": "右",
   "menu.splitLeft": "左",
@@ -155,7 +146,6 @@
   "menu.closeOthers": "关闭其他",
   "menu.rename": "更改标题",
   "menu.tabColor": "标签颜色",
-
   "color.none": "无颜色",
   "color.blue": "蓝色",
   "color.purple": "紫色",
@@ -166,23 +156,19 @@
   "color.green": "绿色",
   "color.teal": "青色",
   "color.slate": "灰色",
-
   "rename.title": "更改标签页标题",
   "rename.placeholder": "输入自定义标题（留空恢复默认）",
   "rename.cancel": "取消",
   "rename.save": "保存",
-
   "confirm.deleteWorktreeTitle": "确认删除 Worktree？",
   "confirm.deleteWorktreeBody": "将移除独立 Git Worktree（{branch}）并清除其中未提交的改动，无法撤销。",
   "confirm.deleteAction": "确认删除",
-
   "commit.title": "提交改动",
   "commit.fileCount": "{count} 个变更文件",
   "commit.placeholder": "输入 Commit 说明…",
   "commit.pushToggle": "提交后自动推送到远端",
   "commit.onlyCommit": "仅提交",
   "commit.commitAndPush": "提交并推送",
-
   "newWorktree.title": "新建 Worktree",
   "newWorktree.branchLabel": "分支名（可选）",
   "newWorktree.branchPlaceholder": "留空自动生成代号（如 feat/swift-harbor）",
@@ -194,11 +180,9 @@
   "newWorktree.effortDefault": "默认",
   "newWorktree.openTUI": "以终端方式打开",
   "newWorktree.openChat": "以对话方式打开",
-
   "picker.selectRepo": "选择仓库",
   "picker.selectBranch": "选择基准分支",
   "picker.selectModeFor": "{agent} 权限模式",
-
   "toast.openedIDE": "已在编辑器打开 · {path}",
   "toast.stopped": "已停止当前生成",
   "toast.diffRejected": "已将文件引用加入输入框，请说明修改意见",
@@ -242,10 +226,8 @@
   "toast.tuiError": "启动 TUI 失败：{err}",
   "toast.handoffCreated": "已在 {branch} 新开 {agent} 会话",
   "toast.branchCopied": "已复制分支名 · {branch}",
-
   "common.copied": "已复制",
   "common.confirmRemove": "确认移除？",
-
   "cmdPalette.placeholder": "输入命令，或搜索会话、Worktree、设置…",
   "cmdPalette.empty": "没有匹配的命令或会话",
   "cmdPalette.groupSessions": "会话与 Worktree",
@@ -262,7 +244,6 @@
   "cmdPalette.hintNavigate": "选择",
   "cmdPalette.hintRun": "执行",
   "cmdPalette.hintClose": "关闭",
-
   "perm.claude.auto": "自动审批",
   "perm.claude.autoDesc": "自动评估并放行安全的文件修改与命令执行。",
   "perm.claude.acceptEdits": "自动改文件",
@@ -275,7 +256,6 @@
   "perm.claude.dontAskDesc": "未预先授权的工具直接拒绝，不再弹出询问。",
   "perm.claude.bypass": "跳过权限",
   "perm.claude.bypassDesc": "跳过所有权限检查，仅建议在隔离沙箱中使用。",
-
   "perm.codex.approveForMe": "自动审核",
   "perm.codex.approveForMeDesc": "工作区可写沙箱 + 自动审核审批请求。",
   "perm.codex.workspaceWrite": "工作区可写",
@@ -284,7 +264,6 @@
   "perm.codex.readOnlyDesc": "只读模式，禁止修改磁盘文件。",
   "perm.codex.bypass": "无沙箱全放行",
   "perm.codex.bypassDesc": "关闭沙箱并跳过全部审批确认（高风险）。",
-
   "perm.agy.auto": "自动模式",
   "perm.agy.autoDesc": "自主完成文件编辑与命令调用。",
   "perm.agy.acceptEdits": "自动改文件",
@@ -293,10 +272,8 @@
   "perm.agy.planDesc": "只读规划与分析，不改动仓库文件。",
   "perm.agy.bypass": "跳过权限",
   "perm.agy.bypassDesc": "自动批准所有工具权限请求，不再询问。",
-
   "cli.installed": "已安装",
   "cli.missing": "未安装",
-
   "model.pickerTitle": "模型",
   "model.selectModelFor": "{agent} 模型",
   "model.thinkingEffort": "思考程度",
@@ -308,7 +285,6 @@
   "model.effort.ultra": "究极",
   "model.handoffTitle": "在当前 Worktree 换 Agent 新开会话",
   "model.default": "默认（跟随 CLI）",
-
   "reply.approvedDone": "命令执行完成，所有测试均已通过，可随时提交改动。",
   "reply.updatedFile": "已按要求更新 `{file}`，当前 Worktree 内相关测试已通过。",
   "reply.hookPushPrompt": "准备将当前分支推送到远端，请确认以下工具调用：",
@@ -319,7 +295,6 @@
   "reply.hookNotification": "收到 Hook 事件（{event}）：{msg}",
   "reply.openedInWorktree": "已在现有 Worktree（`{branch}`）新开 **{model}** 会话。",
   "reply.startedWorktree": "已在独立 Worktree（`{repo}` · `{branch}`）启动 **{model}**，正在扫描仓库上下文…",
-
   "onboarding.stepLabel": "第 {step} / 2 步",
   "onboarding.stepLang": "语言设置",
   "onboarding.stepAgents": "启用 Agent",
@@ -341,18 +316,15 @@
   "onboarding.selectedCount": "已选 {count} 项",
   "onboarding.selectAtLeastOne": "请至少选择一个 Agent",
   "onboarding.finish": "进入 Cove ({count})",
-
   "settings.title": "设置",
   "settings.back": "返回",
   "settings.searchPlaceholder": "搜索设置",
   "settings.noResults": "没有匹配的设置项。",
-
   "settings.nav.general": "通用",
   "settings.nav.appearance": "外观",
   "settings.nav.agents": "Agent",
   "settings.nav.worktrees": "Worktree 与 Git",
   "settings.nav.notifications": "通知与 Hook",
-
   "settings.general.subtitle": "Cove 的工作区名称、语言与默认行为。",
   "settings.general.workspaceName": "工作区名称",
   "settings.general.workspaceNameDesc": "用于展示当前工作区标识与本地配置摘要。",
@@ -364,7 +336,6 @@
   "settings.general.setupGuide": "首次启动引导",
   "settings.general.setupGuideDesc": "重新打开两步语言与 Agent 选择向导。",
   "settings.general.reopenGuide": "打开引导",
-
   "settings.appearance.subtitle": "控制 Cove 在本设备上的视觉表现。",
   "settings.appearance.theme": "主题",
   "settings.appearance.themeDesc": "跟随系统明暗外观，或手动指定一种。",
@@ -377,11 +348,9 @@
   "settings.appearance.compact": "紧凑",
   "settings.appearance.diffLayout": "默认 Diff 布局",
   "settings.appearance.diffLayoutDesc": "选择右侧变更面板默认使用单栏还是双栏对比。",
-
   "settings.agents.subtitle": "勾选要在 Cove 中启用的本机 CLI Agent。",
   "settings.agents.redetect": "重新检测",
   "settings.agents.keepOne": "至少需要保留一个启用的 Agent",
-
   "settings.worktrees.subtitle": "Git worktree 存放目录与初始化钩子。",
   "settings.worktrees.root": "Worktree 根目录",
   "settings.worktrees.rootDesc": "新建独立任务 Worktree 时的默认父目录。",
@@ -389,7 +358,6 @@
   "settings.worktrees.baseBranchDesc": "未单独指定时新 Worktree 默认切出的源分支。",
   "settings.worktrees.setupScript": "创建时执行 setup.sh",
   "settings.worktrees.setupScriptDesc": "新建 Worktree 后自动软链 .env 并复用依赖。",
-
   "settings.notifications.subtitle": "Agent 等待确认或任务完成时的提醒与本地 Hook 配置。",
   "settings.notifications.approval": "审批提醒",
   "settings.notifications.approvalDesc": "收到 PreToolUse 权限 Hook 时立即弹出通知。",
@@ -399,5 +367,36 @@
   "settings.notifications.hookPortDesc": "监听 127.0.0.1 接收 Claude / Codex / Antigravity 回调。",
   "settings.notifications.hookSetup": "Claude Code Hook 配置",
   "settings.notifications.hookSetupDesc": "粘贴到 ~/.claude/settings.json 即可开启弹窗权限审批。",
-  "settings.notifications.copyHookConfig": "复制 JSON"
+  "settings.notifications.copyHookConfig": "复制 JSON",
+  "app.menu.checkUpdates": "检查更新…",
+  "cmdPalette.checkUpdates": "检查更新",
+  "settings.general.updates": "软件更新",
+  "settings.general.updatesDesc": "当前版本 {version}。从 GitHub Releases 检查并安装新版本。",
+  "settings.general.autoUpdate": "自动检查更新",
+  "settings.general.autoUpdateDesc": "启动时在后台静默检查 Cove 新版本。",
+  "update.modalTitle": "软件更新",
+  "update.checkNow": "检查更新",
+  "update.checking": "正在检查更新…",
+  "update.upToDateTitle": "Cove 已是最新版本",
+  "update.upToDateBody": "当前运行的 {version} 已是最新可用版本。",
+  "update.noReleaseBody": "GitHub 上尚未发布正式版本（当前：{version}）。",
+  "update.availableTitle": "发现新版本 Cove {version}",
+  "update.versionTransition": "{current} → {latest}",
+  "update.sidebarPill": "更新 {version}",
+  "update.sidebarDownloading": "更新中 {pct}%",
+  "update.sidebarReady": "重启以更新",
+  "update.releaseNotes": "更新日志",
+  "update.noNotes": "可在 GitHub Releases 查看完整更新说明。",
+  "update.downloadAndInstall": "下载并安装",
+  "update.downloading": "正在下载 {version}…",
+  "update.verifying": "正在校验 SHA-256 并解压…",
+  "update.readyTitle": "Cove {version} 已准备就绪",
+  "update.readyBody": "重启 Cove 即可替换应用并启动新版本。",
+  "update.restartAndUpdate": "重启并更新",
+  "update.skipVersion": "跳过此版本",
+  "update.later": "稍后",
+  "update.openReleases": "打开 Releases",
+  "update.retry": "重试",
+  "update.noAssetHint": "未找到匹配当前系统架构的自动安装包，请前往 GitHub Releases 手动下载。",
+  "update.errorTitle": "更新失败"
 }

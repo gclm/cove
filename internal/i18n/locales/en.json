@@ -1,6 +1,5 @@
 {
   "@@locale": "en",
-
   "app.menu.workspace": "Workspace",
   "app.menu.newTab": "New Chat Tab",
   "app.menu.toggleSplit": "Toggle Split Chat",
@@ -12,7 +11,6 @@
   "app.menu.langZhHans": "简体中文",
   "app.menu.setupGuide": "Setup Guide…",
   "app.menu.settings": "Settings…",
-
   "sidebar.new": "New",
   "sidebar.addRepo": "+ Repo",
   "sidebar.addRepoTitle": "Select a local Git repository",
@@ -37,7 +35,6 @@
   "sidebar.removeSession": "Remove session {title}",
   "sidebar.deleteWorktreeAction": "Delete {branch}",
   "sidebar.simulateHook": "Sim Hook",
-
   "tab.newChat": "New Chat",
   "tab.newTabLabel": "New tab",
   "tab.toggleSidebarLabel": "Toggle sidebar",
@@ -46,14 +43,11 @@
   "tab.toggleThemeLabel": "Toggle theme",
   "tab.toggleLangLabel": "Switch language",
   "tab.diffCount": "Diff {count}",
-
   "status.waiting": "Waiting",
   "status.running": "Running",
   "status.runningElapsed": "Running · {elapsed}",
   "status.ready": "Ready",
-
   "header.ide": "IDE",
-
   "blank.title": "Start a new Cove Worktree chat",
   "blank.noRepoTitle": "Add a local Git repository to begin",
   "blank.noRepoSubtitle": "Cove creates isolated Git worktrees for each task so Claude, Codex, and Antigravity never conflict.",
@@ -67,7 +61,6 @@
   "blank.suggestion2": "Investigate and fix WebSocket reconnect memory leak",
   "blank.suggestion3": "Upgrade Go dependencies and resolve linter warnings",
   "blank.suggestion4": "Add JSON output mode and docs to the CLI",
-
   "chat.thinking": "Thinking…",
   "chat.working": "Working…",
   "chat.workedFor": "Worked for {duration}",
@@ -130,7 +123,6 @@
   "chat.emptyHintTerm": "Terminal",
   "chat.emptyHintDiff": "Diff",
   "chat.emptyHintNewline": "New line",
-
   "diff.changes": "Changes",
   "diff.refresh": "Refresh diff",
   "diff.unified": "Unified",
@@ -141,7 +133,6 @@
   "diff.quoteInChat": "+ Quote in chat",
   "diff.deleteWorktree": "Delete Worktree",
   "diff.commitPush": "Commit & Push",
-
   "menu.moveToSplit": "Move tab to split",
   "menu.splitRight": "Right",
   "menu.splitLeft": "Left",
@@ -155,7 +146,6 @@
   "menu.closeOthers": "Close others",
   "menu.rename": "Rename",
   "menu.tabColor": "Tab color",
-
   "color.none": "None",
   "color.blue": "Blue",
   "color.purple": "Purple",
@@ -166,23 +156,19 @@
   "color.green": "Green",
   "color.teal": "Teal",
   "color.slate": "Gray",
-
   "rename.title": "Rename tab",
   "rename.placeholder": "Custom title (leave blank to reset)",
   "rename.cancel": "Cancel",
   "rename.save": "Save",
-
   "confirm.deleteWorktreeTitle": "Delete Worktree?",
   "confirm.deleteWorktreeBody": "Removes the isolated Git worktree ({branch}) and discards uncommitted changes on disk.",
   "confirm.deleteAction": "Delete",
-
   "commit.title": "Commit changes",
   "commit.fileCount": "{count} changed files",
   "commit.placeholder": "Commit message…",
   "commit.pushToggle": "Push to origin after commit",
   "commit.onlyCommit": "Commit",
   "commit.commitAndPush": "Commit & Push",
-
   "newWorktree.title": "New Worktree",
   "newWorktree.branchLabel": "Branch name (optional)",
   "newWorktree.branchPlaceholder": "Leave blank for auto codename (e.g. feat/swift-harbor)",
@@ -194,11 +180,9 @@
   "newWorktree.effortDefault": "Default",
   "newWorktree.openTUI": "Open in Terminal",
   "newWorktree.openChat": "Open in Chat",
-
   "picker.selectRepo": "Repository",
   "picker.selectBranch": "Base branch",
   "picker.selectModeFor": "{agent} permissions",
-
   "toast.openedIDE": "Opened in editor · {path}",
   "toast.stopped": "Stopped current generation",
   "toast.diffRejected": "Quoted file in composer — describe your changes",
@@ -242,10 +226,8 @@
   "toast.tuiError": "TUI launch failed: {err}",
   "toast.handoffCreated": "Opened {agent} session in {branch}",
   "toast.branchCopied": "Copied branch · {branch}",
-
   "common.copied": "Copied",
   "common.confirmRemove": "Confirm?",
-
   "cmdPalette.placeholder": "Type a command or search threads, worktrees, settings…",
   "cmdPalette.empty": "No matching commands or sessions",
   "cmdPalette.groupSessions": "Sessions & Worktrees",
@@ -262,7 +244,6 @@
   "cmdPalette.hintNavigate": "Navigate",
   "cmdPalette.hintRun": "Run",
   "cmdPalette.hintClose": "Close",
-
   "perm.claude.auto": "Auto",
   "perm.claude.autoDesc": "Automatically review and approve safe edits & shell commands.",
   "perm.claude.acceptEdits": "Accept Edits",
@@ -275,7 +256,6 @@
   "perm.claude.dontAskDesc": "Deny any tool not explicitly pre-approved without prompting.",
   "perm.claude.bypass": "Bypass",
   "perm.claude.bypassDesc": "Skip all permission checks (recommended only in sandboxes).",
-
   "perm.codex.approveForMe": "Approve for me",
   "perm.codex.approveForMeDesc": "Workspace-write sandbox with automatic approval review.",
   "perm.codex.workspaceWrite": "Workspace Write",
@@ -284,7 +264,6 @@
   "perm.codex.readOnlyDesc": "Read-only sandbox; prevents modifying files on disk.",
   "perm.codex.bypass": "Bypass Sandbox",
   "perm.codex.bypassDesc": "Disable sandbox and skip all confirmation prompts (dangerous).",
-
   "perm.agy.auto": "Auto",
   "perm.agy.autoDesc": "Autonomous execution across edits and commands.",
   "perm.agy.acceptEdits": "Accept Edits",
@@ -293,10 +272,8 @@
   "perm.agy.planDesc": "Read-only planning mode without editing the repository.",
   "perm.agy.bypass": "Skip Permissions",
   "perm.agy.bypassDesc": "Auto-approve all tool permission requests without prompting.",
-
   "cli.installed": "Installed",
   "cli.missing": "Not found",
-
   "model.pickerTitle": "Model",
   "model.selectModelFor": "{agent} models",
   "model.thinkingEffort": "Thinking effort",
@@ -308,7 +285,6 @@
   "model.effort.ultra": "Ultra",
   "model.handoffTitle": "Open another agent in this worktree",
   "model.default": "Default (CLI)",
-
   "reply.approvedDone": "Command completed and all tests passed. Ready to commit changes.",
   "reply.updatedFile": "Updated `{file}` as requested and verified worktree tests.",
   "reply.hookPushPrompt": "Ready to push this branch to remote — please confirm:",
@@ -319,7 +295,6 @@
   "reply.hookNotification": "Hook event ({event}): {msg}",
   "reply.openedInWorktree": "Opened a new **{model}** session in existing worktree (`{branch}`).",
   "reply.startedWorktree": "Started **{model}** in an isolated worktree (`{repo}` · `{branch}`) — scanning repository context…",
-
   "onboarding.stepLabel": "Step {step} of 2",
   "onboarding.stepLang": "Language",
   "onboarding.stepAgents": "Agents",
@@ -341,18 +316,15 @@
   "onboarding.selectedCount": "{count} selected",
   "onboarding.selectAtLeastOne": "Select at least one agent to continue",
   "onboarding.finish": "Get started ({count})",
-
   "settings.title": "Settings",
   "settings.back": "Back",
   "settings.searchPlaceholder": "Search settings",
   "settings.noResults": "No settings match your search.",
-
   "settings.nav.general": "General",
   "settings.nav.appearance": "Appearance",
   "settings.nav.agents": "Agents",
   "settings.nav.worktrees": "Worktrees & Git",
   "settings.nav.notifications": "Notifications",
-
   "settings.general.subtitle": "Name, language, and workspace defaults for Cove.",
   "settings.general.workspaceName": "Workspace name",
   "settings.general.workspaceNameDesc": "Shown in the window header and local preference summaries.",
@@ -364,7 +336,6 @@
   "settings.general.setupGuide": "First-launch setup guide",
   "settings.general.setupGuideDesc": "Reopen the 2-step language and agent onboarding wizard.",
   "settings.general.reopenGuide": "Open guide",
-
   "settings.appearance.subtitle": "How Cove looks for you on this device.",
   "settings.appearance.theme": "Theme",
   "settings.appearance.themeDesc": "Match the system appearance or pick one.",
@@ -377,11 +348,9 @@
   "settings.appearance.compact": "Compact",
   "settings.appearance.diffLayout": "Default diff layout",
   "settings.appearance.diffLayoutDesc": "Choose unified or side-by-side layout for the Changes panel.",
-
   "settings.agents.subtitle": "Choose which local CLI coding agents are enabled in Cove.",
   "settings.agents.redetect": "Re-detect",
   "settings.agents.keepOne": "At least one agent must remain enabled",
-
   "settings.worktrees.subtitle": "Git worktree paths and setup hooks.",
   "settings.worktrees.root": "Worktree directory",
   "settings.worktrees.rootDesc": "Base directory where new task worktrees are created.",
@@ -389,7 +358,6 @@
   "settings.worktrees.baseBranchDesc": "Branch new worktrees fork from unless overridden.",
   "settings.worktrees.setupScript": "Run setup.sh on create",
   "settings.worktrees.setupScriptDesc": "Automatically link .env and install dependencies for new worktrees.",
-
   "settings.notifications.subtitle": "Alerts when an agent pauses for approval or finishes a run.",
   "settings.notifications.approval": "Approval alerts",
   "settings.notifications.approvalDesc": "Notify immediately when an agent triggers a permission hook.",
@@ -399,5 +367,36 @@
   "settings.notifications.hookPortDesc": "Loopback port on 127.0.0.1 receiving Claude / Codex / Antigravity hooks.",
   "settings.notifications.hookSetup": "Claude Code Hook snippet",
   "settings.notifications.hookSetupDesc": "Paste into ~/.claude/settings.json to enable live approval cards.",
-  "settings.notifications.copyHookConfig": "Copy JSON"
+  "settings.notifications.copyHookConfig": "Copy JSON",
+  "app.menu.checkUpdates": "Check for Updates…",
+  "cmdPalette.checkUpdates": "Check for Updates",
+  "settings.general.updates": "Software updates",
+  "settings.general.updatesDesc": "Current version {version}. Check GitHub Releases for newer builds.",
+  "settings.general.autoUpdate": "Automatically check for updates",
+  "settings.general.autoUpdateDesc": "Quietly check for new Cove releases in the background at launch.",
+  "update.modalTitle": "Software Update",
+  "update.checkNow": "Check for Updates",
+  "update.checking": "Checking for updates…",
+  "update.upToDateTitle": "Cove is up to date",
+  "update.upToDateBody": "You are running {version}, the latest available version.",
+  "update.noReleaseBody": "No published releases found yet on GitHub (current: {version}).",
+  "update.availableTitle": "Cove {version} is available",
+  "update.versionTransition": "{current} → {latest}",
+  "update.sidebarPill": "Update {version}",
+  "update.sidebarDownloading": "Updating {pct}%",
+  "update.sidebarReady": "Restart to update",
+  "update.releaseNotes": "Release Notes",
+  "update.noNotes": "See the full changelog on GitHub Releases.",
+  "update.downloadAndInstall": "Download & Install",
+  "update.downloading": "Downloading {version}…",
+  "update.verifying": "Verifying SHA-256 & extracting…",
+  "update.readyTitle": "Cove {version} is ready to install",
+  "update.readyBody": "Restart Cove to replace the app and launch the updated version.",
+  "update.restartAndUpdate": "Restart & Update",
+  "update.skipVersion": "Skip Version",
+  "update.later": "Later",
+  "update.openReleases": "Open Releases",
+  "update.retry": "Retry",
+  "update.noAssetHint": "No automatic installer matched this OS/architecture. Download manually from GitHub Releases.",
+  "update.errorTitle": "Update failed"
 }

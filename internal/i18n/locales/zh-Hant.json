@@ -1,6 +1,5 @@
 {
   "@@locale": "zh-Hant",
-
   "app.menu.workspace": "工作區",
   "app.menu.newTab": "新增對話分頁",
   "app.menu.toggleSplit": "切換分割對話",
@@ -12,7 +11,6 @@
   "app.menu.langZhHans": "简体中文",
   "app.menu.setupGuide": "重新開啟引導…",
   "app.menu.settings": "設定…",
-
   "sidebar.new": "新增",
   "sidebar.addRepo": "+ 儲存庫",
   "sidebar.addRepoTitle": "選擇本機 Git 儲存庫",
@@ -37,7 +35,6 @@
   "sidebar.removeSession": "移除工作階段 {title}",
   "sidebar.deleteWorktreeAction": "刪除 Worktree {branch}",
   "sidebar.simulateHook": "模擬 Hook",
-
   "tab.newChat": "新對話",
   "tab.newTabLabel": "新增分頁",
   "tab.toggleSidebarLabel": "切換側邊欄",
@@ -46,14 +43,11 @@
   "tab.toggleThemeLabel": "切換深淺主題",
   "tab.toggleLangLabel": "切換語言",
   "tab.diffCount": "Diff {count}",
-
   "status.waiting": "待確認",
   "status.running": "執行中",
   "status.runningElapsed": "執行中 · {elapsed}",
   "status.ready": "就緒",
-
   "header.ide": "編輯器",
-
   "blank.title": "開始新的 Cove Worktree 對話",
   "blank.noRepoTitle": "先新增一個本機 Git 儲存庫",
   "blank.noRepoSubtitle": "Cove 會為每個任務建立獨立 Git Worktree，讓 Claude、Codex 與 Antigravity 並行修改互不衝突。",
@@ -67,7 +61,6 @@
   "blank.suggestion2": "排查 WebSocket 重連記憶體洩漏並修復",
   "blank.suggestion3": "升級 Go 相依套件並修復 linter 警告",
   "blank.suggestion4": "為 CLI 新增 JSON 輸出模式與說明文件",
-
   "chat.thinking": "思考中…",
   "chat.working": "處理中…",
   "chat.workedFor": "處理了 {duration}",
@@ -130,7 +123,6 @@
   "chat.emptyHintTerm": "終端機",
   "chat.emptyHintDiff": "變更",
   "chat.emptyHintNewline": "換行",
-
   "diff.changes": "變更",
   "diff.refresh": "重新整理 Diff",
   "diff.unified": "單欄",
@@ -141,7 +133,6 @@
   "diff.quoteInChat": "+ 引用到對話",
   "diff.deleteWorktree": "刪除 Worktree",
   "diff.commitPush": "提交並推送",
-
   "menu.moveToSplit": "將分頁移至分割畫面",
   "menu.splitRight": "右",
   "menu.splitLeft": "左",
@@ -155,7 +146,6 @@
   "menu.closeOthers": "關閉其他分頁",
   "menu.rename": "重新命名",
   "menu.tabColor": "分頁顏色",
-
   "color.none": "無顏色",
   "color.blue": "藍色",
   "color.purple": "紫色",
@@ -166,23 +156,19 @@
   "color.green": "綠色",
   "color.teal": "青色",
   "color.slate": "灰色",
-
   "rename.title": "重新命名分頁",
   "rename.placeholder": "輸入自訂標題（留空恢復預設）",
   "rename.cancel": "取消",
   "rename.save": "儲存",
-
   "confirm.deleteWorktreeTitle": "確定刪除 Worktree？",
   "confirm.deleteWorktreeBody": "將移除獨立 Git Worktree（{branch}）並清除其中未提交的改動，無法復原。",
   "confirm.deleteAction": "確定刪除",
-
   "commit.title": "提交變更",
   "commit.fileCount": "{count} 個變更檔案",
   "commit.placeholder": "輸入 Commit 訊息…",
   "commit.pushToggle": "提交後自動推送到遠端",
   "commit.onlyCommit": "僅提交",
   "commit.commitAndPush": "提交並推送",
-
   "newWorktree.title": "新增 Worktree",
   "newWorktree.branchLabel": "分支名稱（選填）",
   "newWorktree.branchPlaceholder": "留空自動產生代號（如 feat/swift-harbor）",
@@ -194,11 +180,9 @@
   "newWorktree.effortDefault": "預設",
   "newWorktree.openTUI": "以終端機開啟",
   "newWorktree.openChat": "以對話開啟",
-
   "picker.selectRepo": "選擇儲存庫",
   "picker.selectBranch": "選擇基準分支",
   "picker.selectModeFor": "{agent} 權限模式",
-
   "toast.openedIDE": "已在編輯器開啟 · {path}",
   "toast.stopped": "已停止目前產生",
   "toast.diffRejected": "已將檔案引用加入輸入框，請說明修改意見",
@@ -242,10 +226,8 @@
   "toast.tuiError": "啟動 TUI 失敗：{err}",
   "toast.handoffCreated": "已在 {branch} 新開 {agent} 工作階段",
   "toast.branchCopied": "已複製分支名稱 · {branch}",
-
   "common.copied": "已複製",
   "common.confirmRemove": "確定移除？",
-
   "cmdPalette.placeholder": "輸入指令，或搜尋工作階段、Worktree、設定…",
   "cmdPalette.empty": "沒有符合的指令或工作階段",
   "cmdPalette.groupSessions": "工作階段與 Worktree",
@@ -262,7 +244,6 @@
   "cmdPalette.hintNavigate": "選擇",
   "cmdPalette.hintRun": "執行",
   "cmdPalette.hintClose": "關閉",
-
   "perm.claude.auto": "自動核准",
   "perm.claude.autoDesc": "自動評估並放行安全的檔案修改與指令執行。",
   "perm.claude.acceptEdits": "自動編輯檔案",
@@ -275,7 +256,6 @@
   "perm.claude.dontAskDesc": "未預先授權的工具直接拒絕，不再彈出詢問。",
   "perm.claude.bypass": "略過權限",
   "perm.claude.bypassDesc": "略過所有權限檢查，僅建議在隔離沙箱中使用。",
-
   "perm.codex.approveForMe": "自動審核",
   "perm.codex.approveForMeDesc": "工作區可寫沙箱 + 自動審核核准請求。",
   "perm.codex.workspaceWrite": "工作區可寫",
@@ -284,7 +264,6 @@
   "perm.codex.readOnlyDesc": "唯讀模式，禁止修改磁碟檔案。",
   "perm.codex.bypass": "無沙箱全放行",
   "perm.codex.bypassDesc": "關閉沙箱並略過全部確認提示（高風險）。",
-
   "perm.agy.auto": "自動模式",
   "perm.agy.autoDesc": "自主完成檔案編輯與指令呼叫。",
   "perm.agy.acceptEdits": "自動編輯檔案",
@@ -293,10 +272,8 @@
   "perm.agy.planDesc": "唯讀規劃與分析，不改動儲存庫檔案。",
   "perm.agy.bypass": "略過權限",
   "perm.agy.bypassDesc": "自動核准所有工具權限請求，不再詢問。",
-
   "cli.installed": "已安裝",
   "cli.missing": "未安裝",
-
   "model.pickerTitle": "模型",
   "model.selectModelFor": "{agent} 模型",
   "model.thinkingEffort": "思考程度",
@@ -308,7 +285,6 @@
   "model.effort.ultra": "究極",
   "model.handoffTitle": "在目前 Worktree 換 Agent 新開工作階段",
   "model.default": "預設（跟隨 CLI）",
-
   "reply.approvedDone": "指令執行完成，所有測試均已通過，可隨時提交變更。",
   "reply.updatedFile": "已依要求更新 `{file}`，目前 Worktree 內相關測試已通過。",
   "reply.hookPushPrompt": "準備將目前分支推送至遠端，請確認以下工具呼叫：",
@@ -319,7 +295,6 @@
   "reply.hookNotification": "收到 Hook 事件（{event}）：{msg}",
   "reply.openedInWorktree": "已在現有 Worktree（`{branch}`）新開 **{model}** 工作階段。",
   "reply.startedWorktree": "已在獨立 Worktree（`{repo}` · `{branch}`）啟動 **{model}**，正在掃描儲存庫上下文…",
-
   "onboarding.stepLabel": "第 {step} / 2 步",
   "onboarding.stepLang": "語言設定",
   "onboarding.stepAgents": "啟用 Agent",
@@ -341,18 +316,15 @@
   "onboarding.selectedCount": "已選 {count} 項",
   "onboarding.selectAtLeastOne": "請至少選擇一個 Agent",
   "onboarding.finish": "進入 Cove ({count})",
-
   "settings.title": "設定",
   "settings.back": "返回",
   "settings.searchPlaceholder": "搜尋設定",
   "settings.noResults": "沒有符合的設定項目。",
-
   "settings.nav.general": "一般",
   "settings.nav.appearance": "外觀",
   "settings.nav.agents": "Agent",
   "settings.nav.worktrees": "Worktree 與 Git",
   "settings.nav.notifications": "通知與 Hook",
-
   "settings.general.subtitle": "Cove 的工作區名稱、語言與預設行為。",
   "settings.general.workspaceName": "工作區名稱",
   "settings.general.workspaceNameDesc": "顯示於視窗標題與本機偏好摘要。",
@@ -364,7 +336,6 @@
   "settings.general.setupGuide": "首次啟動引導",
   "settings.general.setupGuideDesc": "重新開啟兩步驟語言與 Agent 設定精靈。",
   "settings.general.reopenGuide": "開啟引導",
-
   "settings.appearance.subtitle": "控制 Cove 在此裝置上的視覺外觀。",
   "settings.appearance.theme": "主題",
   "settings.appearance.themeDesc": "跟隨系統深淺外觀，或手動指定。",
@@ -377,11 +348,9 @@
   "settings.appearance.compact": "精簡",
   "settings.appearance.diffLayout": "預設 Diff 版面",
   "settings.appearance.diffLayoutDesc": "選擇右側變更面板預設使用單欄或雙欄比對。",
-
   "settings.agents.subtitle": "勾選要在 Cove 中啟用的本機 CLI Agent。",
   "settings.agents.redetect": "重新偵測",
   "settings.agents.keepOne": "至少必須保留一個啟用的 Agent",
-
   "settings.worktrees.subtitle": "Git Worktree 存放目錄與初始化腳本。",
   "settings.worktrees.root": "Worktree 根目錄",
   "settings.worktrees.rootDesc": "建立獨立任務 Worktree 時的預設父目錄。",
@@ -389,7 +358,6 @@
   "settings.worktrees.baseBranchDesc": "未單獨指定時新 Worktree 預設切出的源分支。",
   "settings.worktrees.setupScript": "建立時執行 setup.sh",
   "settings.worktrees.setupScriptDesc": "新建 Worktree 後自動連結 .env 並安裝相依套件。",
-
   "settings.notifications.subtitle": "Agent 等待核准或任務完成時的通知與本機 Hook 設定。",
   "settings.notifications.approval": "核准通知",
   "settings.notifications.approvalDesc": "收到 PreToolUse 權限 Hook 時立即發送通知。",
@@ -399,5 +367,36 @@
   "settings.notifications.hookPortDesc": "監聽 127.0.0.1 接收 Claude / Codex / Antigravity 回呼。",
   "settings.notifications.hookSetup": "Claude Code Hook 設定片段",
   "settings.notifications.hookSetupDesc": "貼上到 ~/.claude/settings.json 即可啟用即時核准卡片。",
-  "settings.notifications.copyHookConfig": "複製 JSON"
+  "settings.notifications.copyHookConfig": "複製 JSON",
+  "app.menu.checkUpdates": "檢查更新…",
+  "cmdPalette.checkUpdates": "檢查更新",
+  "settings.general.updates": "軟體更新",
+  "settings.general.updatesDesc": "目前版本 {version}。從 GitHub Releases 檢查並安裝新版本。",
+  "settings.general.autoUpdate": "自動檢查更新",
+  "settings.general.autoUpdateDesc": "啟動時在背景靜默檢查 Cove 新版本。",
+  "update.modalTitle": "軟體更新",
+  "update.checkNow": "檢查更新",
+  "update.checking": "正在檢查更新…",
+  "update.upToDateTitle": "Cove 已是最新版本",
+  "update.upToDateBody": "目前執行的 {version} 已是最新可用版本。",
+  "update.noReleaseBody": "GitHub 上尚未發布正式版本（目前：{version}）。",
+  "update.availableTitle": "發現新版本 Cove {version}",
+  "update.versionTransition": "{current} → {latest}",
+  "update.sidebarPill": "更新 {version}",
+  "update.sidebarDownloading": "更新中 {pct}%",
+  "update.sidebarReady": "重啟以更新",
+  "update.releaseNotes": "更新日誌",
+  "update.noNotes": "可在 GitHub Releases 查看完整更新說明。",
+  "update.downloadAndInstall": "下載並安裝",
+  "update.downloading": "正在下載 {version}…",
+  "update.verifying": "正在驗證 SHA-256 並解壓縮…",
+  "update.readyTitle": "Cove {version} 已準備就緒",
+  "update.readyBody": "重啟 Cove 即可取代應用程式並啟動新版本。",
+  "update.restartAndUpdate": "重啟並更新",
+  "update.skipVersion": "略過此版本",
+  "update.later": "稍後",
+  "update.openReleases": "開啟 Releases",
+  "update.retry": "重試",
+  "update.noAssetHint": "找不到符合目前系統架構的自動安裝套件，請前往 GitHub Releases 手動下載。",
+  "update.errorTitle": "更新失敗"
 }

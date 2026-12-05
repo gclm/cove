@@ -1,6 +1,5 @@
 {
   "@@locale": "de",
-
   "app.menu.workspace": "Arbeitsbereich",
   "app.menu.newTab": "Neuer Chat-Tab",
   "app.menu.toggleSplit": "Geteilte Ansicht umschalten",
@@ -12,7 +11,6 @@
   "app.menu.langZhHans": "简体中文",
   "app.menu.setupGuide": "Einrichtungsassistent…",
   "app.menu.settings": "Einstellungen…",
-
   "sidebar.new": "Neu",
   "sidebar.addRepo": "+ Repo",
   "sidebar.addRepoTitle": "Lokales Git-Repository auswählen",
@@ -37,7 +35,6 @@
   "sidebar.removeSession": "Sitzung {title} entfernen",
   "sidebar.deleteWorktreeAction": "Worktree {branch} löschen",
   "sidebar.simulateHook": "Hook testen",
-
   "tab.newChat": "Neuer Chat",
   "tab.newTabLabel": "Neuer Tab",
   "tab.toggleSidebarLabel": "Seitenleiste umschalten",
@@ -46,14 +43,11 @@
   "tab.toggleThemeLabel": "Design wechseln",
   "tab.toggleLangLabel": "Sprache wechseln",
   "tab.diffCount": "Diff {count}",
-
   "status.waiting": "Wartend",
   "status.running": "Aktiv",
   "status.runningElapsed": "Aktiv · {elapsed}",
   "status.ready": "Bereit",
-
   "header.ide": "IDE",
-
   "blank.title": "Neuen Cove-Worktree-Chat starten",
   "blank.noRepoTitle": "Lokales Git-Repository hinzufügen",
   "blank.noRepoSubtitle": "Cove erstellt für jede Aufgabe ein isoliertes Git-Worktree, damit Claude, Codex und Antigravity konfliktfrei parallel arbeiten.",
@@ -67,7 +61,6 @@
   "blank.suggestion2": "Speicherleck bei WebSocket-Reconnect untersuchen und beheben",
   "blank.suggestion3": "Go-Abhängigkeiten aktualisieren und Linter-Warnungen beheben",
   "blank.suggestion4": "JSON-Ausgabemodus und Dokumentation für die CLI hinzufügen",
-
   "chat.thinking": "Denkt nach…",
   "chat.working": "Arbeitet…",
   "chat.workedFor": "{duration} gearbeitet",
@@ -130,7 +123,6 @@
   "chat.emptyHintTerm": "Terminal",
   "chat.emptyHintDiff": "Diff",
   "chat.emptyHintNewline": "Neue Zeile",
-
   "diff.changes": "Änderungen",
   "diff.refresh": "Diff aktualisieren",
   "diff.unified": "Einzeln",
@@ -141,7 +133,6 @@
   "diff.quoteInChat": "+ Im Chat zitieren",
   "diff.deleteWorktree": "Worktree löschen",
   "diff.commitPush": "Commit & Push",
-
   "menu.moveToSplit": "Tab in Teilansicht verschieben",
   "menu.splitRight": "Rechts",
   "menu.splitLeft": "Links",
@@ -155,7 +146,6 @@
   "menu.closeOthers": "Andere schließen",
   "menu.rename": "Umbenennen",
   "menu.tabColor": "Tab-Farbe",
-
   "color.none": "Keine",
   "color.blue": "Blau",
   "color.purple": "Violett",
@@ -166,23 +156,19 @@
   "color.green": "Grün",
   "color.teal": "Türkis",
   "color.slate": "Grau",
-
   "rename.title": "Tab umbenennen",
   "rename.placeholder": "Eigener Titel (leer lassen zum Zurücksetzen)",
   "rename.cancel": "Abbrechen",
   "rename.save": "Speichern",
-
   "confirm.deleteWorktreeTitle": "Worktree löschen?",
   "confirm.deleteWorktreeBody": "Entfernt das isolierte Git-Worktree ({branch}) und verwirft ungesicherte Änderungen auf der Festplatte.",
   "confirm.deleteAction": "Löschen",
-
   "commit.title": "Änderungen committen",
   "commit.fileCount": "{count} geänderte Dateien",
   "commit.placeholder": "Commit-Nachricht…",
   "commit.pushToggle": "Nach dem Commit zu origin pushen",
   "commit.onlyCommit": "Nur Commit",
   "commit.commitAndPush": "Commit & Push",
-
   "newWorktree.title": "Neues Worktree",
   "newWorktree.branchLabel": "Branch-Name (optional)",
   "newWorktree.branchPlaceholder": "Leer für automatischen Namen (z. B. feat/swift-harbor)",
@@ -194,11 +180,9 @@
   "newWorktree.effortDefault": "Standard",
   "newWorktree.openTUI": "Im Terminal öffnen",
   "newWorktree.openChat": "Im Chat öffnen",
-
   "picker.selectRepo": "Repository",
   "picker.selectBranch": "Basis-Branch",
   "picker.selectModeFor": "{agent}-Berechtigungen",
-
   "toast.openedIDE": "Im Editor geöffnet · {path}",
   "toast.stopped": "Aktuelle Generierung gestoppt",
   "toast.diffRejected": "Datei im Eingabefeld zitiert — gewünschte Änderungen beschreiben",
@@ -242,10 +226,8 @@
   "toast.tuiError": "TUI-Start fehlgeschlagen: {err}",
   "toast.handoffCreated": "{agent}-Sitzung in {branch} geöffnet",
   "toast.branchCopied": "Branch kopiert · {branch}",
-
   "common.copied": "Kopiert",
   "common.confirmRemove": "Entfernen?",
-
   "cmdPalette.placeholder": "Befehl eingeben oder Sitzungen, Worktrees, Einstellungen suchen…",
   "cmdPalette.empty": "Keine passenden Befehle oder Sitzungen",
   "cmdPalette.groupSessions": "Sitzungen & Worktrees",
@@ -262,7 +244,6 @@
   "cmdPalette.hintNavigate": "Auswählen",
   "cmdPalette.hintRun": "Ausführen",
   "cmdPalette.hintClose": "Schließen",
-
   "perm.claude.auto": "Automatisch",
   "perm.claude.autoDesc": "Prüft und genehmigt sichere Dateiänderungen und Shell-Befehle automatisch.",
   "perm.claude.acceptEdits": "Edits erlauben",
@@ -275,7 +256,6 @@
   "perm.claude.dontAskDesc": "Lehnt nicht vorab genehmigte Werkzeuge ohne Rückfrage ab.",
   "perm.claude.bypass": "Überspringen",
   "perm.claude.bypassDesc": "Überspringt alle Berechtigungsprüfungen (nur in Sandbox empfohlen).",
-
   "perm.codex.approveForMe": "Auto-Prüfung",
   "perm.codex.approveForMeDesc": "Workspace-Schreib-Sandbox mit automatischer Freigabeprüfung.",
   "perm.codex.workspaceWrite": "Workspace-Schreibrecht",
@@ -284,7 +264,6 @@
   "perm.codex.readOnlyDesc": "Schreibgeschützte Sandbox; verhindert Änderungen auf der Festplatte.",
   "perm.codex.bypass": "Ohne Sandbox",
   "perm.codex.bypassDesc": "Deaktiviert Sandbox und überspringt alle Bestätigungen (riskant).",
-
   "perm.agy.auto": "Automatisch",
   "perm.agy.autoDesc": "Autonome Ausführung von Dateiänderungen und Befehlen.",
   "perm.agy.acceptEdits": "Edits erlauben",
@@ -293,10 +272,8 @@
   "perm.agy.planDesc": "Schreibgeschützter Planmodus ohne Änderungen im Repository.",
   "perm.agy.bypass": "Überspringen",
   "perm.agy.bypassDesc": "Genehmigt alle Werkzeuganfragen automatisch ohne Rückfrage.",
-
   "cli.installed": "Installiert",
   "cli.missing": "Nicht gefunden",
-
   "model.pickerTitle": "Modell",
   "model.selectModelFor": "{agent}-Modelle",
   "model.thinkingEffort": "Denktiefe",
@@ -308,7 +285,6 @@
   "model.effort.ultra": "Ultra",
   "model.handoffTitle": "Anderen Agent in diesem Worktree öffnen",
   "model.default": "Standard (CLI)",
-
   "reply.approvedDone": "Befehl abgeschlossen und alle Tests bestanden. Bereit zum Commit.",
   "reply.updatedFile": "`{file}` wie gewünscht aktualisiert und Worktree-Tests geprüft.",
   "reply.hookPushPrompt": "Bereit zum Push dieses Branches auf origin — bitte bestätigen:",
@@ -319,7 +295,6 @@
   "reply.hookNotification": "Hook-Ereignis ({event}): {msg}",
   "reply.openedInWorktree": "Neue **{model}**-Sitzung im bestehenden Worktree (`{branch}`) geöffnet.",
   "reply.startedWorktree": "**{model}** im isolierten Worktree (`{repo}` · `{branch}`) gestartet — Repository wird analysiert…",
-
   "onboarding.stepLabel": "Schritt {step} von 2",
   "onboarding.stepLang": "Sprache",
   "onboarding.stepAgents": "Agents",
@@ -341,18 +316,15 @@
   "onboarding.selectedCount": "{count} ausgewählt",
   "onboarding.selectAtLeastOne": "Bitte mindestens einen Agent auswählen",
   "onboarding.finish": "Loslegen ({count})",
-
   "settings.title": "Einstellungen",
   "settings.back": "Zurück",
   "settings.searchPlaceholder": "Einstellungen durchsuchen",
   "settings.noResults": "Keine passenden Einstellungen gefunden.",
-
   "settings.nav.general": "Allgemein",
   "settings.nav.appearance": "Darstellung",
   "settings.nav.agents": "Agents",
   "settings.nav.worktrees": "Worktrees & Git",
   "settings.nav.notifications": "Benachrichtigungen",
-
   "settings.general.subtitle": "Name, Sprache und Standardwerte für Cove.",
   "settings.general.workspaceName": "Arbeitsbereichsname",
   "settings.general.workspaceNameDesc": "Wird in der Fensterleiste und den lokalen Einstellungen angezeigt.",
@@ -364,7 +336,6 @@
   "settings.general.setupGuide": "Ersteinrichtung",
   "settings.general.setupGuideDesc": "2-Schritt-Assistent für Sprache und Agents erneut öffnen.",
   "settings.general.reopenGuide": "Assistent öffnen",
-
   "settings.appearance.subtitle": "Visuelle Darstellung von Cove auf diesem Gerät.",
   "settings.appearance.theme": "Design",
   "settings.appearance.themeDesc": "Systemdesign übernehmen oder fest auswählen.",
@@ -377,11 +348,9 @@
   "settings.appearance.compact": "Kompakt",
   "settings.appearance.diffLayout": "Standard-Diff-Ansicht",
   "settings.appearance.diffLayoutDesc": "Einzel- oder geteilte Ansicht für das Änderungs-Panel wählen.",
-
   "settings.agents.subtitle": "Lokale CLI-Coding-Agents in Cove aktivieren oder deaktivieren.",
   "settings.agents.redetect": "Neu erkennen",
   "settings.agents.keepOne": "Mindestens ein Agent muss aktiviert bleiben",
-
   "settings.worktrees.subtitle": "Git-Worktree-Pfade und Setup-Skripte.",
   "settings.worktrees.root": "Worktree-Verzeichnis",
   "settings.worktrees.rootDesc": "Basisordner, in dem neue Aufgaben-Worktrees erstellt werden.",
@@ -389,7 +358,6 @@
   "settings.worktrees.baseBranchDesc": "Quell-Branch für neue Worktrees, sofern nicht anders gewählt.",
   "settings.worktrees.setupScript": "setup.sh beim Erstellen ausführen",
   "settings.worktrees.setupScriptDesc": "Verknüpft .env automatisch und installiert Abhängigkeiten.",
-
   "settings.notifications.subtitle": "Hinweise bei Agent-Freigaben oder abgeschlossenen Läufen.",
   "settings.notifications.approval": "Freigabe-Hinweise",
   "settings.notifications.approvalDesc": "Sofort benachrichtigen, wenn ein Agent einen Berechtigungs-Hook auslöst.",
@@ -399,5 +367,36 @@
   "settings.notifications.hookPortDesc": "Loopback-Port auf 127.0.0.1 für Claude-/Codex-/Antigravity-Hooks.",
   "settings.notifications.hookSetup": "Claude-Code-Hook-Snippet",
   "settings.notifications.hookSetupDesc": "In ~/.claude/settings.json einfügen, um Freigabekarten zu aktivieren.",
-  "settings.notifications.copyHookConfig": "JSON kopieren"
+  "settings.notifications.copyHookConfig": "JSON kopieren",
+  "app.menu.checkUpdates": "Nach Updates suchen…",
+  "cmdPalette.checkUpdates": "Nach Updates suchen",
+  "settings.general.updates": "Software-Updates",
+  "settings.general.updatesDesc": "Aktuelle Version {version}. Prüft GitHub Releases auf neuere Builds.",
+  "settings.general.autoUpdate": "Automatisch nach Updates suchen",
+  "settings.general.autoUpdateDesc": "Prüft beim Start leise im Hintergrund auf neue Cove-Releases.",
+  "update.modalTitle": "Software-Update",
+  "update.checkNow": "Nach Updates suchen",
+  "update.checking": "Suche nach Updates…",
+  "update.upToDateTitle": "Cove ist aktuell",
+  "update.upToDateBody": "Du verwendest {version}, die neueste verfügbare Version.",
+  "update.noReleaseBody": "Noch keine veröffentlichten Releases auf GitHub gefunden (aktuell: {version}).",
+  "update.availableTitle": "Cove {version} ist verfügbar",
+  "update.versionTransition": "{current} → {latest}",
+  "update.sidebarPill": "Update {version}",
+  "update.sidebarDownloading": "Update {pct}%",
+  "update.sidebarReady": "Zum Aktualisieren neu starten",
+  "update.releaseNotes": "Versionshinweise",
+  "update.noNotes": "Sieh dir das vollständige Changelog auf GitHub Releases an.",
+  "update.downloadAndInstall": "Herunterladen & installieren",
+  "update.downloading": "Lade {version} herunter…",
+  "update.verifying": "Prüfe SHA-256 und entpacke…",
+  "update.readyTitle": "Cove {version} ist bereit zur Installation",
+  "update.readyBody": "Starte Cove neu, um die App zu ersetzen und die neue Version zu öffnen.",
+  "update.restartAndUpdate": "Neu starten & aktualisieren",
+  "update.skipVersion": "Version überspringen",
+  "update.later": "Später",
+  "update.openReleases": "Releases öffnen",
+  "update.retry": "Erneut versuchen",
+  "update.noAssetHint": "Kein automatischer Installer für dieses OS/Architektur gefunden. Bitte manuell über GitHub Releases laden.",
+  "update.errorTitle": "Update fehlgeschlagen"
 }

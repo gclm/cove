@@ -1,6 +1,5 @@
 {
   "@@locale": "ja",
-
   "app.menu.workspace": "ワークスペース",
   "app.menu.newTab": "新しいチャットタブ",
   "app.menu.toggleSplit": "分割表示を切り替え",
@@ -12,7 +11,6 @@
   "app.menu.langZhHans": "简体中文",
   "app.menu.setupGuide": "セットアップガイド…",
   "app.menu.settings": "設定…",
-
   "sidebar.new": "新規",
   "sidebar.addRepo": "+ リポジトリ",
   "sidebar.addRepoTitle": "ローカル Git リポジトリを選択",
@@ -37,7 +35,6 @@
   "sidebar.removeSession": "セッション {title} を削除",
   "sidebar.deleteWorktreeAction": "Worktree {branch} を削除",
   "sidebar.simulateHook": "Hook テスト",
-
   "tab.newChat": "新しいチャット",
   "tab.newTabLabel": "新しいタブ",
   "tab.toggleSidebarLabel": "サイドバーを切り替え",
@@ -46,14 +43,11 @@
   "tab.toggleThemeLabel": "テーマを切り替え",
   "tab.toggleLangLabel": "言語を切り替え",
   "tab.diffCount": "Diff {count}",
-
   "status.waiting": "承認待ち",
   "status.running": "実行中",
   "status.runningElapsed": "実行中 · {elapsed}",
   "status.ready": "待機中",
-
   "header.ide": "エディタ",
-
   "blank.title": "新しい Cove Worktree チャットを開始",
   "blank.noRepoTitle": "ローカル Git リポジトリを追加して開始",
   "blank.noRepoSubtitle": "Cove はタスクごとに独立した Git Worktree を作成し、Claude・Codex・Antigravity を競合なく並列実行できます。",
@@ -67,7 +61,6 @@
   "blank.suggestion2": "WebSocket 再接続時のメモリリークを調査して修正",
   "blank.suggestion3": "Go の依存関係を更新して linter 警告を解消",
   "blank.suggestion4": "CLI に JSON 出力モードとドキュメントを追加",
-
   "chat.thinking": "思考中…",
   "chat.working": "作業中…",
   "chat.workedFor": "{duration} 作業しました",
@@ -130,7 +123,6 @@
   "chat.emptyHintTerm": "ターミナル",
   "chat.emptyHintDiff": "差分",
   "chat.emptyHintNewline": "改行",
-
   "diff.changes": "変更",
   "diff.refresh": "Diff を更新",
   "diff.unified": "統合",
@@ -141,7 +133,6 @@
   "diff.quoteInChat": "+ チャットに引用",
   "diff.deleteWorktree": "Worktree を削除",
   "diff.commitPush": "コミットしてプッシュ",
-
   "menu.moveToSplit": "分割ペインへ移動",
   "menu.splitRight": "右",
   "menu.splitLeft": "左",
@@ -155,7 +146,6 @@
   "menu.closeOthers": "他のタブを閉じる",
   "menu.rename": "名前を変更",
   "menu.tabColor": "タブカラー",
-
   "color.none": "なし",
   "color.blue": "ブルー",
   "color.purple": "パープル",
@@ -166,23 +156,19 @@
   "color.green": "グリーン",
   "color.teal": "ティール",
   "color.slate": "グレー",
-
   "rename.title": "タブ名を変更",
   "rename.placeholder": "カスタムタイトル（空欄でリセット）",
   "rename.cancel": "キャンセル",
   "rename.save": "保存",
-
   "confirm.deleteWorktreeTitle": "Worktree を削除しますか？",
   "confirm.deleteWorktreeBody": "独立した Git Worktree（{branch}）と未コミットの変更をディスクから削除します。元に戻せません。",
   "confirm.deleteAction": "削除",
-
   "commit.title": "変更をコミット",
   "commit.fileCount": "{count} 個の変更ファイル",
   "commit.placeholder": "コミットメッセージ…",
   "commit.pushToggle": "コミット後に origin へプッシュ",
   "commit.onlyCommit": "コミットのみ",
   "commit.commitAndPush": "コミットしてプッシュ",
-
   "newWorktree.title": "新しい Worktree",
   "newWorktree.branchLabel": "ブランチ名（任意）",
   "newWorktree.branchPlaceholder": "空欄で自動生成（例: feat/swift-harbor）",
@@ -194,11 +180,9 @@
   "newWorktree.effortDefault": "デフォルト",
   "newWorktree.openTUI": "ターミナルで開く",
   "newWorktree.openChat": "チャットで開く",
-
   "picker.selectRepo": "リポジトリ",
   "picker.selectBranch": "ベースブランチ",
   "picker.selectModeFor": "{agent} 権限モード",
-
   "toast.openedIDE": "エディタで開きました · {path}",
   "toast.stopped": "生成を停止しました",
   "toast.diffRejected": "ファイル引用を入力欄に追加しました。修正内容を記入してください",
@@ -242,10 +226,8 @@
   "toast.tuiError": "TUI の起動に失敗しました: {err}",
   "toast.handoffCreated": "{branch} に {agent} セッションを開きました",
   "toast.branchCopied": "ブランチ名をコピーしました · {branch}",
-
   "common.copied": "コピー済み",
   "common.confirmRemove": "削除しますか？",
-
   "cmdPalette.placeholder": "コマンドを入力、またはセッション・Worktree・設定を検索…",
   "cmdPalette.empty": "一致するコマンドやセッションがありません",
   "cmdPalette.groupSessions": "セッションと Worktree",
@@ -262,7 +244,6 @@
   "cmdPalette.hintNavigate": "移動",
   "cmdPalette.hintRun": "実行",
   "cmdPalette.hintClose": "閉じる",
-
   "perm.claude.auto": "自動承認",
   "perm.claude.autoDesc": "安全なファイル編集やコマンドを自動審査して承認します。",
   "perm.claude.acceptEdits": "編集を自動承認",
@@ -275,7 +256,6 @@
   "perm.claude.dontAskDesc": "事前許可されていないツールを確認なしで拒否します。",
   "perm.claude.bypass": "権限をスキップ",
   "perm.claude.bypassDesc": "すべての権限チェックをスキップします（サンドボックス推奨）。",
-
   "perm.codex.approveForMe": "自動審査",
   "perm.codex.approveForMeDesc": "ワークスペース書き込みサンドボックスと自動承認審査。",
   "perm.codex.workspaceWrite": "ワークスペース書込",
@@ -284,7 +264,6 @@
   "perm.codex.readOnlyDesc": "読み取り専用サンドボックス。ディスク上の変更を防止します。",
   "perm.codex.bypass": "サンドボックス無効",
   "perm.codex.bypassDesc": "サンドボックスを無効化し、すべての確認をスキップします（高リスク）。",
-
   "perm.agy.auto": "自動モード",
   "perm.agy.autoDesc": "編集とコマンド実行を自律的に処理します。",
   "perm.agy.acceptEdits": "編集を自動承認",
@@ -293,10 +272,8 @@
   "perm.agy.planDesc": "リポジトリを変更せず、読み取り専用で計画を立てます。",
   "perm.agy.bypass": "権限をスキップ",
   "perm.agy.bypassDesc": "確認なしで全てのツール権限リクエストを自動承認します。",
-
   "cli.installed": "インストール済み",
   "cli.missing": "未検出",
-
   "model.pickerTitle": "モデル",
   "model.selectModelFor": "{agent} モデル",
   "model.thinkingEffort": "思考レベル",
@@ -308,7 +285,6 @@
   "model.effort.ultra": "ウルトラ",
   "model.handoffTitle": "この Worktree で別の Agent を開く",
   "model.default": "デフォルト（CLI）",
-
   "reply.approvedDone": "コマンドが完了し、すべてのテストに合格しました。コミットできます。",
   "reply.updatedFile": "`{file}` を更新し、Worktree 内のテストを確認しました。",
   "reply.hookPushPrompt": "現在のブランチをリモートへプッシュします。実行を確認してください：",
@@ -319,7 +295,6 @@
   "reply.hookNotification": "Hook イベント（{event}）: {msg}",
   "reply.openedInWorktree": "既存の Worktree（`{branch}`）で新しい **{model}** セッションを開きました。",
   "reply.startedWorktree": "独立した Worktree（`{repo}` · `{branch}`）で **{model}** を起動しました。リポジトリを解析中…",
-
   "onboarding.stepLabel": "ステップ {step} / 2",
   "onboarding.stepLang": "言語",
   "onboarding.stepAgents": "Agent",
@@ -341,18 +316,15 @@
   "onboarding.selectedCount": "{count} 件選択中",
   "onboarding.selectAtLeastOne": "続行するには少なくとも 1 つの Agent を選択してください",
   "onboarding.finish": "Cove を開始 ({count})",
-
   "settings.title": "設定",
   "settings.back": "戻る",
   "settings.searchPlaceholder": "設定を検索",
   "settings.noResults": "一致する設定項目がありません。",
-
   "settings.nav.general": "一般",
   "settings.nav.appearance": "外観",
   "settings.nav.agents": "Agent",
   "settings.nav.worktrees": "Worktree と Git",
   "settings.nav.notifications": "通知と Hook",
-
   "settings.general.subtitle": "Cove のワークスペース名、言語、基本設定。",
   "settings.general.workspaceName": "ワークスペース名",
   "settings.general.workspaceNameDesc": "ウィンドウタイトルや設定サマリーに表示されます。",
@@ -364,7 +336,6 @@
   "settings.general.setupGuide": "初回セットアップガイド",
   "settings.general.setupGuideDesc": "言語と Agent を選ぶ 2 ステップのガイドを再度開きます。",
   "settings.general.reopenGuide": "ガイドを開く",
-
   "settings.appearance.subtitle": "このデバイスでの Cove の見た目を調整します。",
   "settings.appearance.theme": "テーマ",
   "settings.appearance.themeDesc": "システムの外観に合わせるか、固定で選択します。",
@@ -377,11 +348,9 @@
   "settings.appearance.compact": "コンパクト",
   "settings.appearance.diffLayout": "既定の Diff 表示",
   "settings.appearance.diffLayoutDesc": "変更パネルの既定レイアウト（統合 / 分割）を選択します。",
-
   "settings.agents.subtitle": "Cove で有効化するローカル CLI Agent を管理します。",
   "settings.agents.redetect": "再検出",
   "settings.agents.keepOne": "少なくとも 1 つの Agent を有効にしておく必要があります",
-
   "settings.worktrees.subtitle": "Git Worktree の作成先と初期化スクリプト。",
   "settings.worktrees.root": "Worktree ディレクトリ",
   "settings.worktrees.rootDesc": "新しいタスク用 Worktree を作成するベースディレクトリ。",
@@ -389,7 +358,6 @@
   "settings.worktrees.baseBranchDesc": "個別指定がない場合に新規 Worktree の分岐元となるブランチ。",
   "settings.worktrees.setupScript": "作成時に setup.sh を実行",
   "settings.worktrees.setupScriptDesc": "新規 Worktree 作成後に .env をリンクし依存関係を初期化します。",
-
   "settings.notifications.subtitle": "Agent の承認待ち・完了通知とローカル Hook 設定。",
   "settings.notifications.approval": "承認アラート",
   "settings.notifications.approvalDesc": "Agent が権限 Hook を発火したら即座に通知します。",
@@ -399,5 +367,36 @@
   "settings.notifications.hookPortDesc": "Claude / Codex / Antigravity からの通知を受ける 127.0.0.1 ポート。",
   "settings.notifications.hookSetup": "Claude Code Hook 設定",
   "settings.notifications.hookSetupDesc": "~/.claude/settings.json に貼り付けると承認カードが有効になります。",
-  "settings.notifications.copyHookConfig": "JSON をコピー"
+  "settings.notifications.copyHookConfig": "JSON をコピー",
+  "app.menu.checkUpdates": "アップデートを確認…",
+  "cmdPalette.checkUpdates": "アップデートを確認",
+  "settings.general.updates": "ソフトウェアアップデート",
+  "settings.general.updatesDesc": "現在のバージョン {version}。GitHub Releases で新しいビルドを確認します。",
+  "settings.general.autoUpdate": "自動でアップデートを確認",
+  "settings.general.autoUpdateDesc": "起動時にバックグラウンドで Cove の新しいリリースを確認します。",
+  "update.modalTitle": "ソフトウェアアップデート",
+  "update.checkNow": "アップデートを確認",
+  "update.checking": "アップデートを確認中…",
+  "update.upToDateTitle": "Cove は最新です",
+  "update.upToDateBody": "現在の {version} が最新バージョンです。",
+  "update.noReleaseBody": "GitHub に公開リリースがまだありません（現在：{version}）。",
+  "update.availableTitle": "Cove {version} が利用可能です",
+  "update.versionTransition": "{current} → {latest}",
+  "update.sidebarPill": "更新 {version}",
+  "update.sidebarDownloading": "更新中 {pct}%",
+  "update.sidebarReady": "再起動して更新",
+  "update.releaseNotes": "リリースノート",
+  "update.noNotes": "GitHub Releases で変更履歴を確認できます。",
+  "update.downloadAndInstall": "ダウンロードしてインストール",
+  "update.downloading": "{version} をダウンロード中…",
+  "update.verifying": "SHA-256 を検証して展開中…",
+  "update.readyTitle": "Cove {version} のインストール準備完了",
+  "update.readyBody": "Cove を再起動すると新しいバージョンへ置き換わります。",
+  "update.restartAndUpdate": "再起動して更新",
+  "update.skipVersion": "このバージョンをスキップ",
+  "update.later": "あとで",
+  "update.openReleases": "Releases を開く",
+  "update.retry": "再試行",
+  "update.noAssetHint": "この OS/アーキテクチャ向けの自動インストーラーが見つかりませんでした。GitHub Releases から手動でダウンロードしてください。",
+  "update.errorTitle": "アップデートに失敗しました"
 }
