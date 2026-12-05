@@ -22,6 +22,38 @@ var appIconPNG []byte
 
 func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 	t := func(k string) string { return i18n.T(locale, k) }
+	langItems := []*mygo.MenuItem{
+		{
+			Label: t("app.menu.langSystem"),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if app.Win != nil {
+					app.Win.Update(func() {
+						app.SetLocale("")
+						app.SavePreferences()
+					})
+				} else {
+					app.SetLocale("")
+				}
+			},
+		},
+		mygo.Separator(),
+	}
+	for _, loc := range i18n.AllLocales() {
+		tag := loc.Tag
+		langItems = append(langItems, &mygo.MenuItem{
+			Label: loc.NativeName,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if app.Win != nil {
+					app.Win.Update(func() {
+						app.SetLocale(tag)
+						app.SavePreferences()
+					})
+				} else {
+					app.SetLocale(tag)
+				}
+			},
+		})
+	}
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Role: mygo.RoleEditMenu},
@@ -63,29 +95,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				},
 			},
 			mygo.Separator(),
-			{Label: t("app.menu.language"), Submenu: []*mygo.MenuItem{
-				{
-					Label: t("app.menu.langSystem"),
-					Click: func(*mygo.MenuItem, *mygo.Window) {
-						app.SetLocale("")
-						mygo.App.SetMenu(buildMenu(app, mygo.App.Locale()))
-					},
-				},
-				{
-					Label: t("app.menu.langEn"),
-					Click: func(*mygo.MenuItem, *mygo.Window) {
-						app.SetLocale("en")
-						mygo.App.SetMenu(buildMenu(app, "en"))
-					},
-				},
-				{
-					Label: t("app.menu.langZhHans"),
-					Click: func(*mygo.MenuItem, *mygo.Window) {
-						app.SetLocale("zh-Hans")
-						mygo.App.SetMenu(buildMenu(app, "zh-Hans"))
-					},
-				},
-			}},
+			{Label: t("app.menu.language"), Submenu: langItems},
 			{
 				Label:       t("app.menu.settings"),
 				Accelerator: "CmdOrCtrl+,",
@@ -125,6 +135,9 @@ func main() {
 	mygo.App.WhenReady(func() {
 		if app.LocaleOverride != "" {
 			mygo.App.SetLocale(app.LocaleOverride)
+		}
+		app.OnLocaleChanged = func(locale string) {
+			mygo.App.SetMenu(buildMenu(app, locale))
 		}
 		mygo.App.SetMenu(buildMenu(app, mygo.App.Locale()))
 		_ = mygo.App.Dock.SetIcon(appIconPNG)

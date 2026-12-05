@@ -42,6 +42,11 @@ type App struct {
 	NewWorktree    NewWorktreeModalState
 	ModelPicker    ModelPickerState
 	SimplePicker   SimplePickerState
+	LangPicker     LangPickerState
+
+	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
+	// the active UI locale changes from anywhere in the UI.
+	OnLocaleChanged func(locale string)
 
 	// Per-provider selectable models (populated with defaults + live `agy models`)
 	// and user's last-picked default model & thinking effort per provider.
@@ -66,8 +71,8 @@ type App struct {
 	// Theme override: 0 follow system, 1 light, 2 dark.
 	ThemeMode int
 
-	// LocaleOverride selects a BCP 47 language ("en" or "zh-Hans"), or "" to
-	// follow the system/window locale reported by MyGo.
+	// LocaleOverride selects a supported BCP 47 language (see i18n.Supported),
+	// or "" to follow the system/window locale reported by MyGo.
 	LocaleOverride string
 
 	// First-launch onboarding wizard state and enabled local CLI agents.
@@ -494,14 +499,21 @@ func (a *App) savePreferences() {
 	})
 }
 
+// SavePreferences persists the current user preferences to disk when configured.
+func (a *App) SavePreferences() {
+	a.savePreferences()
+}
+
 // OpenSettings toggles or opens the Arc-styled Settings page.
 func (a *App) OpenSettings() {
 	a.ShowOnboarding = false
+	a.LangPicker.Open = false
 	a.ShowSettings = true
 }
 
 // OpenOnboarding reopens the 2-step setup wizard from step 1.
 func (a *App) OpenOnboarding() {
+	a.LangPicker.Open = false
 	a.OnboardingStep = 0
 	a.ShowOnboarding = true
 }
@@ -518,16 +530,24 @@ func (a *App) NewTab() {
 	a.openBlankTab(a.focusedPane())
 }
 
-// SetLocale switches the active UI language ("en", "zh-Hans", or "" to follow
-// the OS locale) and syncs MyGo's native application locale when running live.
+// SetLocale switches the active UI language (any supported BCP 47 tag in
+// i18n.Supported, or "" to follow the OS locale) and syncs MyGo's native
+// application locale and desktop menu bar when running live.
 func (a *App) SetLocale(tag string) {
 	if tag == "" {
 		a.LocaleOverride = ""
 	} else {
 		a.LocaleOverride = i18n.Normalize(tag)
 	}
+	effective := a.LocaleOverride
 	if a.Win != nil {
 		mygo.App.SetLocale(a.LocaleOverride)
+		if effective == "" {
+			effective = mygo.App.Locale()
+		}
+	}
+	if a.OnLocaleChanged != nil {
+		a.OnLocaleChanged(i18n.Normalize(effective))
 	}
 }
 
@@ -772,13 +792,16 @@ func (a *App) View(c *ui.Context) {
 	}
 	if a.ShowSettings {
 		if !a.CommandPalette.Open && c.Shortcut(0, ui.KeyEscape) {
-			if strings.TrimSpace(a.SettingsSearch) != "" {
+			if a.LangPicker.Open {
+				a.LangPicker.Open = false
+			} else if strings.TrimSpace(a.SettingsSearch) != "" {
 				a.SettingsSearch = ""
 			} else {
 				a.closeSettings()
 			}
 		}
-		a.renderSettingsPage(c, pal)
+		settingsBounds := a.renderSettingsPage(c, pal)
+		a.renderLangPickerPopover(c, pal, settingsBounds)
 		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, ui.Rect{})
 		return
@@ -849,6 +872,7 @@ func (a *App) View(c *ui.Context) {
 		a.renderTabContextMenu(c, pal, winBounds)
 		a.renderModelPickerPopover(c, pal, winBounds)
 		a.renderSimplePickerPopover(c, pal, winBounds)
+		a.renderLangPickerPopover(c, pal, winBounds)
 		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, winBounds)
 	})
@@ -1216,7 +1240,10 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			},
 		}
 		if th.IsDemo || a.Runner == nil {
-			reply.Text = fmt.Sprintf("已在现有 Worktree（`%s`）新开 **%s** 会话。", targetBranch, displayLabel)
+			reply.Text = a.tf(c, "reply.openedInWorktree", map[string]any{
+				"branch": targetBranch,
+				"model":  displayLabel,
+			})
 			th.Status = StatusReady
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
@@ -1299,7 +1326,11 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			{
 				ID:           a.nextID("msg-a"),
 				ThinkingLive: true,
-				Text:         fmt.Sprintf("已在独立 Worktree（`%s` · `%s`）启动 **%s**，正在扫描仓库上下文…", repo.Name, branch, model.Label),
+				Text: a.tf(c, "reply.startedWorktree", map[string]any{
+					"repo":   repo.Name,
+					"branch": branch,
+					"model":  model.Label,
+				}),
 				Tools: &ToolCallGroup{
 					ID:    a.nextID("tg"),
 					Label: "Using 1 tool",

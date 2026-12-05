@@ -110,90 +110,105 @@ func (a *App) renderOnboardingSteps(c *ui.Context, pal components.Palette) {
 }
 
 func (a *App) renderOnboardingLanguageStep(c *ui.Context, pal components.Palette) {
-	detected := "English"
-	if i18n.Normalize(c.Locale()) == "zh-Hans" {
-		detected = "简体中文"
-	}
+	detected := i18n.NativeName(c.Locale())
 
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		ui.Text(c, a.t(c, "onboarding.langTitle")).FontSize(18).FontWeight(600).TextColor(pal.Text)
 		ui.Text(c, a.t(c, "onboarding.langSubtitle")).FontSize(12).TextColor(pal.TextMuted)
 	})
 
-	type langOption struct {
-		tag   string
-		title string
-		desc  string
-		badge string
-	}
-	options := []langOption{
-		{
-			tag:   "",
-			title: a.t(c, "onboarding.langSystem"),
-			desc:  a.tf(c, "onboarding.langSystemDesc", map[string]any{"detected": detected}),
-			badge: "Auto",
-		},
-		{
-			tag:   "en",
-			title: a.t(c, "onboarding.langEn"),
-			desc:  a.t(c, "onboarding.langEnDesc"),
-			badge: "en",
-		},
-		{
-			tag:   "zh-Hans",
-			title: a.t(c, "onboarding.langZhHans"),
-			desc:  a.t(c, "onboarding.langZhHansDesc"),
-			badge: "zh-Hans",
-		},
+	renderRadio := func(selected bool) {
+		radio := ui.Box(c).Size(16, 16).Radius(components.RadiusPill).Center().Shrink(0)
+		if selected {
+			radio.Background(pal.PrimaryBg).Children(func() {
+				ui.Box(c).Size(5, 5).Radius(components.RadiusPill).Background(pal.PrimaryText)
+			})
+		} else {
+			radio.Border(1.5, pal.BorderStrong)
+		}
 	}
 
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		for _, opt := range options {
-			selected := a.LocaleOverride == opt.tag
-			card := ui.ButtonBase(c.Key("ob-lang-"+opt.badge)).
-				FillWidth().
-				Padding(13, 15).
-				Radius(14).
-				Justify(ui.SpaceBetween).
-				AlignItems(ui.Center).
-				Gap(12).
-				Cursor(ui.CursorPointer).
-				Label(opt.title)
-			if selected {
-				card.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
-			} else {
-				card.Background(pal.Surface).Border(1, pal.Border)
-				if card.Hovered() {
-					card.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
-				}
-			}
-			card.Transition(components.HoverTransition)
-			components.ApplyPressScale(card, 0.985)
-			card.Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, opt.title).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
-						ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
-							ui.Text(c, opt.badge).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
-						})
-					})
-					ui.Text(c, opt.desc).FontSize(12).TextColor(pal.TextMuted)
-				})
-
-				// Tactile radio indicator.
-				radio := ui.Box(c).Size(18, 18).Radius(components.RadiusPill).Center().Shrink(0)
-				if selected {
-					radio.Background(pal.PrimaryBg).Children(func() {
-						ui.Box(c).Size(6, 6).Radius(components.RadiusPill).Background(pal.PrimaryText)
-					})
-				} else {
-					radio.Border(1.5, pal.BorderStrong)
-				}
-			})
-			if card.Clicked() {
-				a.SetLocale(opt.tag)
+		// Full-width "Follow System" option.
+		sysSelected := a.LocaleOverride == ""
+		sysTitle := a.t(c, "onboarding.langSystem")
+		sysCard := ui.ButtonBase(c.Key("ob-lang-Auto")).
+			FillWidth().
+			Padding(11, 14).
+			Radius(13).
+			Justify(ui.SpaceBetween).
+			AlignItems(ui.Center).
+			Gap(12).
+			Cursor(ui.CursorPointer).
+			Label(sysTitle)
+		if sysSelected {
+			sysCard.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
+		} else {
+			sysCard.Background(pal.Surface).Border(1, pal.Border)
+			if sysCard.Hovered() {
+				sysCard.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
 			}
 		}
+		sysCard.Transition(components.HoverTransition)
+		components.ApplyPressScale(sysCard, 0.985)
+		sysCard.Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, sysTitle).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
+					ui.Box(c).Padding(1, 6).Radius(components.RadiusPill).Background(pal.Background).Border(1, pal.BorderSubtle).Children(func() {
+						ui.Text(c, "Auto").Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+					})
+				})
+				ui.Text(c, a.tf(c, "onboarding.langSystemDesc", map[string]any{"detected": detected})).FontSize(12).TextColor(pal.TextMuted)
+			})
+			renderRadio(sysSelected)
+		})
+		if sysCard.Clicked() {
+			a.SetLocale("")
+		}
+
+		// Compact 2-column grid of all bundled display languages.
+		locales := i18n.AllLocales()
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			for i := 0; i < len(locales); i += 2 {
+				ui.Row(c).FillWidth().Gap(8).Children(func() {
+					for j := i; j < i+2 && j < len(locales); j++ {
+						loc := locales[j]
+						selected := a.LocaleOverride == loc.Tag
+						card := ui.ButtonBase(c.Key("ob-lang-"+loc.Tag)).
+							Grow(1).
+							MinWidth(0).
+							Padding(10, 12).
+							Radius(12).
+							Justify(ui.SpaceBetween).
+							AlignItems(ui.Center).
+							Gap(8).
+							Cursor(ui.CursorPointer).
+							Label(loc.NativeName)
+						if selected {
+							card.Background(pal.SurfaceMuted).Border(1.5, pal.Text)
+						} else {
+							card.Background(pal.Surface).Border(1, pal.Border)
+							if card.Hovered() {
+								card.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
+							}
+						}
+						card.Transition(components.HoverTransition)
+						components.ApplyPressScale(card, 0.985)
+						card.Children(func() {
+							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+								ui.Text(c, loc.NativeName).FontSize(13).FontWeight(600).TextColor(pal.Text).SingleLine()
+								ui.Text(c, loc.Tag).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+							})
+							renderRadio(selected)
+						})
+						if card.Clicked() {
+							a.SetLocale(loc.Tag)
+						}
+					}
+				})
+			}
+		})
 	})
 
 	ui.Row(c).FillWidth().Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {

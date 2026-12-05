@@ -5,9 +5,17 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/components"
+	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/ui"
 )
+
+// LangPickerState tracks the floating multi-language selector popover shared by
+// the top-bar language trigger and Settings -> General -> Language.
+type LangPickerState struct {
+	Open   bool
+	Anchor ui.Rect
+}
 
 const (
 	tabMenuWidth    float32 = 268
@@ -774,4 +782,116 @@ func shortEffortPillLabel(level, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+// renderLangPickerPopover draws the floating multi-language menu anchored below
+// either the top-bar language button or Settings -> General -> Language.
+func (a *App) renderLangPickerPopover(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
+	if !a.LangPicker.Open {
+		return
+	}
+	if c.Shortcut(0, ui.KeyEscape) {
+		a.LangPicker.Open = false
+		return
+	}
+
+	const cardW float32 = 224
+	const estH float32 = 348
+	anchor := a.LangPicker.Anchor
+	// Right-align to the trigger when near the right edge (top bar), otherwise left-align.
+	rawX := anchor.X
+	if anchor.W > 0 && winBounds.W > 0 && anchor.X+cardW+12 > winBounds.W {
+		rawX = anchor.X + anchor.W - cardW
+	}
+	rawY := anchor.Y + anchor.H + 6
+	if rawY < 12 {
+		rawY = 46
+	}
+	px, py := components.ClampPosition(rawX, rawY, cardW, estH, 12, winBounds)
+
+	ui.Overlay(c, func() {
+		if components.MenuBackdrop(c, "lang-picker-backdrop", 115) {
+			a.LangPicker.Open = false
+			return
+		}
+
+		components.MenuCard(c, pal, "lang-picker-card", px, py, cardW, 116).Children(func() {
+			// Follow System option.
+			sysSelected := a.LocaleOverride == ""
+			sysLabel := a.t(c, "settings.general.langAuto")
+			sysRow := ui.ButtonBase(c.Key("lang-opt-system")).
+				FillWidth().
+				Padding(7, 10).
+				Radius(9).
+				Justify(ui.SpaceBetween).
+				AlignItems(ui.Center).
+				Gap(8).
+				Cursor(ui.CursorPointer).
+				Label(sysLabel)
+			if sysSelected {
+				sysRow.Background(pal.SurfaceMuted)
+			} else if sysRow.Hovered() {
+				sysRow.Background(pal.SurfaceHover)
+			}
+			sysRow.Transition(components.HoverTransition)
+			sysRow.Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+					weight := 400
+					if sysSelected {
+						weight = 600
+					}
+					ui.Text(c, sysLabel).FontSize(13).FontWeight(weight).TextColor(pal.Text).SingleLine()
+					ui.Text(c, i18n.ShortLabel(c.Locale())).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+				})
+				if sysSelected {
+					ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
+				}
+			})
+			if sysRow.Clicked() {
+				a.SetLocale("")
+				a.savePreferences()
+				a.LangPicker.Open = false
+			}
+
+			components.MenuDivider(c, pal)
+
+			for _, loc := range i18n.AllLocales() {
+				item := loc
+				selected := a.LocaleOverride == item.Tag
+				row := ui.ButtonBase(c.Key("lang-opt-"+item.Tag)).
+					FillWidth().
+					Padding(7, 10).
+					Radius(9).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(8).
+					Cursor(ui.CursorPointer).
+					Label(item.NativeName)
+				if selected {
+					row.Background(pal.SurfaceMuted)
+				} else if row.Hovered() {
+					row.Background(pal.SurfaceHover)
+				}
+				row.Transition(components.HoverTransition)
+				row.Children(func() {
+					weight := 400
+					if selected {
+						weight = 600
+					}
+					ui.Text(c, item.NativeName).FontSize(13).FontWeight(weight).TextColor(pal.Text).SingleLine()
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Text(c, item.Tag).Font(components.MonoFont).FontSize(10).TextColor(pal.TextMuted).SingleLine()
+						if selected {
+							ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
+						}
+					})
+				})
+				if row.Clicked() {
+					a.SetLocale(item.Tag)
+					a.savePreferences()
+					a.LangPicker.Open = false
+				}
+			}
+		})
+	})
 }

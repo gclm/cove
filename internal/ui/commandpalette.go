@@ -33,6 +33,7 @@ type paletteItem struct {
 func (a *App) OpenCommandPalette() {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
+	a.LangPicker.Open = false
 	a.SimplePicker.Open = false
 	a.CommandPalette.Open = true
 	a.CommandPalette.Query = ""

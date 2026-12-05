@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"cove/internal/components"
+	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -18,13 +19,14 @@ const (
 
 func (a *App) closeSettings() {
 	a.ShowSettings = false
+	a.LangPicker.Open = false
 	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
 		a.Win.SetTitle(strings.TrimSpace(a.WorkspaceName))
 	}
 	a.savePreferences()
 }
 
-func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
+func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) ui.Rect {
 	focusSearch := false
 
 	bar := c.TitleBar()
@@ -37,7 +39,9 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
 	// Full-height split layout matching native macOS System Settings & Cove's
 	// main workspace: the left navigation rail extends seamlessly behind the
 	// traffic lights while the right content pane stays open and borderless.
-	ui.Row(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).AlignItems(ui.Stretch).Children(func() {
+	root := ui.Row(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).AlignItems(ui.Stretch)
+	winBounds := root.Bounds()
+	root.Children(func() {
 		// Left navigation sidebar (full window height, seamless under traffic lights).
 		ui.Column(c).
 			Width(240).
@@ -183,6 +187,7 @@ func (a *App) renderSettingsPage(c *ui.Context, pal components.Palette) {
 			})
 		})
 	})
+	return winBounds
 }
 
 func matchesQuery(q string, fields ...string) bool {
@@ -211,7 +216,7 @@ func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q str
 	obTitle, obDesc := a.t(c, "settings.general.setupGuide"), a.t(c, "settings.general.setupGuideDesc")
 
 	showName := matchesQuery(q, nameTitle, nameDesc)
-	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "language")
+	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
 	if !showName && !showLang && !showEd && !showOb {
@@ -237,29 +242,35 @@ func (a *App) renderSettingsGeneral(c *ui.Context, pal components.Palette, q str
 
 		if showLang {
 			components.SettingRow(c, pal, langTitle, langDesc, func() {
-				langIdx := 0
-				switch a.LocaleOverride {
-				case "en":
-					langIdx = 1
-				case "zh-Hans":
-					langIdx = 2
+				curLabel := a.t(c, "settings.general.langAuto") + " (" + i18n.NativeName(c.Locale()) + ")"
+				if a.LocaleOverride != "" {
+					curLabel = i18n.NativeName(a.LocaleOverride)
 				}
-				prev := langIdx
-				components.Segmented(c, pal, &langIdx, false,
-					a.t(c, "settings.general.langAuto"),
-					"English",
-					"简体中文",
-				)
-				if langIdx != prev {
-					switch langIdx {
-					case 1:
-						a.SetLocale("en")
-					case 2:
-						a.SetLocale("zh-Hans")
-					default:
-						a.SetLocale("")
-					}
-					a.savePreferences()
+				langTrig := ui.ButtonBase(c.Key("set-lang-trig")).
+					MinWidth(188).
+					Padding(7, 11).
+					Radius(components.RadiusControl).
+					Background(pal.Surface).
+					Border(1, pal.Border).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(10).
+					Cursor(ui.CursorPointer).
+					Label(langTitle + " " + curLabel)
+				if a.LangPicker.Open {
+					langTrig.BorderColor(pal.BorderStrong)
+				} else if langTrig.Hovered() {
+					langTrig.Background(pal.SurfaceHover)
+				}
+				langTrig.Transition(components.HoverTransition)
+				components.ApplyPressScale(langTrig, 0.985)
+				langTrig.Children(func() {
+					ui.Text(c, curLabel).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+					ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted)
+				})
+				if langTrig.Clicked() {
+					a.LangPicker.Anchor = langTrig.Bounds()
+					a.LangPicker.Open = !a.LangPicker.Open
 				}
 			})
 		}

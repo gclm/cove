@@ -63,17 +63,42 @@ func TestInitialMultiTabRenderLightAndDark(t *testing.T) {
 func TestLiveLanguageToggle(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 
-	// Starts in English: clicking "Switch language" switches to zh-Hans.
+	// Starts in English: clicking "Switch language" opens the 8-language popover.
 	if err := tester.Click("Switch language"); err != nil {
 		t.Fatalf("click Switch language: %v", err)
 	}
-	if app.LocaleOverride != "zh-Hans" {
-		t.Fatalf("expected LocaleOverride zh-Hans, got %q", app.LocaleOverride)
+	if !app.LangPicker.Open {
+		t.Fatalf("expected LangPicker.Open true after clicking Switch language")
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-lang-picker-en.png"), tester.Image())
 	}
 
-	// Now labels are in Chinese: clicking "切换语言" toggles back to en.
+	if err := tester.Click("简体中文"); err != nil {
+		t.Fatalf("pick 简体中文 from language popover: %v", err)
+	}
+	if app.LocaleOverride != "zh-Hans" || app.LangPicker.Open {
+		t.Fatalf("expected LocaleOverride zh-Hans and picker closed, got locale=%q open=%v", app.LocaleOverride, app.LangPicker.Open)
+	}
+
+	// Now labels are in Chinese: open popover again and switch to Japanese.
 	if err := tester.Click("切换语言"); err != nil {
 		t.Fatalf("click 切换语言: %v", err)
+	}
+	if err := tester.Click("日本語"); err != nil {
+		t.Fatalf("pick 日本語 from language popover: %v", err)
+	}
+	if app.LocaleOverride != "ja" {
+		t.Fatalf("expected LocaleOverride ja, got %q", app.LocaleOverride)
+	}
+
+	// Now labels are in Japanese: switch back to English.
+	if err := tester.Click("言語を切り替え"); err != nil {
+		t.Fatalf("click 言語を切り替え: %v", err)
+	}
+	if err := tester.Click("English"); err != nil {
+		t.Fatalf("pick English from language popover: %v", err)
 	}
 	if app.LocaleOverride != "en" {
 		t.Fatalf("expected LocaleOverride en, got %q", app.LocaleOverride)
@@ -348,7 +373,13 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "cove-onboarding-step1-zh.png"), tester.Image())
 	}
 
-	// Switch explicitly to English on Step 1 and verify live UI update.
+	// Switch explicitly to Japanese and English on Step 1 and verify live UI update.
+	if err := tester.Click("日本語"); err != nil {
+		t.Fatalf("click 日本語 option: %v", err)
+	}
+	if app.LocaleOverride != "ja" {
+		t.Fatalf("expected LocaleOverride ja, got %q", app.LocaleOverride)
+	}
 	if err := tester.Click("English"); err != nil {
 		t.Fatalf("click English option: %v", err)
 	}
@@ -457,17 +488,25 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
-	// Switch to Chinese and render screenshot of localized Settings page.
+	// Switch to Chinese via the Settings language dropdown and render screenshots.
 	if err := tester.Click("General"); err != nil {
 		t.Fatalf("click General nav: %v", err)
 	}
+	if err := tester.Click("Language System (English)"); err != nil {
+		t.Fatalf("open Settings language dropdown: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-settings-lang-picker.png"), tester.Image())
+	}
 	if err := tester.Click("简体中文"); err != nil {
-		t.Fatalf("click 简体中文 segment: %v", err)
+		t.Fatalf("click 简体中文 option: %v", err)
 	}
 	app.ThemeMode = 1
 	if err := tester.Click("浅色"); err != nil {
 		t.Fatalf("click 浅色 to re-render: %v", err)
 	}
+	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-settings-light-zh.png"), tester.Image())
 	}
@@ -920,7 +959,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 	if err := tester.Click("2 个智能体"); err == nil {
 		t.Fatalf("expected redundant secondary '2 个智能体' collapse row to be removed")
 	}
-	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("click worktree chevron to collapse: %v", err)
 	}
 	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
@@ -932,7 +971,7 @@ func TestSidebarNestedWorktreeSessionsAndCollapse(t *testing.T) {
 	}
 
 	// Clicking the worktree chevron again expands all nested sessions back.
-	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("click worktree chevron to re-expand: %v", err)
 	}
 	if app.WorktreeCardCollapsed[wtKey] {
@@ -1311,13 +1350,13 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 
 	// Clicking a worktree card chevron collapses that single worktree card to 1 line.
 	wtKey := normalizeWorktreeKey("repo-1", "~/code/api-server/.worktrees/api-rate-limit", "feat/api-rate-limit")
-	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("collapse worktree card: %v", err)
 	}
 	if !app.WorktreeCardCollapsed[wtKey] {
 		t.Fatalf("expected worktree card %q collapsed", wtKey)
 	}
-	if err := tester.Click("折叠工作树 api-rate-limit"); err != nil {
+	if err := tester.Click("展开或折叠 Worktree api-rate-limit"); err != nil {
 		t.Fatalf("expand worktree card: %v", err)
 	}
 	if app.WorktreeCardCollapsed[wtKey] {
@@ -1327,16 +1366,16 @@ func TestSidebarRepoCollapseAndExpand(t *testing.T) {
 	// Clicking the sidebar toggle collapses the entire left workspace panel and clears traffic lights.
 	tester.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
 	tester.SetLocale("zh-Hans")
-	if err := tester.Click("折叠侧边栏"); err != nil {
+	if err := tester.Click("切换侧边栏"); err != nil {
 		t.Fatalf("collapse sidebar panel: %v", err)
 	}
 	if !app.SidebarHidden {
-		t.Fatalf("expected SidebarHidden=true after clicking 折叠侧边栏")
+		t.Fatalf("expected SidebarHidden=true after clicking 切换侧边栏")
 	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-sidebar-hidden-zh.png"), tester.Image())
 	}
-	if err := tester.Click("折叠侧边栏"); err != nil {
+	if err := tester.Click("切换侧边栏"); err != nil {
 		t.Fatalf("expand sidebar panel: %v", err)
 	}
 	if app.SidebarHidden {
@@ -1393,7 +1432,7 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	}
 
 	// Open the Orca-style Agent selector, pick Antigravity -> Gemini 4 Neon -> XHigh.
-	if err := tester.Click("代理 Claude"); err != nil {
+	if err := tester.Click("Agent Claude"); err != nil {
 		t.Fatalf("open agent selector: %v", err)
 	}
 	if err := tester.Click("Antigravity"); err != nil {
@@ -1418,8 +1457,8 @@ func TestRepoNewWorktreeModalAndNavHistory(t *testing.T) {
 	}
 
 	// Leave branch blank -> creates a clean codename branch under repo-2 with Antigravity Gemini 4 Neon XHigh.
-	if err := tester.Click("以聊天方式打开"); err != nil {
-		t.Fatalf("click 以聊天方式打开: %v", err)
+	if err := tester.Click("以对话方式打开"); err != nil {
+		t.Fatalf("click 以对话方式打开: %v", err)
 	}
 	if app.NewWorktree.Open || len(app.Threads) != before+1 {
 		t.Fatalf("expected 1 new worktree thread created, got %d", len(app.Threads))
@@ -2002,6 +2041,35 @@ func TestArcUIInteractionsCommandPaletteCopyConfirmAndApprovalKey(t *testing.T) 
 	tester.Key(ui.Cmd, ui.KeyEnter)
 	if pending.State != ApprovalApproved {
 		t.Fatalf("expected Cmd+Enter shortcut to approve pending ApprovalCard, got state=%v", pending.State)
+	}
+}
+
+func TestEmptyThreadCanvasDisplaysAndFillsComposer(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	th := app.activeThread()
+	th.Messages = nil
+	tester.Frame()
+	tester.Advance(220 * time.Millisecond)
+
+	if !tester.HasText("在 api-rate-limit 开始对话") {
+		t.Fatalf("expected empty worktree canvas heading to be visible")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-empty-thread-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-empty-thread-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		tester.Frame()
+	}
+
+	wantPrompt := "了解这个项目的架构、目录结构和核心入口"
+	if err := tester.Click(wantPrompt); err != nil {
+		t.Fatalf("click quick-start prompt card: %v", err)
+	}
+	if got := app.activeTab().ComposerInput; got != wantPrompt {
+		t.Fatalf("expected ComposerInput %q after clicking quick prompt, got %q", wantPrompt, got)
 	}
 }
 

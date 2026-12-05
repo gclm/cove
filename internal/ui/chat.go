@@ -53,16 +53,20 @@ func (a *App) renderChatPane(c *ui.Context, pal components.Palette, pane *ChatPa
 		scrollWrap := ui.Box(c).Grow(1).FillWidth()
 		wrapBounds := scrollWrap.Bounds()
 		scrollWrap.Children(func() {
-			ui.Scroll(c.Key("scroll-"+tab.ID)).TrackScroll(&tab.ChatScroll).Fill().Padding(18, 22).Children(func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Column(c).FillWidth().MaxWidth(740).Gap(20).Padding(0, 0, 14, 0).Children(func() {
-						for i, msg := range t.Messages {
-							isLast := i == len(t.Messages)-1
-							a.renderMessage(c, pal, pane, tab, t, msg, isLast)
-						}
+			if len(t.Messages) == 0 {
+				a.renderEmptyThreadCanvas(c, pal, pane, tab, t)
+			} else {
+				ui.Scroll(c.Key("scroll-"+tab.ID)).TrackScroll(&tab.ChatScroll).Fill().Padding(18, 22).Children(func() {
+					ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+						ui.Column(c).FillWidth().MaxWidth(740).Gap(20).Padding(0, 0, 14, 0).Children(func() {
+							for i, msg := range t.Messages {
+								isLast := i == len(t.Messages)-1
+								a.renderMessage(c, pal, pane, tab, t, msg, isLast)
+							}
+						})
 					})
 				})
-			})
+			}
 
 			if tab.ChatScroll.MaxY > 40 && tab.ChatScroll.Y < tab.ChatScroll.MaxY-48 {
 				jump := ui.ButtonBase(c.Key("jump-bottom-"+tab.ID)).
@@ -189,17 +193,22 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 						a.toggleSplitPane()
 					}
 
-					// Compact live language switcher ("EN" / "中文").
+					// Compact live language switcher popover ("EN", "中文", "日本語", …).
 					langBtn := ui.ButtonBase(c.Key("toggle-lang")).
 						Height(28).
 						Padding(0, 8).
 						Radius(8).
-						Center().
+						Gap(4).
+						AlignItems(ui.Center).
+						Justify(ui.Center).
 						Cursor(ui.CursorPointer).
 						Shrink(0).
 						Label(a.t(c, "tab.toggleLangLabel"))
 					langFg := pal.TextMuted
-					if langBtn.Hovered() {
+					if a.LangPicker.Open {
+						langBtn.Background(pal.SurfaceActive)
+						langFg = pal.Text
+					} else if langBtn.Hovered() {
 						langBtn.Background(pal.SurfaceHover)
 						langFg = pal.Text
 					}
@@ -207,9 +216,14 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 					components.ApplyPressScale(langBtn, 0.94)
 					langBtn.Children(func() {
 						ui.Text(c, i18n.ShortLabel(a.lang(c))).FontSize(11).FontWeight(500).TextColor(langFg).SingleLine()
+						ui.Icon(c, icons.chevronD).FontSize(10).TextColor(langFg)
 					})
 					if langBtn.Clicked() {
-						a.toggleLocale(c)
+						a.TabMenu.Open = false
+						a.ModelPicker.Open = false
+						a.SimplePicker.Open = false
+						a.LangPicker.Anchor = langBtn.Bounds()
+						a.LangPicker.Open = !a.LangPicker.Open
 					}
 
 					themeIcon := icons.moon
@@ -782,6 +796,158 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 					})
 				})
 			})
+		})
+	})
+}
+
+func (a *App) renderEmptyThreadCanvas(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
+	agentName := strings.TrimSpace(t.ModelLabel)
+	if agentName == "" {
+		switch t.Provider {
+		case ProviderAntigravity:
+			agentName = "Antigravity"
+		case ProviderCodex:
+			agentName = "Codex"
+		default:
+			agentName = "Claude"
+		}
+	}
+	repoName := ""
+	if r := a.repoByID(t.RepoID); r != nil {
+		repoName = r.Name
+	}
+
+	ui.Scroll(c.Key("empty-thread-"+tab.ID)).Fill().Padding(24, 22).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).
+				FillWidth().
+				MaxWidth(580).
+				Gap(18).
+				Padding(52, 0, 16, 0).
+				AlignItems(ui.Center).
+				Transition(components.DisclosureTransition).
+				Children(func() {
+					// Focal rounded provider emblem.
+					ui.Box(c).
+						Size(48, 48).
+						Radius(14).
+						Background(pal.SurfaceMuted).
+						Border(1, pal.BorderSubtle).
+						Shadow(0, 1, 2, 0, pal.ShadowSoft).
+						Center().
+						Children(func() {
+							renderProviderIcon(c, t.Provider, 22, pal)
+						})
+
+					// Title, worktree context badge, and subtitle.
+					ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, a.tf(c, "chat.emptyTitle", map[string]any{"branch": t.shortBranch()})).
+							FontSize(17).
+							FontWeight(500).
+							TextColor(pal.Text)
+
+						if repoName != "" {
+							ui.Row(c).
+								Padding(3, 10).
+								Gap(6).
+								Radius(components.RadiusPill).
+								Background(pal.SurfaceMuted).
+								Border(1, pal.BorderSubtle).
+								AlignItems(ui.Center).
+								Children(func() {
+									ui.Icon(c, icons.folder).FontSize(11).TextColor(pal.TextMuted)
+									ui.Text(c, repoName).Font(components.MonoFont).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+									ui.Text(c, "·").FontSize(11).TextColor(pal.TextMuted).SingleLine()
+									ui.Text(c, agentName).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
+								})
+						}
+
+						if t.WorktreeCreating {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
+								ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+								ui.Text(c, a.tf(c, "chat.emptyCreating", map[string]any{"branch": t.Branch})).
+									FontSize(12).
+									TextColor(pal.TextMuted).
+									Opacity(components.LivePulseOpacity(c))
+							})
+						} else {
+							ui.Text(c, a.tf(c, "chat.emptySubtitle", map[string]any{"agent": agentName})).
+								FontSize(12).
+								TextColor(pal.TextMuted)
+						}
+					})
+
+					// 2x2 quick-start prompt cards tailored to a freshly opened worktree.
+					type quickPrompt struct {
+						icon *ui.SVG
+						text string
+					}
+					prompts := []quickPrompt{
+						{icons.search, a.t(c, "chat.emptyPrompt1")},
+						{icons.branch, a.t(c, "chat.emptyPrompt2")},
+						{icons.terminal, a.t(c, "chat.emptyPrompt3")},
+						{icons.edit, a.t(c, "chat.emptyPrompt4")},
+					}
+					ui.Column(c).FillWidth().Gap(8).Padding(6, 0, 0, 0).Children(func() {
+						for i := 0; i < len(prompts); i += 2 {
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								for j := i; j < i+2 && j < len(prompts); j++ {
+									p := prompts[j]
+									btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-empty-sug-%d", tab.ID, j))).
+										Grow(1).
+										MinWidth(0).
+										Padding(10, 12).
+										Radius(12).
+										Background(pal.Surface).
+										Border(1, pal.Border).
+										Shadow(0, 1, 2, 0, pal.ShadowSoft).
+										Gap(8).
+										AlignItems(ui.Center).
+										Justify(ui.Start).
+										Cursor(ui.CursorPointer).
+										Label(p.text).
+										Transition(components.HoverTransition)
+									if btn.Hovered() {
+										btn.Background(pal.SurfaceMuted).BorderColor(pal.BorderStrong)
+									}
+									components.ApplyPressScale(btn, 0.985)
+									btn.Children(func() {
+										ui.Icon(c, p.icon).FontSize(12).TextColor(pal.TextMuted).Shrink(0)
+										ui.Text(c, p.text).
+											FontSize(12).
+											TextColor(pal.TextSecondary).
+											SingleLine().
+											Grow(1).
+											MinWidth(0)
+									})
+									if btn.Clicked() {
+										a.focusPane(pane)
+										tab.ComposerInput = p.text
+									}
+								}
+							})
+						}
+					})
+
+					// Subtle keyboard-shortcut footer matching Arc UI keycap language.
+					ui.Row(c).Gap(14).Padding(4, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+						hints := []struct {
+							key string
+							lbl string
+						}{
+							{"⌘K", a.t(c, "chat.emptyHintCmdK")},
+							{"⌃`", a.t(c, "chat.emptyHintTerm")},
+							{"⌘D", a.t(c, "chat.emptyHintDiff")},
+							{"⌘↵", a.t(c, "chat.emptyHintNewline")},
+						}
+						for _, h := range hints {
+							ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+								components.Keycap(c, pal, h.key, false)
+								ui.Text(c, h.lbl).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+							})
+						}
+					})
+				})
 		})
 	})
 }
