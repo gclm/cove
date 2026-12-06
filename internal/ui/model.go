@@ -114,13 +114,40 @@ type ReasoningBlock struct {
 // ToolCallItem is one tool execution row inside a grouped ToolCallGroup.
 type ToolCallItem struct {
 	ID       string
-	Kind     string // "reasoning", "file", "search", "edit", "command"
+	ParentID string
+	Kind     string // "reasoning", "file", "search", "edit", "command", "subagent", "status"
 	Label    string
 	Meta     string
+	Approval string // "", "approved", "denied"
 	Running  bool
+	Failed   bool
 	Detail   string
 	ExitCode *int
 	Open     bool
+}
+
+// PlanStep is one item in a turn's live task / plan checklist.
+type PlanStep struct {
+	Title  string
+	Status string // "pending", "in_progress", "done", "failed", "skipped"
+}
+
+// MessageUsage stores token accounting and optional USD cost for an assistant turn.
+type MessageUsage struct {
+	InputTokens    int
+	OutputTokens   int
+	CachedTokens   int
+	ThinkingTokens int
+	TotalTokens    int
+	CostUSD        float64
+}
+
+// PRBadge summarizes a newly created pull request detected from a turn's tool output.
+type PRBadge struct {
+	Repo   string
+	Number string
+	Title  string
+	URL    string
 }
 
 // ToolCallGroup mirrors Arc UI's grouped collapsible Tool call card.
@@ -131,14 +158,13 @@ type ToolCallGroup struct {
 	Items []*ToolCallItem
 }
 
-// InlineDiffBlock attaches a multi-file review card directly to an assistant turn.
-// When Paths is non-empty, the card scopes its tabs strictly to the files changed
-// during this specific turn rather than unrelated pre-existing worktree edits.
+// InlineDiffBlock attaches a multi-file diff preview card directly to an
+// assistant turn. When Paths is non-empty, the card scopes its tabs strictly
+// to the files changed during this specific turn rather than unrelated
+// pre-existing worktree edits.
 type InlineDiffBlock struct {
-	Note     string
-	Approved bool
-	Active   int
-	Paths    []string
+	Active int
+	Paths  []string
 }
 
 // ApprovalState tracks whether an inline permission gate is still pending.
@@ -160,6 +186,7 @@ type ApprovalParam struct {
 type ApprovalCard struct {
 	ID             string
 	HookApprovalID string
+	ToolID         string
 	Risk           string // "high", "medium", "low"
 	Headline       string
 	Note           string
@@ -172,14 +199,20 @@ type Message struct {
 	ID                string
 	IsUser            bool
 	Text              string
+	Attachments       []Attachment
 	ThinkingLive      bool
 	WorkOpen          bool   // Expands the outer "Worked for Xs" work-log section after completion
 	WorkLiveCollapsed bool   // Tracks explicit user collapse while ThinkingLive is true without mutating post-turn default
 	WorkDuration      string // Elapsed duration displayed in the work-log header
 	Reasoning         *ReasoningBlock
 	Tools             *ToolCallGroup
+	PlanSteps         []PlanStep
+	PlanOpen          bool
+	Usage             *MessageUsage
 	InlineDiff        *InlineDiffBlock
+	CreatedPR         *PRBadge
 	Approval          *ApprovalCard
+	textNeedsBreak    bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
 }
 
 // Thread maps 1:1 to a Git worktree + agent conversation + optional native terminal.
@@ -402,9 +435,7 @@ func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
 							{ID: "tc-4", Kind: "edit", Label: "Edited internal/api/routes.go", Meta: "0.6s", Detail: "Wrapped mux with middleware.RateLimit(store)."},
 						},
 					},
-					InlineDiff: &InlineDiffBlock{
-						Note: "Nothing is merged until you approve.",
-					},
+					InlineDiff: &InlineDiffBlock{},
 					Approval: &ApprovalCard{
 						ID:       "ap-1",
 						Risk:     "high",

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -300,6 +301,7 @@ func (a *App) addLocalRepoDialog(c *ui.Context) {
 			a.syncRealRepoAsync(repo)
 			tab := a.openBlankTab(a.focusedPane())
 			tab.NewRepoIdx = a.repoIndexByID(repo.ID)
+			tab.NewBranchIdx = a.preferredBranchIndex(repo)
 		})
 	}()
 }
@@ -457,6 +459,10 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 // startRealWorktreeAndAgent creates an isolated Git worktree in the background
 // and immediately launches the selected CLI agent inside it.
 func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, prompt string) {
+	a.startRealWorktreeAndAgentWithImages(repo, th, msg, prompt, nil)
+}
+
+func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
 	runSetup := a.RunSetupScript
 	go func() {
 		finalBranch, finalWt, logs, err := git.CreateWorktree(
@@ -479,13 +485,17 @@ func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, pro
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
 			a.savePreferences()
-			a.launchAgentTurn(th, msg, prompt)
+			a.launchAgentTurnWithImages(th, msg, prompt, images)
 		})
 	}()
 }
 
 // launchAgentTurn starts a streaming CLI turn for th and updates msg live.
 func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
+	a.launchAgentTurnWithImages(th, msg, prompt, nil)
+}
+
+func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string) {
 	if a.Runner == nil {
 		return
 	}
@@ -506,6 +516,7 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 		Provider:     agent.Provider(th.Provider),
 		WorktreePath: wtPath,
 		Prompt:       prompt,
+		Images:       images,
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
@@ -533,7 +544,7 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 	finishTurn := func() {
 		closeOnce.Do(func() { close(turnDone) })
 	}
-	wrapperHandle := agent.NewRunHandle(func() {
+	wrapperHandle := agent.NewInteractiveRunHandle(func() {
 		handleMu.Lock()
 		cancelled = true
 		ch := childHandle
@@ -542,7 +553,15 @@ func (a *App) launchAgentTurn(th *Thread, msg *Message, prompt string) {
 		if ch != nil {
 			ch.Cancel()
 		}
-	}, turnDone)
+	}, turnDone, func(approvalID string, decision agent.ApprovalDecision) bool {
+		handleMu.Lock()
+		ch := childHandle
+		handleMu.Unlock()
+		if ch != nil {
+			return ch.ResolveApproval(approvalID, decision)
+		}
+		return false
+	})
 	th.RunHandle = wrapperHandle
 
 	go func() {
@@ -619,7 +638,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			msg.Reasoning = &ReasoningBlock{
 				ID:       a.nextID("rs"),
 				Duration: "1s",
-				Open:     true,
+				Open:     false,
 			}
 		}
 		// Coalesce streaming thinking chunks cleanly while preserving distinct
@@ -632,11 +651,9 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		}
 		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" {
 			last := msg.Tools.Items[n-1]
-			if last.Detail != "" && !strings.HasSuffix(last.Detail, "\n") && len(ev.Text) > 24 && !strings.HasPrefix(ev.Text, " ") {
-				last.Detail += "\n\n" + ev.Text
-			} else {
-				last.Detail += ev.Text
-			}
+			// Always concatenate contiguous streaming thinking chunks verbatim;
+			// separate reasoning phases after tool calls create a new item below.
+			last.Detail += ev.Text
 			if len(msg.Reasoning.Steps) > 0 {
 				msg.Reasoning.Steps[len(msg.Reasoning.Steps)-1] = last.Detail
 			} else {
@@ -648,9 +665,12 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 				Kind:   "reasoning",
 				Label:  "Reasoning",
 				Detail: ev.Text,
-				Open:   true,
+				Open:   false,
 			})
 			msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
+		}
+		if strings.TrimSpace(msg.Text) != "" {
+			msg.textNeedsBreak = true
 		}
 		if !th.StartedAt.IsZero() {
 			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
@@ -661,13 +681,20 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		if ev.Text == "" {
 			return
 		}
-		if msg.Text != "" && !strings.HasSuffix(msg.Text, "\n") && !strings.HasPrefix(ev.Text, "\n") && len(ev.Text) > 24 {
+		// Never split contiguous streaming chunks with length heuristics (which
+		// breaks inline Markdown like **bold** and `code`); insert a paragraph
+		// break only when a tool/reasoning phase separated two distinct text blocks.
+		if msg.textNeedsBreak && msg.Text != "" && !strings.HasSuffix(msg.Text, "\n") && !strings.HasPrefix(ev.Text, "\n") {
 			msg.Text += "\n\n" + ev.Text
 		} else {
 			msg.Text += ev.Text
 		}
+		msg.textNeedsBreak = false
 
 	case agent.EventToolStart:
+		if strings.TrimSpace(msg.Text) != "" {
+			msg.textNeedsBreak = true
+		}
 		if msg.Tools == nil {
 			msg.Tools = &ToolCallGroup{
 				ID:   a.nextID("tg"),
@@ -687,14 +714,38 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			lbl = "Tool call"
 		}
 		msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
-			ID:      id,
-			Kind:    kind,
-			Label:   lbl,
-			Meta:    "running",
-			Running: true,
-			Detail:  ev.ToolDetail,
+			ID:       id,
+			ParentID: ev.ToolParentID,
+			Kind:     kind,
+			Label:    lbl,
+			Meta:     "running",
+			Running:  true,
+			Detail:   ev.ToolDetail,
 		})
 		updateToolGroupLabel(msg.Tools)
+
+	case agent.EventToolUpdate:
+		if msg.Tools != nil {
+			var target *ToolCallItem
+			for i := len(msg.Tools.Items) - 1; i >= 0; i-- {
+				it := msg.Tools.Items[i]
+				if ev.ToolID != "" && it.ID == ev.ToolID {
+					target = it
+					break
+				}
+				if target == nil && it.Running {
+					target = it
+				}
+			}
+			if target != nil {
+				if ev.ToolLabel != "" {
+					target.Label = ev.ToolLabel
+				}
+				if ev.ToolDetail != "" {
+					target.Detail = ev.ToolDetail
+				}
+			}
+		}
 
 	case agent.EventToolEnd:
 		if msg.Tools != nil {
@@ -711,6 +762,9 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			}
 			if target != nil {
 				target.Running = false
+				if ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0) {
+					target.Failed = true
+				}
 				if ev.ToolMeta != "" {
 					target.Meta = ev.ToolMeta
 				} else {
@@ -726,7 +780,52 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 					code := *ev.ToolExitCode
 					target.ExitCode = &code
 				}
+				if !target.Failed && msg.CreatedPR == nil {
+					if pr := extractCreatedPR(target.Label, target.Detail); pr != nil {
+						msg.CreatedPR = pr
+					}
+				}
 			}
+			updateToolGroupLabel(msg.Tools)
+		}
+
+	case agent.EventPlan:
+		if len(ev.PlanSteps) > 0 {
+			steps := make([]PlanStep, len(ev.PlanSteps))
+			for i, s := range ev.PlanSteps {
+				steps[i] = PlanStep{Title: s.Title, Status: s.Status}
+			}
+			if len(msg.PlanSteps) == 0 {
+				msg.PlanOpen = true
+			}
+			msg.PlanSteps = steps
+		}
+
+	case agent.EventUsage:
+		if ev.Usage != nil {
+			msg.Usage = &MessageUsage{
+				InputTokens:    ev.Usage.InputTokens,
+				OutputTokens:   ev.Usage.OutputTokens,
+				CachedTokens:   ev.Usage.CachedTokens,
+				ThinkingTokens: ev.Usage.ThinkingTokens,
+				TotalTokens:    ev.Usage.TotalTokens,
+				CostUSD:        ev.Usage.CostUSD,
+			}
+		}
+
+	case agent.EventStatus:
+		if txt := strings.TrimSpace(ev.Text); txt != "" {
+			if msg.Tools == nil {
+				msg.Tools = &ToolCallGroup{
+					ID:   a.nextID("tg"),
+					Open: true,
+				}
+			}
+			msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+				ID:    a.nextID("st"),
+				Kind:  "status",
+				Label: txt,
+			})
 			updateToolGroupLabel(msg.Tools)
 		}
 
@@ -739,12 +838,14 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		msg.Approval = &ApprovalCard{
 			ID:             a.nextID("ap"),
 			HookApprovalID: ev.ApprovalID,
+			ToolID:         ev.ToolID,
 			Risk:           ev.ApprovalRisk,
 			Headline:       ev.ApprovalHeadline,
 			Note:           ev.ApprovalNote,
 			Params:         params,
 			State:          ApprovalPending,
 		}
+		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.Title})
 		if a.NotifyApproval {
 			a.notifyDesktop("Cove · Approval required", ev.ApprovalHeadline)
 		}
@@ -774,6 +875,18 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		if msg.Reasoning != nil {
 			msg.Reasoning.Open = false
 		}
+		if len(msg.PlanSteps) > 0 {
+			allDone := true
+			for _, st := range msg.PlanSteps {
+				if st.Status != "done" && st.Status != "skipped" {
+					allDone = false
+					break
+				}
+			}
+			if allDone {
+				msg.PlanOpen = false
+			}
+		}
 		if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
 			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
 			if sec >= 60 {
@@ -796,7 +909,10 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			msg.Tools.Open = false
 			updateToolGroupLabel(msg.Tools)
 		}
-		if th.Status == StatusRunning {
+		if msg.Approval != nil && msg.Approval.State == ApprovalPending {
+			msg.Approval.State = ApprovalDenied
+		}
+		if th.Status == StatusRunning || th.Status == StatusWaiting {
 			th.Status = StatusReady
 		}
 		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("✓ %s turn finished (%s)", th.ModelLabel, th.Elapsed))
@@ -839,6 +955,40 @@ func updateToolGroupLabel(g *ToolCallGroup) {
 	}
 }
 
+var (
+	githubPRURLRe = regexp.MustCompile(`https://github\.com/[^/\s]+/([^/\s]+)/pull/(\d+)`)
+	prTitleFlagRe = regexp.MustCompile(`--title(?:=|\s+)(?:"([^"]+)"|'([^']+)')`)
+)
+
+func extractCreatedPR(label, detail string) *PRBadge {
+	low := strings.ToLower(label + " " + detail)
+	if !strings.Contains(low, "pr create") && !strings.Contains(low, "pull/") {
+		return nil
+	}
+	// Only attach a PR badge when a PR creation command actually ran.
+	if !strings.Contains(strings.ToLower(label), "pr create") && !strings.Contains(strings.ToLower(detail), "pr create") {
+		return nil
+	}
+	m := githubPRURLRe.FindStringSubmatch(detail)
+	if len(m) < 3 {
+		return nil
+	}
+	title := ""
+	if tm := prTitleFlagRe.FindStringSubmatch(label + " " + detail); len(tm) >= 3 {
+		if tm[1] != "" {
+			title = tm[1]
+		} else {
+			title = tm[2]
+		}
+	}
+	return &PRBadge{
+		Repo:   m[1],
+		Number: m[2],
+		Title:  strings.TrimSpace(title),
+		URL:    m[0],
+	}
+}
+
 func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
 	if th.RunHandle != nil {
 		th.RunHandle.Cancel()
@@ -846,6 +996,9 @@ func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
 	}
 	if m != nil {
 		m.ThinkingLive = false
+		if m.Approval != nil && m.Approval.State == ApprovalPending {
+			m.Approval.State = ApprovalDenied
+		}
 		if m.Tools != nil {
 			for _, it := range m.Tools.Items {
 				if it.Running {

@@ -55,16 +55,20 @@ type App struct {
 	applyUpdateFunc   func(*updater.StagedUpdate) error
 	quitAppFunc       func()
 	openURLFunc       func(string)
+	attachmentDir     string
+	pickFilesFunc     func() ([]string, error)
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
 	OnLocaleChanged func(locale string)
 
 	// Per-provider selectable models (populated with defaults + live `agy models`)
-	// and user's last-picked default model & thinking effort per provider.
-	ProviderModels map[Provider][]agent.ModelChoice
-	DefaultModels  map[Provider]string
-	DefaultEfforts map[Provider]string
+	// and user's last-picked provider, model, thinking effort, and per-repo base branch.
+	ProviderModels   map[Provider][]agent.ModelChoice
+	LastProvider     Provider
+	DefaultModels    map[Provider]string
+	DefaultEfforts   map[Provider]string
+	LastBaseBranches map[string]string
 
 	// ActiveThreadID tracks the thread reflected in the right Diff panel and
 	// highlighted in the sidebar.
@@ -179,6 +183,7 @@ func NewApp() *App {
 		},
 		DefaultModels:         map[Provider]string{},
 		DefaultEfforts:        map[Provider]string{},
+		LastBaseBranches:      map[string]string{},
 		WorktreeCardCollapsed: map[string]bool{},
 		WorkspaceName:         "Cove Workspace",
 		WorktreeRoot:          "~/.worktrees",
@@ -219,6 +224,9 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			a.EnabledAgents[Provider(id)] = true
 		}
 	}
+	if p.LastProvider != "" {
+		a.LastProvider = Provider(p.LastProvider)
+	}
 	if len(p.DefaultModels) > 0 {
 		a.DefaultModels = make(map[Provider]string, len(p.DefaultModels))
 		for k, v := range p.DefaultModels {
@@ -229,6 +237,14 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 		a.DefaultEfforts = make(map[Provider]string, len(p.DefaultEfforts))
 		for k, v := range p.DefaultEfforts {
 			a.DefaultEfforts[Provider(k)] = v
+		}
+	}
+	if len(p.LastBaseBranches) > 0 {
+		a.LastBaseBranches = make(map[string]string, len(p.LastBaseBranches))
+		for k, v := range p.LastBaseBranches {
+			if strings.TrimSpace(v) != "" {
+				a.LastBaseBranches[k] = strings.TrimSpace(v)
+			}
 		}
 	}
 	if len(p.Repos) > 0 {
@@ -490,12 +506,23 @@ func (a *App) savePreferences() {
 			}
 		}
 	}
+	var lastBaseBranches map[string]string
+	if len(a.LastBaseBranches) > 0 {
+		lastBaseBranches = make(map[string]string, len(a.LastBaseBranches))
+		for k, v := range a.LastBaseBranches {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				lastBaseBranches[k] = strings.TrimSpace(v)
+			}
+		}
+	}
 	_ = config.Save(a.PrefsPath, config.Preferences{
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
 		EnabledAgents:     enabled,
+		LastProvider:      string(a.LastProvider),
 		DefaultModels:     defaultModels,
 		DefaultEfforts:    defaultEfforts,
+		LastBaseBranches:  lastBaseBranches,
 		Repos:             savedRepos,
 		Threads:           savedThreads,
 		WorkspaceName:     a.WorkspaceName,
@@ -1106,7 +1133,8 @@ func (a *App) removeQuoteRefFromTab(tab *ChatTab, ref string) {
 
 func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	text := strings.TrimSpace(tab.ComposerInput)
-	if text == "" {
+	atts := cloneAttachments(tab.Attachments)
+	if text == "" && len(atts) == 0 {
 		return
 	}
 	a.focusPane(pane)
@@ -1115,30 +1143,41 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		return
 	}
 
-	fullText := text
+	displayText := text
 	if len(tab.QuotedRefs) > 0 {
 		var tags []string
 		for _, r := range tab.QuotedRefs {
 			tags = append(tags, "@"+r)
 		}
-		fullText = strings.Join(tags, " ") + " " + text
+		if displayText != "" {
+			displayText = strings.Join(tags, " ") + " " + displayText
+		} else {
+			displayText = strings.Join(tags, " ")
+		}
 	}
+	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
 	if len(t.Messages) == 0 {
 		curTitle := strings.TrimSpace(t.Title)
 		if curTitle == "" || strings.EqualFold(curTitle, t.Branch) || strings.EqualFold(curTitle, t.shortBranch()) {
-			t.Title = truncateRunes(text, 44)
+			titleSrc := text
+			if titleSrc == "" && len(atts) > 0 {
+				titleSrc = atts[0].Name
+			}
+			t.Title = truncateRunes(titleSrc, 44)
 		}
 	}
 
 	t.Messages = append(t.Messages, &Message{
-		ID:     a.nextID("msg-u"),
-		IsUser: true,
-		Text:   fullText,
+		ID:          a.nextID("msg-u"),
+		IsUser:      true,
+		Text:        displayText,
+		Attachments: atts,
 	})
 	tab.ComposerInput = ""
 	tab.QuotedRefs = nil
+	tab.Attachments = nil
 	tab.ForceScrollBottom = true
 
 	if a.Runner != nil && !t.IsDemo {
@@ -1148,7 +1187,7 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
-		a.launchAgentTurn(t, reply, fullText)
+		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths)
 		return
 	}
 
@@ -1194,7 +1233,8 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 
 func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	prompt := strings.TrimSpace(tab.NewPrompt)
-	if prompt == "" {
+	atts := cloneAttachments(tab.Attachments)
+	if prompt == "" && len(atts) == 0 {
 		a.toast(c, a.t(c, "toast.emptyPrompt"))
 		return
 	}
@@ -1209,7 +1249,13 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	bases := a.repoBranches(repo)
 	base := bases[tab.NewBranchIdx%len(bases)]
 
-	slug := a.branchSlugForPrompt(prompt)
+	titleSrc := prompt
+	if titleSrc == "" && len(atts) > 0 {
+		titleSrc = atts[0].Name
+	}
+	agentPrompt, imagePaths := buildAgentPromptWithAttachments(prompt, atts)
+
+	slug := a.branchSlugForPrompt(titleSrc)
 	id := a.nextID("th")
 	branch := "task/" + slug
 	modelID := strings.TrimSpace(tab.NewModelID)
@@ -1221,6 +1267,8 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		effort = a.defaultEffortFor(model.Provider)
 	}
 	displayLabel := a.composerModelLabel(c, model.Provider, modelID, effort, false)
+	a.rememberRepoBranch(repo, base)
+	a.rememberModelSelection(model.Provider, modelID, effort, !repo.IsDemo)
 
 	// Case 1: User clicked "+" on an existing worktree in the sidebar -> launch
 	// a new agent session inside that exact worktree (no new `git worktree add`).
@@ -1244,7 +1292,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		th := &Thread{
 			ID:           id,
 			RepoID:       targetRepoID,
-			Title:        truncateRunes(prompt, 44),
+			Title:        truncateRunes(titleSrc, 44),
 			Branch:       targetBranch,
 			BaseBranch:   targetBase,
 			WorktreePath: tab.TargetWorktreePath,
@@ -1257,7 +1305,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       tab.TargetIsDemo,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt},
+				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
@@ -1271,6 +1319,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		a.Threads = append([]*Thread{th}, a.Threads...)
 		tab.ThreadID = th.ID
 		tab.NewPrompt = ""
+		tab.Attachments = nil
 		tab.TargetRepoID = ""
 		tab.TargetBranch = ""
 		tab.TargetBaseBranch = ""
@@ -1281,7 +1330,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		a.ActiveFileIdx = 0
 		if !th.IsDemo && a.Runner != nil {
 			a.savePreferences()
-			a.launchAgentTurn(th, reply, prompt)
+			a.launchAgentTurnWithImages(th, reply, agentPrompt, imagePaths)
 			a.refreshThreadDiffsAsync(th, nil, false)
 		}
 		return
@@ -1296,7 +1345,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		th := &Thread{
 			ID:           id,
 			RepoID:       repo.ID,
-			Title:        truncateRunes(prompt, 44),
+			Title:        truncateRunes(titleSrc, 44),
 			Branch:       branch,
 			BaseBranch:   base,
 			WorktreePath: wt,
@@ -1309,17 +1358,18 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			Elapsed:      "0m 00s",
 			IsDemo:       false,
 			Messages: []*Message{
-				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt},
+				{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
 				reply,
 			},
 		}
 		a.Threads = append([]*Thread{th}, a.Threads...)
 		tab.ThreadID = th.ID
 		tab.NewPrompt = ""
+		tab.Attachments = nil
 		tab.ForceScrollBottom = true
 		a.ActiveThreadID = th.ID
 		a.ActiveFileIdx = 0
-		a.startRealWorktreeAndAgent(repo, th, reply, prompt)
+		a.startRealWorktreeAndAgentWithImages(repo, th, reply, agentPrompt, imagePaths)
 		return
 	}
 
@@ -1328,7 +1378,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	th := &Thread{
 		ID:           id,
 		RepoID:       repo.ID,
-		Title:        truncateRunes(prompt, 44),
+		Title:        truncateRunes(titleSrc, 44),
 		Branch:       branch,
 		BaseBranch:   base,
 		WorktreePath: wt,
@@ -1344,7 +1394,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
 		},
 		Messages: []*Message{
-			{ID: a.nextID("msg-u"), IsUser: true, Text: prompt},
+			{ID: a.nextID("msg-u"), IsUser: true, Text: prompt, Attachments: atts},
 			{
 				ID:           a.nextID("msg-a"),
 				ThinkingLive: true,
@@ -1379,6 +1429,7 @@ func (a *App) createThreadInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	a.Threads = append([]*Thread{th}, a.Threads...)
 	tab.ThreadID = th.ID
 	tab.NewPrompt = ""
+	tab.Attachments = nil
 	tab.ForceScrollBottom = true
 	a.ActiveThreadID = th.ID
 	a.ActiveFileIdx = 0
@@ -1467,18 +1518,111 @@ func (a *App) openCommitModal(t *Thread) {
 	}
 }
 
+func repoBranchMemoryKey(r Repo) string {
+	if p := strings.TrimSpace(r.Path); p != "" {
+		return p
+	}
+	return r.ID
+}
+
+func (a *App) rememberRepoBranch(r Repo, branch string) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return
+	}
+	key := repoBranchMemoryKey(r)
+	if key == "" {
+		return
+	}
+	if a.LastBaseBranches == nil {
+		a.LastBaseBranches = map[string]string{}
+	}
+	if a.LastBaseBranches[key] == branch {
+		return
+	}
+	a.LastBaseBranches[key] = branch
+	if !r.IsDemo {
+		a.savePreferences()
+	}
+}
+
+func (a *App) preferredBaseBranch(r Repo) string {
+	branches := a.repoBranches(r)
+	if key := repoBranchMemoryKey(r); key != "" && a.LastBaseBranches != nil {
+		if saved := strings.TrimSpace(a.LastBaseBranches[key]); saved != "" {
+			if len(branches) == 0 || slices.Contains(branches, saved) {
+				return saved
+			}
+		}
+	}
+	if len(branches) > 0 {
+		return branches[0]
+	}
+	return "main"
+}
+
+func (a *App) preferredBranchIndex(r Repo) int {
+	branches := a.repoBranches(r)
+	want := a.preferredBaseBranch(r)
+	for i, b := range branches {
+		if b == want {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *App) preferredProvider() Provider {
+	models := a.enabledModels()
+	if a.LastProvider != "" {
+		for _, m := range models {
+			if m.Provider == a.LastProvider {
+				return a.LastProvider
+			}
+		}
+	}
+	return models[0].Provider
+}
+
+func (a *App) preferredModelIndex() int {
+	models := a.enabledModels()
+	want := a.preferredProvider()
+	for i, m := range models {
+		if m.Provider == want {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *App) rememberModelSelection(prov Provider, modelID, effort string, persist bool) {
+	if prov == "" {
+		return
+	}
+	modelID = strings.TrimSpace(modelID)
+	effort = strings.TrimSpace(effort)
+	if a.DefaultModels == nil {
+		a.DefaultModels = map[Provider]string{}
+	}
+	if a.DefaultEfforts == nil {
+		a.DefaultEfforts = map[Provider]string{}
+	}
+	changed := a.LastProvider != prov || a.DefaultModels[prov] != modelID || a.DefaultEfforts[prov] != effort
+	a.LastProvider = prov
+	a.DefaultModels[prov] = modelID
+	a.DefaultEfforts[prov] = effort
+	if persist && changed {
+		a.savePreferences()
+	}
+}
+
 func (a *App) openNewWorktreeModal(repo Repo) {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
 	a.SimplePicker.Open = false
 
-	branches := a.repoBranches(repo)
-	base := "main"
-	if len(branches) > 0 {
-		base = branches[0]
-	}
-	models := a.enabledModels()
-	prov := models[0].Provider
+	base := a.preferredBaseBranch(repo)
+	prov := a.preferredProvider()
 	a.NewWorktree = NewWorktreeModalState{
 		Open:           true,
 		RepoID:         repo.ID,
@@ -1528,14 +1672,8 @@ func (a *App) submitNewWorktreeModal(c *ui.Context, repo Repo, openInTUI bool) {
 	if a.RepoCollapsed != nil {
 		a.RepoCollapsed[repo.ID] = false
 	}
-	if a.DefaultModels == nil {
-		a.DefaultModels = map[Provider]string{}
-	}
-	if a.DefaultEfforts == nil {
-		a.DefaultEfforts = map[Provider]string{}
-	}
-	a.DefaultModels[prov] = modelID
-	a.DefaultEfforts[prov] = effort
+	a.rememberRepoBranch(repo, baseBranch)
+	a.rememberModelSelection(prov, modelID, effort, !repo.IsDemo)
 
 	wt := repo.Path + "/.worktrees/" + slug
 	if !repo.IsDemo {

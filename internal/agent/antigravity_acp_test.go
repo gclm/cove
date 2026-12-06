@@ -1,0 +1,469 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestHelperACPServer acts as a hermetic in-process fake `agy acp` stdio
+// JSON-RPC 2.0 server when re-executed by ACP unit tests with
+// COVE_TEST_ACP_HELPER=1. It never runs during normal `go test` execution.
+func TestHelperACPServer(t *testing.T) {
+	if os.Getenv("COVE_TEST_ACP_HELPER") != "1" {
+		return
+	}
+	scenario := os.Getenv("COVE_TEST_ACP_SCENARIO")
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	write := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintln(os.Stdout, string(b))
+	}
+
+	var sid string
+	var sawMode, sawModel, sawImage bool
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var msg acpMessage
+		if json.Unmarshal([]byte(line), &msg) != nil {
+			continue
+		}
+
+		switch msg.Method {
+		case "initialize":
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"protocolVersion": 1,
+					"agentCapabilities": map[string]any{
+						"loadSession":        true,
+						"promptCapabilities": map[string]any{"image": true},
+					},
+				},
+			})
+
+		case "session/new":
+			sid = "acp-sess-101"
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"sessionId": sid,
+					"models": map[string]any{
+						"availableModels": []map[string]any{
+							{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+						},
+					},
+				},
+			})
+
+		case "session/resume":
+			var p struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			sid = p.SessionID
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]any{"sessionId": sid},
+			})
+
+		case "session/set_mode":
+			sawMode = true
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+
+		case "session/set_model":
+			sawModel = true
+			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+
+		case "session/prompt":
+			var p struct {
+				Prompt []struct {
+					Type string `json:"type"`
+				} `json:"prompt"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			for _, blk := range p.Prompt {
+				if blk.Type == "image" {
+					sawImage = true
+				}
+			}
+
+			// 1. Stream live reasoning chunk.
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update": map[string]any{
+						"sessionUpdate": "agent_thought_chunk",
+						"content":       map[string]any{"type": "text", "text": "Checking branch and opening PR."},
+					},
+				},
+			})
+
+			// 2. Emit tool_call start.
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": sid,
+					"update": map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    "call_pr_1",
+						"name":          "run_command",
+						"status":        "in_progress",
+						"kind":          "execute",
+						"title":         "gh pr create --repo demo/repo",
+						"rawInput": map[string]any{
+							"CommandLine": "gh pr create --repo demo/repo",
+							"toolSummary": "Create pull request",
+						},
+					},
+				},
+			})
+
+			// 3. Request interactive permission from client (string JSON-RPC id "1").
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"method":  "session/request_permission",
+				"params": map[string]any{
+					"sessionId": sid,
+					"toolCall": map[string]any{
+						"toolCallId": "call_pr_1",
+						"name":       "run_command",
+						"status":     "pending",
+						"kind":       "execute",
+						"title":      "gh pr create --repo demo/repo",
+						"rawInput": map[string]any{
+							"CommandLine": "gh pr create --repo demo/repo",
+							"toolSummary": "Create pull request",
+						},
+					},
+					"options": []map[string]any{
+						{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+						{"optionId": "allow_always", "name": "Always Allow", "kind": "allow_always"},
+						{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+					},
+				},
+			})
+
+			// Wait for client's permission response (or cancel).
+			if scenario == "hang_cancel" {
+				for sc.Scan() {
+					// Stay blocked until client cancels / closes stdin.
+				}
+				os.Exit(0)
+			}
+
+			var chosenOption string
+			for sc.Scan() {
+				var resp acpMessage
+				if json.Unmarshal([]byte(sc.Text()), &resp) != nil {
+					continue
+				}
+				if string(resp.ID) == `"1"` {
+					var res struct {
+						Outcome struct {
+							Outcome  string `json:"outcome"`
+							OptionID string `json:"optionId"`
+						} `json:"outcome"`
+					}
+					_ = json.Unmarshal(resp.Result, &res)
+					chosenOption = res.Outcome.OptionID
+					break
+				}
+			}
+
+			if chosenOption == "allow" || chosenOption == "allow_always" {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_pr_1",
+							"name":          "run_command",
+							"status":        "completed",
+							"rawOutput":     "Command exited with code 0.\nhttps://github.com/demo/repo/pull/42",
+						},
+					},
+				})
+				reply := fmt.Sprintf("PR created (mode=%v model=%v img=%v opt=%s)", sawMode, sawModel, sawImage, chosenOption)
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": reply},
+						},
+					},
+				})
+			} else {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "call_pr_1",
+							"name":          "run_command",
+							"status":        "failed",
+							"rawOutput":     "Command exited with code 1.\nUser denied permission",
+						},
+					},
+				})
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "Permission denied: " + chosenOption},
+						},
+					},
+				})
+			}
+
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]any{
+					"stopReason": "end_turn",
+					"usage": map[string]any{
+						"thoughtTokens": 90,
+						"totalTokens":   1200,
+					},
+				},
+			})
+		}
+	}
+	os.Exit(0)
+}
+
+func startMockACP(t *testing.T, scenario string, req RunRequest, onEvent func(Event)) *RunHandle {
+	t.Helper()
+	t.Setenv("COVE_TEST_ACP_HELPER", "1")
+	t.Setenv("COVE_TEST_ACP_SCENARIO", scenario)
+	h, err := startAntigravityACPWithArgs(
+		context.Background(),
+		os.Args[0],
+		[]string{"-test.run=^TestHelperACPServer$"},
+		req,
+		onEvent,
+	)
+	if err != nil {
+		t.Fatalf("startAntigravityACPWithArgs failed: %v", err)
+	}
+	return h
+}
+
+func TestBuildAntigravityACPArgs(t *testing.T) {
+	if got := buildAntigravityACPArgs(RunRequest{Mode: ModeAgyAuto}); len(got) != 1 || got[0] != "acp" {
+		t.Fatalf("expected [acp], got %v", got)
+	}
+	got := buildAntigravityACPArgs(RunRequest{Mode: ModeAgyBypass})
+	if len(got) != 2 || got[0] != "acp" || got[1] != "--dangerously-skip-permissions" {
+		t.Fatalf("expected [acp --dangerously-skip-permissions], got %v", got)
+	}
+}
+
+func TestAntigravityACPInteractiveApproval(t *testing.T) {
+	wt := t.TempDir()
+	imgPath := filepath.Join(wt, "shot.png")
+	// Minimal synthetic PNG header bytes for attachment block verification.
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\nfake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu         sync.Mutex
+		events     []Event
+		approvalCh = make(chan Event, 1)
+	)
+	h := startMockACP(t, "normal", RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: wt,
+		Prompt:       "open a PR",
+		Images:       []string{imgPath},
+		Model:        "gemini-4-neon-high",
+		Mode:         ModeAgyAuto,
+	}, func(ev Event) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+		if ev.Kind == EventApproval {
+			approvalCh <- ev
+		}
+	})
+
+	select {
+	case ap := <-approvalCh:
+		if ap.ApprovalRisk != "high" {
+			t.Fatalf("expected high risk for gh pr create, got %q", ap.ApprovalRisk)
+		}
+		if !strings.Contains(ap.ApprovalHeadline, "gh pr create") {
+			t.Fatalf("expected headline to contain command, got %q", ap.ApprovalHeadline)
+		}
+		if !h.ResolveApproval(ap.ApprovalID, ApprovalAllowOnce) {
+			t.Fatalf("expected ResolveApproval(%q) to return true", ap.ApprovalID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for EventApproval from ACP server")
+	}
+
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACP turn completion")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var gotSession, gotThinking, gotToolStart, gotToolEnd, gotDone bool
+	var fullText string
+	for _, ev := range events {
+		switch ev.Kind {
+		case EventSession:
+			gotSession = ev.SessionID == "acp-sess-101"
+		case EventThinking:
+			if strings.Contains(ev.Text, "Checking branch") {
+				gotThinking = true
+			}
+		case EventToolStart:
+			gotToolStart = ev.ToolID == "call_pr_1" && ev.ToolKind == "search"
+		case EventToolEnd:
+			gotToolEnd = ev.ToolID == "call_pr_1" && ev.ToolExitCode != nil && *ev.ToolExitCode == 0
+		case EventText:
+			fullText += ev.Text
+		case EventDone:
+			gotDone = true
+		case EventError:
+			t.Fatalf("unexpected EventError: %s", ev.Err)
+		}
+	}
+	if !gotSession || !gotThinking || !gotToolStart || !gotToolEnd || !gotDone {
+		t.Fatalf("missing expected ACP events: session=%v thinking=%v toolStart=%v toolEnd=%v done=%v",
+			gotSession, gotThinking, gotToolStart, gotToolEnd, gotDone)
+	}
+	if fullText != "PR created (mode=true model=true img=true opt=allow)" {
+		t.Fatalf("unexpected reply text: %q", fullText)
+	}
+}
+
+func TestAntigravityACPDenyPermission(t *testing.T) {
+	wt := t.TempDir()
+	approvalCh := make(chan Event, 1)
+	var (
+		mu       sync.Mutex
+		fullText string
+		exitCode *int
+	)
+	h := startMockACP(t, "normal", RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: wt,
+		Prompt:       "open a PR",
+		Mode:         ModeAgyAuto,
+	}, func(ev Event) {
+		mu.Lock()
+		if ev.Kind == EventText {
+			fullText += ev.Text
+		}
+		if ev.Kind == EventToolEnd && ev.ToolExitCode != nil {
+			c := *ev.ToolExitCode
+			exitCode = &c
+		}
+		mu.Unlock()
+		if ev.Kind == EventApproval {
+			approvalCh <- ev
+		}
+	})
+
+	select {
+	case ap := <-approvalCh:
+		if !h.ResolveApproval(ap.ApprovalID, ApprovalDeny) {
+			t.Fatalf("expected ResolveApproval deny to return true")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for EventApproval")
+	}
+
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACP turn completion after deny")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if fullText != "Permission denied: deny" {
+		t.Fatalf("expected deny acknowledgement from server, got %q", fullText)
+	}
+	if exitCode == nil || *exitCode != 1 {
+		t.Fatalf("expected failed tool exit code 1, got %v", exitCode)
+	}
+}
+
+func TestAntigravityACPResumeAndCancel(t *testing.T) {
+	wt := t.TempDir()
+	approvalCh := make(chan Event, 1)
+	var (
+		mu        sync.Mutex
+		resumedID string
+	)
+	h := startMockACP(t, "hang_cancel", RunRequest{
+		Provider:     ProviderAntigravity,
+		WorktreePath: wt,
+		SessionID:    "existing-sess-9",
+		Prompt:       "continue",
+		Mode:         ModeAgyAuto,
+	}, func(ev Event) {
+		if ev.Kind == EventSession {
+			mu.Lock()
+			resumedID = ev.SessionID
+			mu.Unlock()
+		}
+		if ev.Kind == EventApproval {
+			approvalCh <- ev
+		}
+	})
+
+	select {
+	case <-approvalCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for EventApproval before cancel")
+	}
+
+	h.Cancel()
+	select {
+	case <-h.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("ACP run did not terminate promptly after Cancel")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if resumedID != "existing-sess-9" {
+		t.Fatalf("expected resumed session id existing-sess-9, got %q", resumedID)
+	}
+}

@@ -168,6 +168,73 @@ func LivePulseOpacity(c *ui.Context) float32 {
 	return float32(0.48 + 0.52*wave)
 }
 
+// TextShimmer renders single-line text with an Arc UI metallic light-sweep
+// shimmer traveling continuously left-to-right across the glyphs. A muted base
+// text layer preserves full legibility while an overlaid highlight copy is
+// revealed through a GPU LinearGradient alpha mask driven by c.AnimationFrame().
+func TextShimmer(c *ui.Context, pal Palette, text string, mono bool, fontSize float32, fontWeight int) ui.Element {
+	c.AnimationFrame()
+	const periodSec = 1.9
+	const halfBand float32 = 0.24
+	sec := float64(c.Now().UnixNano()) / 1e9
+	phase := float32(math.Mod(sec, periodSec) / periodSec)
+	center := -halfBand + phase*(1+2*halfBand)
+
+	stops := make([]ui.GradientStop, 11)
+	for i := range stops {
+		pos := float32(i) / float32(len(stops)-1)
+		var alpha float32
+		dist := float32(math.Abs(float64(pos - center)))
+		if dist < halfBand {
+			alpha = float32(0.5 * (1 + math.Cos(math.Pi*float64(dist/halfBand))))
+		}
+		stops[i] = ui.GradientStop{
+			Color: ui.RGBA(255, 255, 255, alpha),
+			At:    pos,
+		}
+	}
+
+	baseCol := pal.TextMuted
+	hiCol := pal.Text
+	if pal.Dark {
+		hiCol = ui.Hex("#FFFFFF")
+	}
+
+	styleText := func(el ui.Element, col ui.Color) ui.Element {
+		el.FontSize(fontSize).TextColor(col).SingleLine()
+		if mono {
+			el.Font(MonoFont)
+		}
+		if fontWeight > 0 {
+			el.FontWeight(fontWeight)
+		}
+		return el
+	}
+
+	wrap := ui.Box(c).MinWidth(0)
+	wrap.Children(func() {
+		styleText(ui.Text(c, text), baseCol)
+
+		// PassThrough prevents the shimmer overlay from intercepting clicks on
+		// parent disclosure buttons (e.g. "工作中…" or tool rows).
+		shine := ui.Box(c).
+			Absolute().
+			Left(0).
+			Top(0).
+			Right(0).
+			Bottom(0).
+			PassThrough().
+			MaskLinearGradient(ui.LinearGradient{
+				Angle: 105,
+				Stops: stops,
+			})
+		shine.Children(func() {
+			styleText(ui.Text(c, text), hiCol)
+		})
+	})
+	return wrap
+}
+
 // ApplyPressScale gives a button or interactive card subtle spring compression
 // while held down, returning cleanly to 1.0 on release.
 func ApplyPressScale(el ui.Element, pressedScale float32) {

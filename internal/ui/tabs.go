@@ -69,6 +69,7 @@ type ChatTab struct {
 	ComposerSelEnd    int
 	ComposerLastLen   int
 	QuotedRefs        []string
+	Attachments       []Attachment
 	ShowTray          bool
 	TrayInput         string
 	ViewMode          int // 0 = Chat, 1 = Interactive TUI
@@ -256,10 +257,25 @@ func (a *App) openThreadInPane(p *ChatPane, threadID string) {
 	p.ActiveTab = len(p.Tabs) - 1
 }
 
+func (a *App) newBlankTab() *ChatTab {
+	prov := a.preferredProvider()
+	tab := &ChatTab{
+		ID:          a.nextID("tab"),
+		NewModelIdx: a.preferredModelIndex(),
+		NewModelID:  a.defaultModelIDFor(prov),
+		NewEffort:   a.defaultEffortFor(prov),
+		NewMode:     agent.DefaultPermissionMode(agent.Provider(prov)),
+	}
+	if len(a.Repos) > 0 {
+		tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[0])
+	}
+	return tab
+}
+
 // openBlankTab appends and activates a fresh "New Chat" tab inside pane.
 func (a *App) openBlankTab(p *ChatPane) *ChatTab {
 	a.FocusedPane = a.paneIndex(p)
-	tab := &ChatTab{ID: a.nextID("tab")}
+	tab := a.newBlankTab()
 	p.Tabs = append(p.Tabs, tab)
 	p.ActiveTab = len(p.Tabs) - 1
 	return tab
@@ -284,7 +300,7 @@ func (a *App) closeTab(p *ChatPane, tabIdx int) {
 			a.syncActiveThreadFromFocus()
 			return
 		}
-		p.Tabs = []*ChatTab{{ID: a.nextID("tab")}}
+		p.Tabs = []*ChatTab{a.newBlankTab()}
 		p.ActiveTab = 0
 		return
 	}

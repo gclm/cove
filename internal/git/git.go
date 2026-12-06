@@ -316,25 +316,21 @@ func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branch string) 
 	return nil
 }
 
-// StatusAndDiffs inspects both committed branch changes (relative to baseBranch)
-// and uncommitted working tree edits in worktreePath, returning full old/new
-// text for each changed file so Cove's native DiffView can render live diffs.
-func StatusAndDiffs(ctx context.Context, worktreePath, baseBranch string) ([]FileChange, error) {
+// StatusAndDiffs inspects uncommitted working-tree edits (staged, unstaged, and
+// untracked files) in worktreePath relative to HEAD, returning full old/new
+// text for each changed file so Cove's native DiffView renders live edits.
+//
+// Intentionally diffs against HEAD rather than merge-base(HEAD, baseBranch):
+// worktrees forked from non-default branches (e.g. v2 when repo default is main)
+// or switched mid-session would otherwise surface unrelated historical commits
+// as modified files even when `git status` is clean.
+func StatusAndDiffs(ctx context.Context, worktreePath, _ string) ([]FileChange, error) {
 	wt := expandHome(worktreePath)
 	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("worktree directory not found: %s", wt)
 	}
 
-	// Determine comparison base: prefer merge-base with baseBranch so committed
-	// agent work on the task branch also appears in the Changes inspector.
-	compareRef := "HEAD"
-	if baseBranch != "" {
-		if mb, err := runGit(ctx, wt, "merge-base", "HEAD", baseBranch); err == nil && strings.TrimSpace(mb) != "" {
-			compareRef = strings.TrimSpace(mb)
-		} else if mb, err := runGit(ctx, wt, "merge-base", "HEAD", "origin/"+baseBranch); err == nil && strings.TrimSpace(mb) != "" {
-			compareRef = strings.TrimSpace(mb)
-		}
-	}
+	const compareRef = "HEAD"
 
 	kindByPath := map[string]string{}
 	var order []string
@@ -349,8 +345,8 @@ func StatusAndDiffs(ctx context.Context, worktreePath, baseBranch string) ([]Fil
 		kindByPath[p] = kind
 	}
 
-	// 1. Committed + staged + unstaged tracked changes vs compareRef.
-	if diffOut, err := runGit(ctx, wt, "diff", "--name-status", compareRef); err == nil {
+	// 1. Staged + unstaged tracked changes vs HEAD.
+	if diffOut, err := runGit(ctx, wt, "-c", "core.quotepath=false", "diff", "--name-status", compareRef); err == nil {
 		for _, line := range strings.Split(diffOut, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
@@ -373,8 +369,8 @@ func StatusAndDiffs(ctx context.Context, worktreePath, baseBranch string) ([]Fil
 		}
 	}
 
-	// 2. Untracked and working-tree status entries (handles fresh repos & new files).
-	if statusOut, err := runGit(ctx, wt, "status", "--porcelain=v1", "-uall"); err == nil {
+	// 2. Untracked and working-tree status entries (handles fresh/unborn repos & new files).
+	if statusOut, err := runGit(ctx, wt, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall"); err == nil {
 		for _, line := range strings.Split(statusOut, "\n") {
 			if len(line) < 4 {
 				continue

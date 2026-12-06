@@ -81,11 +81,11 @@
   "chat.toolRunning": "läuft",
   "chat.toolDone": "fertig",
   "chat.toolStopped": "gestoppt",
+  "chat.toolFailed": "Fehlgeschlagen",
+  "chat.planTitle": "Plan",
+  "chat.createdPR": "{pr} erstellt",
+  "chat.tokensUsed": "{count} Tokens",
   "chat.exitCode": "Exit {code}",
-  "chat.quoteFile": "@Datei zitieren",
-  "chat.diffApprovedNote": "✓ Änderungen genehmigt — bereit zum Commit",
-  "chat.diffPendingNote": "Ohne Genehmigung wird nichts zusammengeführt.",
-  "chat.reject": "Ablehnen",
   "chat.approve": "Genehmigen",
   "chat.approveToolLabel": "Werkzeugaufruf genehmigen",
   "chat.permissionRequired": "Berechtigung erforderlich",
@@ -398,5 +398,10 @@
   "update.openReleases": "Releases öffnen",
   "update.retry": "Erneut versuchen",
   "update.noAssetHint": "Kein automatischer Installer für dieses OS/Architektur gefunden. Bitte manuell über GitHub Releases laden.",
-  "update.errorTitle": "Update fehlgeschlagen"
+  "update.errorTitle": "Update fehlgeschlagen",
+  "chat.changedFilesOne": "1 geänderte Datei",
+  "chat.changedFilesCount": "{count} geänderte Dateien",
+  "chat.attachFiles": "Dateien oder Bilder anhängen",
+  "chat.dropToAttach": "Dateien oder Bilder zum Anhängen ablegen",
+  "chat.removeAttachment": "{name} entfernen"
 }

@@ -81,11 +81,11 @@
   "chat.toolRunning": "en cours",
   "chat.toolDone": "terminé",
   "chat.toolStopped": "arrêté",
+  "chat.toolFailed": "Échec",
+  "chat.planTitle": "Plan",
+  "chat.createdPR": "Créé {pr}",
+  "chat.tokensUsed": "{count} jetons",
   "chat.exitCode": "code {code}",
-  "chat.quoteFile": "@Citer le fichier",
-  "chat.diffApprovedNote": "✓ Modifications approuvées — prêtes à être commitées",
-  "chat.diffPendingNote": "Rien n'est fusionné tant que vous n'approuvez pas.",
-  "chat.reject": "Rejeter",
   "chat.approve": "Approuver",
   "chat.approveToolLabel": "Approuver l'appel d'outil",
   "chat.permissionRequired": "Autorisation requise",
@@ -398,5 +398,10 @@
   "update.openReleases": "Ouvrir Releases",
   "update.retry": "Réessayer",
   "update.noAssetHint": "Aucun installeur automatique ne correspond à cet OS/architecture. Téléchargez-le manuellement sur GitHub Releases.",
-  "update.errorTitle": "Échec de la mise à jour"
+  "update.errorTitle": "Échec de la mise à jour",
+  "chat.changedFilesOne": "1 fichier modifié",
+  "chat.changedFilesCount": "{count} fichiers modifiés",
+  "chat.attachFiles": "Joindre des fichiers ou images",
+  "chat.dropToAttach": "Déposez des fichiers ou images à joindre",
+  "chat.removeAttachment": "Retirer {name}"
 }

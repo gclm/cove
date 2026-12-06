@@ -3,13 +3,10 @@ package components
 import "github.com/egoist/mygo/ui"
 
 // Modal renders an Arc-styled centered modal dialog with a dimmed backdrop,
-// hairline border, and soft floating shadow. Pressing Escape closes *open.
+// hairline border, and soft floating shadow. Pressing Escape closes *open via
+// DialogBase's overlay shortcut stack so nested dropdown overlays dismiss first.
 func Modal(c *ui.Context, pal Palette, open *bool, width float32, title string, body func()) {
 	if !*open {
-		return
-	}
-	if c.Shortcut(0, ui.KeyEscape) {
-		*open = false
 		return
 	}
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {

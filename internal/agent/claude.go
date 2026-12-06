@@ -11,6 +11,7 @@ func buildClaudeArgs(req RunRequest) []string {
 		"-p",
 		"--output-format", "stream-json",
 		"--verbose",
+		"--include-partial-messages",
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
@@ -27,14 +28,25 @@ func buildClaudeArgs(req RunRequest) []string {
 	return args
 }
 
+type claudeUsage struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+}
+
 type claudeEnvelope struct {
-	Type      string          `json:"type"`
-	Subtype   string          `json:"subtype"`
-	SessionID string          `json:"session_id"`
-	Result    string          `json:"result"`
-	IsError   bool            `json:"is_error"`
-	Message   *claudeMessage  `json:"message"`
-	Event     json.RawMessage `json:"event"`
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	SessionID       string          `json:"session_id"`
+	ParentToolUseID string          `json:"parent_tool_use_id"`
+	Result          string          `json:"result"`
+	IsError         bool            `json:"is_error"`
+	TotalCostUSD    float64         `json:"total_cost_usd"`
+	Usage           *claudeUsage    `json:"usage"`
+	HookName        string          `json:"hook_name"`
+	Message         *claudeMessage  `json:"message"`
+	Event           json.RawMessage `json:"event"`
 }
 
 type claudeMessage struct {
@@ -50,10 +62,17 @@ type claudeBlock struct {
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
 }
 
 func newClaudeParser() func(string, func(Event)) {
-	var streamedText bool
+	var (
+		streamedTextAny    bool
+		streamedTextInMsg  bool
+		streamedThinkInMsg bool
+		claudeTasks        []PlanStep
+	)
+
 	return func(line string, emit func(Event)) {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -69,6 +88,18 @@ func newClaudeParser() func(string, func(Event)) {
 		}
 
 		switch env.Type {
+		case "system":
+			switch env.Subtype {
+			case "compact_boundary", "compaction":
+				emit(Event{Kind: EventStatus, Text: "Context compacted"})
+			case "hook_started":
+				lbl := "Running hook"
+				if strings.TrimSpace(env.HookName) != "" {
+					lbl = "Running hook · " + strings.TrimSpace(env.HookName)
+				}
+				emit(Event{Kind: EventStatus, Text: lbl})
+			}
+
 		case "assistant":
 			if env.Message == nil {
 				return
@@ -76,28 +107,39 @@ func newClaudeParser() func(string, func(Event)) {
 			for _, blk := range env.Message.Content {
 				switch blk.Type {
 				case "thinking":
-					if s := strings.TrimSpace(blk.Thinking); s != "" {
-						emit(Event{Kind: EventThinking, Text: s})
+					if !streamedThinkInMsg {
+						if s := strings.TrimSpace(blk.Thinking); s != "" {
+							emit(Event{Kind: EventThinking, Text: s})
+						}
 					}
 				case "text":
-					if blk.Text != "" {
-						streamedText = true
+					if !streamedTextInMsg && blk.Text != "" {
+						streamedTextAny = true
 						emit(Event{Kind: EventText, Text: blk.Text})
 					}
 				case "tool_use":
-					label, detail := formatToolCall(blk.Name, blk.Input)
+					if steps := parseClaudePlanTool(blk.Name, blk.Input, &claudeTasks); len(steps) > 0 {
+						emit(Event{Kind: EventPlan, PlanSteps: steps})
+					}
+					label, detail := formatClaudeToolCall(blk.Name, blk.Input)
 					emit(Event{
-						Kind:       EventToolStart,
-						ToolID:     blk.ID,
-						ToolKind:   classifyToolKind(blk.Name),
-						ToolLabel:  label,
-						ToolDetail: detail,
+						Kind:         EventToolStart,
+						ToolID:       blk.ID,
+						ToolParentID: env.ParentToolUseID,
+						ToolKind:     classifyToolKind(blk.Name),
+						ToolLabel:    label,
+						ToolDetail:   detail,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + label})
 				}
 			}
+			// Reset per-message dedupe guards after consuming the complete assistant snapshot.
+			streamedTextInMsg = false
+			streamedThinkInMsg = false
 
 		case "user":
+			streamedTextInMsg = false
+			streamedThinkInMsg = false
 			if env.Message == nil {
 				return
 			}
@@ -107,14 +149,16 @@ func newClaudeParser() func(string, func(Event)) {
 					emit(Event{
 						Kind:         EventToolEnd,
 						ToolID:       blk.ToolUseID,
+						ToolParentID: env.ParentToolUseID,
 						ToolDetail:   detail,
 						ToolExitCode: extractExitCode(detail),
+						ToolError:    blk.IsError,
 					})
 				}
 			}
 
 		case "stream_event":
-			var delta struct {
+			var se struct {
 				Type  string `json:"type"`
 				Delta struct {
 					Type     string `json:"type"`
@@ -122,16 +166,36 @@ func newClaudeParser() func(string, func(Event)) {
 					Thinking string `json:"thinking"`
 				} `json:"delta"`
 			}
-			if json.Unmarshal(env.Event, &delta) == nil && delta.Type == "content_block_delta" {
-				if delta.Delta.Type == "text_delta" && delta.Delta.Text != "" {
-					streamedText = true
-					emit(Event{Kind: EventText, Text: delta.Delta.Text})
-				} else if delta.Delta.Type == "thinking_delta" && delta.Delta.Thinking != "" {
-					emit(Event{Kind: EventThinking, Text: delta.Delta.Thinking})
+			if json.Unmarshal(env.Event, &se) != nil {
+				return
+			}
+			switch se.Type {
+			case "message_start":
+				streamedTextInMsg = false
+				streamedThinkInMsg = false
+			case "content_block_delta":
+				if se.Delta.Type == "text_delta" && se.Delta.Text != "" {
+					streamedTextAny = true
+					streamedTextInMsg = true
+					emit(Event{Kind: EventText, Text: se.Delta.Text})
+				} else if se.Delta.Type == "thinking_delta" && se.Delta.Thinking != "" {
+					streamedThinkInMsg = true
+					emit(Event{Kind: EventThinking, Text: se.Delta.Thinking})
 				}
 			}
 
 		case "result":
+			if env.Usage != nil || env.TotalCostUSD > 0 {
+				var u UsageStats
+				if env.Usage != nil {
+					u.InputTokens = env.Usage.InputTokens
+					u.OutputTokens = env.Usage.OutputTokens
+					u.CachedTokens = env.Usage.CacheReadInputTokens
+					u.TotalTokens = env.Usage.InputTokens + env.Usage.OutputTokens + env.Usage.CacheReadInputTokens + env.Usage.CacheCreationInputTokens
+				}
+				u.CostUSD = env.TotalCostUSD
+				emit(Event{Kind: EventUsage, Usage: &u})
+			}
 			if env.IsError {
 				msg := env.Result
 				if msg == "" {
@@ -140,11 +204,105 @@ func newClaudeParser() func(string, func(Event)) {
 				emit(Event{Kind: EventError, Err: msg})
 				return
 			}
-			if env.Result != "" && !streamedText {
+			if env.Result != "" && !streamedTextAny {
 				emit(Event{Kind: EventText, Text: env.Result})
 			}
 		}
 	}
+}
+
+func formatClaudeToolCall(name string, rawInput json.RawMessage) (string, string) {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "agent" || low == "task" {
+		var m map[string]any
+		if json.Unmarshal(rawInput, &m) == nil {
+			desc, _ := m["description"].(string)
+			subType, _ := m["subagent_type"].(string)
+			if label := firstNonEmpty(desc, subType); label != "" {
+				return "subagent · " + truncateLine(label, 54), truncateLine(string(rawInput), 260)
+			}
+		}
+	}
+	return formatToolCall(name, rawInput)
+}
+
+func parseClaudePlanTool(name string, rawInput json.RawMessage, tasks *[]PlanStep) []PlanStep {
+	if len(rawInput) == 0 {
+		return nil
+	}
+	switch name {
+	case "TodoWrite":
+		var payload struct {
+			Todos []struct {
+				Content string `json:"content"`
+				Subject string `json:"subject"`
+				Status  string `json:"status"`
+			} `json:"todos"`
+		}
+		if json.Unmarshal(rawInput, &payload) != nil || len(payload.Todos) == 0 {
+			return nil
+		}
+		out := make([]PlanStep, 0, len(payload.Todos))
+		for _, td := range payload.Todos {
+			title := strings.TrimSpace(firstNonEmpty(td.Content, td.Subject))
+			if title == "" {
+				continue
+			}
+			out = append(out, PlanStep{
+				Title:  title,
+				Status: normalizePlanStatus(td.Status),
+			})
+		}
+		*tasks = out
+		return append([]PlanStep(nil), out...)
+
+	case "TaskCreate":
+		var payload struct {
+			Subject     string `json:"subject"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(rawInput, &payload) != nil {
+			return nil
+		}
+		title := strings.TrimSpace(firstNonEmpty(payload.Subject, payload.Description))
+		if title == "" {
+			return nil
+		}
+		*tasks = append(*tasks, PlanStep{Title: title, Status: "pending"})
+		return append([]PlanStep(nil), *tasks...)
+
+	case "TaskUpdate":
+		var payload struct {
+			TaskID  json.RawMessage `json:"taskId"`
+			Subject string          `json:"subject"`
+			Status  string          `json:"status"`
+		}
+		if json.Unmarshal(rawInput, &payload) != nil || len(*tasks) == 0 {
+			return nil
+		}
+		idx := -1
+		if idNum, ok := parseRPCNumericID(payload.TaskID); ok && idNum >= 1 && int(idNum) <= len(*tasks) {
+			idx = int(idNum) - 1
+		} else if payload.Subject != "" {
+			for i := range *tasks {
+				if (*tasks)[i].Title == payload.Subject {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 {
+			return nil
+		}
+		if strings.TrimSpace(payload.Subject) != "" {
+			(*tasks)[idx].Title = strings.TrimSpace(payload.Subject)
+		}
+		if strings.TrimSpace(payload.Status) != "" {
+			(*tasks)[idx].Status = normalizePlanStatus(payload.Status)
+		}
+		return append([]PlanStep(nil), *tasks...)
+	}
+	return nil
 }
 
 func formatToolCall(name string, rawInput json.RawMessage) (string, string) {

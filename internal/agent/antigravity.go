@@ -1,9 +1,14 @@
 package agent
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 func buildAntigravityArgs(req RunRequest) []string {
@@ -69,28 +74,37 @@ type agyWireEnvelope struct {
 }
 
 type agyStepUpdate struct {
-	ConversationID  string       `json:"conversation_id"`
-	StepIndex       int          `json:"step_index"`
-	State           string       `json:"state"`
-	StepType        string       `json:"step_type"`
-	TextDelta       string       `json:"text_delta"`
-	ThinkingDelta   string       `json:"thinking_delta"`
-	Thinking        string       `json:"thinking"`
-	ThoughtDelta    string       `json:"thought_delta"`
-	Thought         string       `json:"thought"`
-	ReasoningDelta  string       `json:"reasoning_delta"`
-	Reasoning       string       `json:"reasoning"`
-	ToolName        string       `json:"tool_name"`
-	DurationSeconds float64      `json:"duration_seconds"`
-	Error           string       `json:"error"`
-	ToolInfo        *agyToolInfo `json:"tool_info"`
-	Usage           *agyUsage    `json:"usage"`
+	ConversationID  string           `json:"conversation_id"`
+	StepIndex       int              `json:"step_index"`
+	State           string           `json:"state"`
+	StepType        string           `json:"step_type"`
+	TextDelta       string           `json:"text_delta"`
+	ThinkingDelta   string           `json:"thinking_delta"`
+	Thinking        string           `json:"thinking"`
+	ThoughtDelta    string           `json:"thought_delta"`
+	Thought         string           `json:"thought"`
+	ReasoningDelta  string           `json:"reasoning_delta"`
+	Reasoning       string           `json:"reasoning"`
+	ToolName        string           `json:"tool_name"`
+	DurationSeconds float64          `json:"duration_seconds"`
+	Error           string           `json:"error"`
+	ToolInfo        *agyToolInfo     `json:"tool_info"`
+	SubagentInfo    *agySubagentInfo `json:"subagent_info"`
+	Usage           *agyUsage        `json:"usage"`
+}
+
+type agySubagentInfo struct {
+	Role           string `json:"role"`
+	TypeName       string `json:"type_name"`
+	ConversationID string `json:"conversation_id"`
+	Status         string `json:"status"`
 }
 
 type agyToolInfo struct {
 	Name       string          `json:"name"`
 	Parameters json.RawMessage `json:"parameters"`
 	Output     json.RawMessage `json:"output"`
+	Error      json.RawMessage `json:"error"`
 }
 
 type agyResultPayload struct {
@@ -113,7 +127,9 @@ type agyUsage struct {
 
 func newAntigravityParser() func(string, func(Event)) {
 	var streamedText bool
-	var streamedThinking bool
+	var emittedRealThinking bool
+	var lastConvID string
+	emittedThinkingSteps := map[int]bool{}
 	startedTools := map[string]bool{}
 
 	return func(line string, emit func(Event)) {
@@ -138,6 +154,7 @@ func newAntigravityParser() func(string, func(Event)) {
 			sid = env.StepUpdate.ConversationID
 		}
 		if sid != "" {
+			lastConvID = sid
 			emit(Event{Kind: EventSession, SessionID: sid})
 		}
 
@@ -157,34 +174,88 @@ func newAntigravityParser() func(string, func(Event)) {
 
 			case "agent_response":
 				if th := firstNonEmpty(su.ThinkingDelta, su.Thinking, su.ThoughtDelta, su.Thought, su.ReasoningDelta, su.Reasoning); th != "" {
-					streamedThinking = true
+					emittedRealThinking = true
+					emittedThinkingSteps[su.StepIndex] = true
 					emit(Event{Kind: EventThinking, Text: th})
 				}
 				if su.TextDelta != "" {
 					streamedText = true
 					emit(Event{Kind: EventText, Text: su.TextDelta})
 				}
-				if strings.EqualFold(su.State, "DONE") && su.Usage != nil && su.Usage.ThinkingTokens > 0 && !streamedThinking {
-					streamedThinking = true
+				// Antigravity CLI's `--output-format stream-json` omits thought prose from
+				// `step_update` and only reports `usage.thinking_tokens`, while writing the
+				// full `thinking` text to the conversation's `transcript.jsonl` on step DONE.
+				if strings.EqualFold(su.State, "DONE") && su.Usage != nil && su.Usage.ThinkingTokens > 0 && !emittedThinkingSteps[su.StepIndex] {
+					emittedThinkingSteps[su.StepIndex] = true
+					convID := firstNonEmpty(su.ConversationID, lastConvID)
+					if realThinking := readAgyStepThinking(convID, su.StepIndex); realThinking != "" {
+						emittedRealThinking = true
+						emit(Event{Kind: EventThinking, Text: realThinking})
+					} else if !emittedRealThinking {
+						emit(Event{
+							Kind: EventThinking,
+							Text: fmt.Sprintf("Reasoning completed (%.1fs · %d thinking tokens)", su.DurationSeconds, su.Usage.ThinkingTokens),
+						})
+					}
+				}
+
+			case "checkpoint":
+				emit(Event{Kind: EventStatus, Text: "Checkpoint saved"})
+
+			case "subagent":
+				toolID := fmt.Sprintf("agy-sub-%d", su.StepIndex)
+				role := "Subagent"
+				detail := ""
+				if su.SubagentInfo != nil {
+					role = firstNonEmpty(su.SubagentInfo.Role, su.SubagentInfo.TypeName, role)
+					detail = su.SubagentInfo.ConversationID
+				}
+				lbl := "subagent · " + truncateLine(role, 54)
+				if !startedTools[toolID] {
+					startedTools[toolID] = true
 					emit(Event{
-						Kind: EventThinking,
-						Text: fmt.Sprintf("Reasoning completed (%.1fs · %d thinking tokens)", su.DurationSeconds, su.Usage.ThinkingTokens),
+						Kind:       EventToolStart,
+						ToolID:     toolID,
+						ToolKind:   "subagent",
+						ToolLabel:  lbl,
+						ToolDetail: detail,
+					})
+				}
+				if strings.EqualFold(su.State, "DONE") || strings.EqualFold(su.State, "ERROR") {
+					meta := ""
+					if su.DurationSeconds > 0 {
+						meta = fmt.Sprintf("%.1fs", su.DurationSeconds)
+					}
+					emit(Event{
+						Kind:       EventToolEnd,
+						ToolID:     toolID,
+						ToolKind:   "subagent",
+						ToolLabel:  lbl,
+						ToolMeta:   meta,
+						ToolDetail: firstNonEmpty(su.Error, detail),
+						ToolError:  strings.EqualFold(su.State, "ERROR") || strings.TrimSpace(su.Error) != "",
 					})
 				}
 
 			case "tool":
 				toolID := fmt.Sprintf("agy-step-%d", su.StepIndex)
 				toolName := su.ToolName
-				var params, out json.RawMessage
+				var params, out, toolErrRaw json.RawMessage
 				if su.ToolInfo != nil {
 					toolName = firstNonEmpty(su.ToolInfo.Name, toolName)
 					params = su.ToolInfo.Parameters
 					out = su.ToolInfo.Output
+					toolErrRaw = su.ToolInfo.Error
 				}
 				if toolName == "" {
 					toolName = "tool"
 				}
-				label, detail := formatToolCall(toolName, params)
+				if toolName == "update_steps" {
+					if steps := parseUpdateStepsPlan(params); len(steps) > 0 {
+						emit(Event{Kind: EventPlan, PlanSteps: steps})
+					}
+				}
+				label, detail := formatAgyToolCall(toolName, params)
 
 				if !startedTools[toolID] {
 					startedTools[toolID] = true
@@ -199,18 +270,25 @@ func newAntigravityParser() func(string, func(Event)) {
 				}
 
 				if strings.EqualFold(su.State, "DONE") || strings.EqualFold(su.State, "ERROR") {
-					resDetail := firstNonEmpty(extractToolResultText(out), su.Error, detail)
+					toolErr := extractAgyToolError(toolErrRaw)
+					resDetail := firstNonEmpty(extractToolResultText(out), toolErr, su.Error, detail)
 					meta := ""
 					if su.DurationSeconds > 0 {
 						meta = fmt.Sprintf("%.1fs", su.DurationSeconds)
 					}
+					exitCode := extractExitCode(resDetail)
+					failed := strings.EqualFold(su.State, "ERROR") ||
+						strings.TrimSpace(su.Error) != "" ||
+						toolErr != "" ||
+						(exitCode != nil && *exitCode != 0)
 					emit(Event{
 						Kind:         EventToolEnd,
 						ToolID:       toolID,
 						ToolLabel:    label,
 						ToolMeta:     meta,
 						ToolDetail:   resDetail,
-						ToolExitCode: extractExitCode(resDetail),
+						ToolExitCode: exitCode,
+						ToolError:    failed,
 					})
 				}
 			}
@@ -225,8 +303,7 @@ func newAntigravityParser() func(string, func(Event)) {
 					emit(Event{Kind: EventError, Err: firstNonEmpty(rp.Error, rp.Response, "Antigravity status: "+rp.Status)})
 					return
 				}
-				if rp.Usage != nil && rp.Usage.ThinkingTokens > 0 && !streamedThinking {
-					streamedThinking = true
+				if rp.Usage != nil && rp.Usage.ThinkingTokens > 0 && !emittedRealThinking && len(emittedThinkingSteps) == 0 {
 					emit(Event{
 						Kind: EventThinking,
 						Text: fmt.Sprintf("Reasoning completed (%.1fs · %d thinking tokens)", rp.DurationSeconds, rp.Usage.ThinkingTokens),
@@ -237,6 +314,16 @@ func newAntigravityParser() func(string, func(Event)) {
 					emit(Event{Kind: EventText, Text: rp.Response})
 				}
 				if rp.Usage != nil && rp.Usage.TotalTokens > 0 {
+					emit(Event{
+						Kind: EventUsage,
+						Usage: &UsageStats{
+							InputTokens:    rp.Usage.InputTokens,
+							OutputTokens:   rp.Usage.OutputTokens,
+							CachedTokens:   rp.Usage.CacheReadTokens,
+							ThinkingTokens: rp.Usage.ThinkingTokens,
+							TotalTokens:    rp.Usage.TotalTokens,
+						},
+					})
 					emit(Event{Kind: EventLog, Text: fmt.Sprintf("✓ %.1fs · %d tokens", rp.DurationSeconds, rp.Usage.TotalTokens)})
 				}
 				return
@@ -255,7 +342,7 @@ func newAntigravityParser() func(string, func(Event)) {
 
 		case "thinking", "reasoning":
 			if txt := firstNonEmpty(env.Thinking, env.Text, env.Delta, env.Content); txt != "" {
-				streamedThinking = true
+				emittedRealThinking = true
 				emit(Event{Kind: EventThinking, Text: txt})
 			}
 
@@ -271,7 +358,7 @@ func newAntigravityParser() func(string, func(Event)) {
 					switch blk.Type {
 					case "thinking":
 						if s := strings.TrimSpace(blk.Thinking); s != "" {
-							streamedThinking = true
+							emittedRealThinking = true
 							emit(Event{Kind: EventThinking, Text: s})
 						}
 					case "text":
@@ -333,4 +420,201 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func formatAgyToolCall(name string, rawInput json.RawMessage) (string, string) {
+	if strings.Contains(strings.ToLower(name), "subagent") && len(rawInput) > 0 {
+		var m map[string]any
+		if json.Unmarshal(rawInput, &m) == nil {
+			role, _ := m["Role"].(string)
+			typeName, _ := m["TypeName"].(string)
+			if lbl := firstNonEmpty(role, typeName); lbl != "" {
+				return "subagent · " + truncateLine(lbl, 54), truncateLine(string(rawInput), 260)
+			}
+		}
+	}
+	return formatToolCall(name, rawInput)
+}
+
+func extractAgyToolError(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		msg := firstNonEmpty(obj.Message, obj.Error)
+		if obj.Type != "" && msg != "" {
+			return obj.Type + ": " + msg
+		}
+		return firstNonEmpty(msg, obj.Type)
+	}
+	return trimmed
+}
+
+// agyBrainRootsOverride allows tests to point transcript lookup at a temp dir.
+var agyBrainRootsOverride []string
+
+func agyBrainRoots() []string {
+	if len(agyBrainRootsOverride) > 0 {
+		return agyBrainRootsOverride
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}
+}
+
+type agyTranscriptEntry struct {
+	StepIndex       int      `json:"step_index"`
+	Thinking        string   `json:"thinking"`
+	TruncatedFields []string `json:"truncated_fields"`
+}
+
+func readAgyStepThinking(convID string, stepIndex int) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" || stepIndex < 0 || strings.ContainsAny(convID, `/\`) || convID == "." || convID == ".." {
+		return ""
+	}
+	var logDir string
+	for _, root := range agyBrainRoots() {
+		cand := filepath.Join(root, convID, ".system_generated", "logs")
+		if st, err := os.Stat(filepath.Join(cand, "transcript.jsonl")); err == nil && !st.IsDir() {
+			logDir = cand
+			break
+		}
+	}
+	if logDir == "" {
+		return ""
+	}
+
+	compactPath := filepath.Join(logDir, "transcript.jsonl")
+	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+
+	if entry, found := findAgyTranscriptStep(compactPath, stepIndex); found {
+		return resolveAgyThinking(entry, fullPath, stepIndex)
+	}
+	// Tolerate a brief async flush race between stdout DONE and transcript write.
+	time.Sleep(40 * time.Millisecond)
+	if entry, found := findAgyTranscriptStep(compactPath, stepIndex); found {
+		return resolveAgyThinking(entry, fullPath, stepIndex)
+	}
+	return ""
+}
+
+func resolveAgyThinking(entry agyTranscriptEntry, fullPath string, stepIndex int) string {
+	if slices.Contains(entry.TruncatedFields, "thinking") {
+		if full, ok := findAgyTranscriptStep(fullPath, stepIndex); ok && strings.TrimSpace(full.Thinking) != "" {
+			return strings.TrimSpace(full.Thinking)
+		}
+	}
+	return strings.TrimSpace(entry.Thinking)
+}
+
+func findAgyTranscriptStep(path string, stepIndex int) (agyTranscriptEntry, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return agyTranscriptEntry{}, false
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var entry agyTranscriptEntry
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.StepIndex == stepIndex {
+			return entry, true
+		}
+	}
+	return agyTranscriptEntry{}, false
+}
+
+func findAgyTranscriptDir(convID string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" || strings.ContainsAny(convID, `/\`) || convID == "." || convID == ".." {
+		return ""
+	}
+	for _, root := range agyBrainRoots() {
+		cand := filepath.Join(root, convID, ".system_generated", "logs")
+		if st, err := os.Stat(filepath.Join(cand, "transcript.jsonl")); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+// maxAgyTranscriptStep returns the highest step_index currently present in
+// convID's transcript.jsonl (or -1 if no transcript exists yet).
+func maxAgyTranscriptStep(convID string) int {
+	logDir := findAgyTranscriptDir(convID)
+	if logDir == "" {
+		return -1
+	}
+	f, err := os.Open(filepath.Join(logDir, "transcript.jsonl"))
+	if err != nil {
+		return -1
+	}
+	defer f.Close()
+
+	maxStep := -1
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var entry agyTranscriptEntry
+		if json.Unmarshal([]byte(sc.Text()), &entry) == nil && entry.StepIndex > maxStep {
+			maxStep = entry.StepIndex
+		}
+	}
+	return maxStep
+}
+
+// readAgyThinkingSince collects all non-empty thinking prose written to
+// transcript.jsonl (falling back to transcript_full.jsonl for truncated fields)
+// strictly after afterStep.
+func readAgyThinkingSince(convID string, afterStep int) []string {
+	logDir := findAgyTranscriptDir(convID)
+	if logDir == "" {
+		return nil
+	}
+	compactPath := filepath.Join(logDir, "transcript.jsonl")
+	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+	f, err := os.Open(compactPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var out []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var entry agyTranscriptEntry
+		if json.Unmarshal([]byte(line), &entry) != nil || entry.StepIndex <= afterStep {
+			continue
+		}
+		if th := resolveAgyThinking(entry, fullPath, entry.StepIndex); th != "" {
+			out = append(out, th)
+		}
+	}
+	return out
 }

@@ -170,3 +170,65 @@ func TestCreateWorktreeRejectsRelativePath(t *testing.T) {
 		t.Fatalf("expected CreateWorktree to reject relative worktreePath")
 	}
 }
+
+func TestStatusAndDiffsIgnoresCommittedBranchHistoryFromOtherBase(t *testing.T) {
+	ctx := context.Background()
+	repo := initSyntheticRepo(t)
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	// Create a diverged release branch "v2" with several committed files unrelated to the user's task.
+	run(repo, "checkout", "-b", "v2")
+	for name, body := range map[string]string{
+		"ci.yml":       "on: [push]\n",
+		"release.yml":  "name: Release\n",
+		"CHANGELOG.md": "# v2.0.0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(repo, "add", "-A")
+	run(repo, "commit", "-m", "v2 branch commits")
+	run(repo, "checkout", "main")
+
+	// Create a worktree forked from v2, then query StatusAndDiffs with repo default baseBranch="main".
+	wtDir := filepath.Join(t.TempDir(), "swift-harbor")
+	_, actualWt, _, err := CreateWorktree(ctx, repo, wtDir, "feat/swift-harbor", "v2", false)
+	if err != nil {
+		t.Fatalf("CreateWorktree from v2: %v", err)
+	}
+
+	// Clean working tree must report 0 changes even though v2 differs from main.
+	changes, err := StatusAndDiffs(ctx, actualWt, "main")
+	if err != nil {
+		t.Fatalf("StatusAndDiffs clean: %v", err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("expected 0 working tree changes on clean v2 worktree, got %d (%+v)", len(changes), changes)
+	}
+
+	// Editing a single file must surface ONLY that file, never historical v2 commits.
+	if err := os.WriteFile(filepath.Join(actualWt, "hello.go"), []byte("package demo\n\nfunc Hello() string { return \"v2-edit\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changes, err = StatusAndDiffs(ctx, actualWt, "main")
+	if err != nil {
+		t.Fatalf("StatusAndDiffs dirty: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Path != "hello.go" || changes[0].ChangeKind != "M" {
+		t.Fatalf("expected only hello.go modified, got %+v", changes)
+	}
+}

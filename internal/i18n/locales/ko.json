@@ -81,11 +81,11 @@
   "chat.toolRunning": "실행 중",
   "chat.toolDone": "완료",
   "chat.toolStopped": "중지됨",
+  "chat.toolFailed": "실패",
+  "chat.planTitle": "작업 단계",
+  "chat.createdPR": "{pr} 생성됨",
+  "chat.tokensUsed": "{count} 토큰",
   "chat.exitCode": "종료 코드 {code}",
-  "chat.quoteFile": "@파일 인용",
-  "chat.diffApprovedNote": "✓ 변경 사항이 승인되었습니다 — 커밋할 수 있습니다",
-  "chat.diffPendingNote": "승인하기 전에는 변경 사항이 병합되지 않습니다.",
-  "chat.reject": "반려",
   "chat.approve": "승인",
   "chat.approveToolLabel": "도구 실행 승인",
   "chat.permissionRequired": "권한 확인 필요",
@@ -398,5 +398,10 @@
   "update.openReleases": "Releases 열기",
   "update.retry": "다시 시도",
   "update.noAssetHint": "현재 OS/아키텍처에 맞는 자동 설치 파일이 없습니다. GitHub Releases에서 수동으로 다운로드하세요.",
-  "update.errorTitle": "업데이트 실패"
+  "update.errorTitle": "업데이트 실패",
+  "chat.changedFilesOne": "변경된 파일 1개",
+  "chat.changedFilesCount": "변경된 파일 {count}개",
+  "chat.attachFiles": "파일 또는 이미지 첨부",
+  "chat.dropToAttach": "놓아서 파일 또는 이미지 첨부",
+  "chat.removeAttachment": "{name} 제거"
 }

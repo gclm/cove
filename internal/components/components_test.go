@@ -260,3 +260,31 @@ func TestSegmentedAndNavItemSlidingThumbNeverOccludesText(t *testing.T) {
 	tester.Advance(300 * time.Millisecond)
 	assertHasVisibleDarkText("Agents", "nav-settled-agents")
 }
+
+func TestTextShimmerSweepsHighlightAcrossFrames(t *testing.T) {
+	pal := NewPalette(true)
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(UITheme(pal))
+		ui.Box(c).Fill().Background(pal.Background).Padding(16).Children(func() {
+			TextShimmer(c, pal, "run_command go test ./internal/...", true, 12, 400)
+		})
+	}, 420, 64)
+
+	tester.Advance(250 * time.Millisecond)
+	imgA := tester.Image()
+	tester.Advance(700 * time.Millisecond)
+	imgB := tester.Image()
+
+	diffPixels := 0
+	b := imgA.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if imgA.At(x, y) != imgB.At(x, y) {
+				diffPixels++
+			}
+		}
+	}
+	if diffPixels < 20 {
+		t.Fatalf("expected TextShimmer gradient sweep to animate glyph brightness across frames, got only %d changed pixels", diffPixels)
+	}
+}

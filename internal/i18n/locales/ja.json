@@ -81,11 +81,11 @@
   "chat.toolRunning": "実行中",
   "chat.toolDone": "完了",
   "chat.toolStopped": "停止済み",
+  "chat.toolFailed": "失敗",
+  "chat.planTitle": "ステップ",
+  "chat.createdPR": "{pr} を作成",
+  "chat.tokensUsed": "{count} トークン",
   "chat.exitCode": "終了コード {code}",
-  "chat.quoteFile": "@ファイルを引用",
-  "chat.diffApprovedNote": "✓ 変更を承認しました — コミット可能です",
-  "chat.diffPendingNote": "承認するまで変更はマージされません。",
-  "chat.reject": "差し戻す",
   "chat.approve": "承認",
   "chat.approveToolLabel": "ツール実行を承認",
   "chat.permissionRequired": "権限の確認が必要です",
@@ -398,5 +398,10 @@
   "update.openReleases": "Releases を開く",
   "update.retry": "再試行",
   "update.noAssetHint": "この OS/アーキテクチャ向けの自動インストーラーが見つかりませんでした。GitHub Releases から手動でダウンロードしてください。",
-  "update.errorTitle": "アップデートに失敗しました"
+  "update.errorTitle": "アップデートに失敗しました",
+  "chat.changedFilesOne": "1 件の変更されたファイル",
+  "chat.changedFilesCount": "{count} 件の変更されたファイル",
+  "chat.attachFiles": "ファイルや画像を添付",
+  "chat.dropToAttach": "ドロップしてファイルや画像を添付",
+  "chat.removeAttachment": "{name} を削除"
 }

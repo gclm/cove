@@ -184,11 +184,14 @@ func TestInlineBlocksAndTerminalTray(t *testing.T) {
 		t.Fatalf("expected reasoning block open")
 	}
 
+	// Scroll back to bottom so the changed-files card below the expanded work-log is visible.
+	app.activeTab().ForceScrollBottom = true
+	tester.Frame()
 	if err := tester.Click("routes.go"); err != nil {
-		t.Fatalf("click routes.go inline tab: %v", err)
+		t.Fatalf("click routes.go changed-files row: %v", err)
 	}
-	if assistant.InlineDiff.Active != 1 {
-		t.Fatalf("expected inline diff tab 1, got %d", assistant.InlineDiff.Active)
+	if assistant.InlineDiff.Active != 1 || !app.ShowDiff || app.ActiveFileIdx != 1 {
+		t.Fatalf("expected changed-files row 1 selected and Diff panel open, got active=%d show=%v idx=%d", assistant.InlineDiff.Active, app.ShowDiff, app.ActiveFileIdx)
 	}
 
 	if err := tester.Click("Terminal"); err != nil {
@@ -2104,26 +2107,26 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	}, nil, false)
 	tester.Frame()
 
-	// All 3 levels start expanded during live execution.
-	if !tester.HasText("Reasoning body while running") {
-		t.Fatalf("expected live reasoning body visible initially")
+	// Outer work-log and tool rail start expanded during live execution; nested Reasoning defaults collapsed.
+	if tester.HasText("Reasoning body while running") {
+		t.Fatalf("expected live reasoning body collapsed by default")
 	}
 	if !tester.HasText("run_command gh issue view 810") {
 		t.Fatalf("expected live tool row visible initially")
 	}
 
-	// 1. Collapse and re-expand nested Reasoning while still running.
+	// 1. Expand and re-collapse nested Reasoning while still running.
 	if err := tester.Click("推理"); err != nil {
-		t.Fatalf("click 推理 to collapse during execution: %v", err)
-	}
-	if tester.HasText("Reasoning body while running") {
-		t.Fatalf("expected reasoning body collapsed after clicking 推理 during execution")
-	}
-	if err := tester.Click("推理"); err != nil {
-		t.Fatalf("click 推理 to re-expand during execution: %v", err)
+		t.Fatalf("click 推理 to expand during execution: %v", err)
 	}
 	if !tester.HasText("Reasoning body while running") {
-		t.Fatalf("expected reasoning body re-expanded after second click")
+		t.Fatalf("expected reasoning body expanded after clicking 推理 during execution")
+	}
+	if err := tester.Click("推理"); err != nil {
+		t.Fatalf("click 推理 to re-collapse during execution: %v", err)
+	}
+	if tester.HasText("Reasoning body while running") {
+		t.Fatalf("expected reasoning body re-collapsed after second click")
 	}
 
 	// 2. Collapse Level-1 tool group while still running, stream another tool, verify it stays collapsed.
@@ -2138,20 +2141,34 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 		Kind:      agent.EventToolStart,
 		ToolID:    "tc-live-3",
 		ToolKind:  "command",
-		ToolLabel: "run_command git status",
+		ToolLabel: "run_command git status --short && go test ./internal/...",
 	}, nil, false)
 	tester.Frame()
-	if msg.Tools.Open || tester.HasText("run_command git status") {
+	if msg.Tools.Open || tester.HasText("run_command gh issue view 810") {
 		t.Fatalf("expected user-collapsed tool rail to stay collapsed as new tools stream in")
 	}
-
-	// Re-expand Level-1 tool group.
-	updatedSummary := "正在调用 3 个工具"
-	if err := tester.Click(updatedSummary); err != nil {
-		t.Fatalf("click %q to re-expand tool rail: %v", updatedSummary, err)
+	// While collapsed, the actively running command previews right beside the summary header.
+	if !tester.HasText("run_command git status --short && go test ./internal/...") {
+		t.Fatalf("expected live active command preview beside collapsed summary header")
 	}
-	if !msg.Tools.Open || !tester.HasText("run_command git status") {
-		t.Fatalf("expected tool rail re-expanded after clicking %q", updatedSummary)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(650 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-live-shimmer-collapsed-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-live-shimmer-collapsed-light-zh.png"), tester.Image())
+	}
+
+	// Re-expand Level-1 tool group by clicking the right-hand shimmering command preview (verifies full-row hit target).
+	updatedSummary := "正在调用 3 个工具"
+	if err := tester.Click("run_command git status --short && go test ./internal/..."); err != nil {
+		t.Fatalf("click live preview on right side of full-width header to re-expand: %v", err)
+	}
+	if !msg.Tools.Open || !tester.HasText("run_command gh issue view 810") {
+		t.Fatalf("expected tool rail re-expanded after clicking right side of header")
 	}
 
 	// 3. Collapse and re-expand outer Level-0 "工作中…" header while still running.
@@ -2166,6 +2183,476 @@ func TestLiveWorkLogCanCollapseAndReExpandDuringExecution(t *testing.T) {
 	}
 	if !tester.HasText(updatedSummary) {
 		t.Fatalf("expected outer live work-log re-expanded after second click")
+	}
+}
+
+func TestChangedFilesCardDisplaysSummaryAndOpensDiffPanel(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	// Compact changed-files card must show file count header, directory, and extension badge (no fake approval UI).
+	if tester.HasText("批准前不会合并任何改动。") || tester.HasText("退回") {
+		t.Fatalf("expected obsolete inline diff approval footer to be removed")
+	}
+	if !tester.HasText("2 个已更改的文件") {
+		t.Fatalf("expected changed files count header '2 个已更改的文件'")
+	}
+	if !tester.HasText("internal/middleware/") || !tester.HasText("internal/api/") || !tester.HasText("· GO") {
+		t.Fatalf("expected directory paths and uppercase extension badges on changed-files rows")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-changed-files-card-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-changed-files-card-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+	}
+
+	// Clicking routes.go opens the right-hand Diff drawer directly on routes.go (index 1).
+	if err := tester.Click("routes.go"); err != nil {
+		t.Fatalf("click routes.go changed-file row: %v", err)
+	}
+	if !app.ShowDiff || app.ActiveFileIdx != 1 {
+		t.Fatalf("expected ShowDiff=true and ActiveFileIdx=1, got show=%v idx=%d", app.ShowDiff, app.ActiveFileIdx)
+	}
+}
+
+func TestNewWorktreeDropdownSearchInputsWork(t *testing.T) {
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
+		t.Fatalf("open New Worktree modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+
+	// 1. Open Base Branch dropdown and type into its search input.
+	if err := tester.Click("基准分支 main"); err != nil {
+		t.Fatalf("open base branch dropdown: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if err := tester.Click("搜索分支…"); err != nil {
+		t.Fatalf("click branch search input: %v", err)
+	}
+	tester.Type("release")
+	if app.NewWorktree.BranchSearch != "release" {
+		t.Fatalf("expected BranchSearch='release', got %q (BranchName=%q)", app.NewWorktree.BranchSearch, app.NewWorktree.BranchName)
+	}
+	if tester.HasText("main") && !tester.HasText("release/v2") {
+		t.Fatalf("expected branch list filtered to release/v2")
+	}
+	if err := tester.Click("release/v2"); err != nil {
+		t.Fatalf("pick filtered release/v2: %v", err)
+	}
+
+	// 2. Open Agent & Model dropdown, type to filter, switch vendor tab, then type again.
+	if err := tester.Click("Agent Claude"); err != nil {
+		t.Fatalf("open agent dropdown: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if err := tester.Click("搜索 Claude 模型…"); err != nil {
+		t.Fatalf("click model search input: %v", err)
+	}
+	tester.Type("opus")
+	if app.NewWorktree.ModelSearch != "opus" {
+		t.Fatalf("expected ModelSearch='opus', got %q (BranchName=%q)", app.NewWorktree.ModelSearch, app.NewWorktree.BranchName)
+	}
+	if err := tester.Click("Antigravity"); err != nil {
+		t.Fatalf("switch vendor tab to Antigravity: %v", err)
+	}
+	if err := tester.Click("搜索 Antigravity 模型…"); err != nil {
+		t.Fatalf("click Antigravity model search input: %v", err)
+	}
+	tester.Type("neon")
+	if app.NewWorktree.ModelSearch != "neon" || !tester.HasText("Gemini 4 Neon") {
+		t.Fatalf("expected Antigravity model search='neon' showing Gemini 4 Neon, got %q", app.NewWorktree.ModelSearch)
+	}
+
+	// Pressing Escape once closes only the dropdown, keeping New Worktree modal open.
+	tester.Key(0, ui.KeyEscape)
+	if app.NewWorktree.AgentDropOpen || !app.NewWorktree.Open {
+		t.Fatalf("expected first Escape to close only dropdown, got dropOpen=%v modalOpen=%v", app.NewWorktree.AgentDropOpen, app.NewWorktree.Open)
+	}
+}
+
+type mockInteractiveApprovalRunner struct {
+	mu           sync.Mutex
+	gotDecisions []agent.ApprovalDecision
+}
+
+func (r *mockInteractiveApprovalRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	decisionCh := make(chan agent.ApprovalDecision, 1)
+	cancelCtx, cancel := context.WithCancel(ctx)
+
+	go func() {
+		defer close(done)
+		onEvent(agent.Event{
+			Kind:       agent.EventToolStart,
+			ToolID:     "call-pr-1",
+			ToolKind:   "search",
+			ToolLabel:  "run_command gh pr create --repo demo/repo",
+			ToolDetail: `{"CommandLine":"gh pr create --repo demo/repo"}`,
+		})
+		onEvent(agent.Event{
+			Kind:             agent.EventApproval,
+			ToolID:           "call-pr-1",
+			ApprovalID:       "acp-ap-1",
+			ApprovalRisk:     "high",
+			ApprovalHeadline: "Run gh pr create --repo demo/repo",
+			ApprovalNote:     "Create pull request",
+			ApprovalParams: []agent.ApprovalParam{
+				{Key: "Tool", Value: "run_command"},
+				{Key: "Command", Value: "gh pr create --repo demo/repo"},
+			},
+		})
+		select {
+		case dec := <-decisionCh:
+			r.mu.Lock()
+			r.gotDecisions = append(r.gotDecisions, dec)
+			r.mu.Unlock()
+			code := 0
+			if dec == agent.ApprovalDeny {
+				code = 1
+			}
+			onEvent(agent.Event{
+				Kind:         agent.EventToolEnd,
+				ToolID:       "call-pr-1",
+				ToolExitCode: &code,
+				ToolDetail:   "Command exited with code 0",
+			})
+			onEvent(agent.Event{Kind: agent.EventText, Text: "PR created after approval."})
+		case <-cancelCtx.Done():
+		}
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+
+	return agent.NewInteractiveRunHandle(cancel, done, func(approvalID string, decision agent.ApprovalDecision) bool {
+		if approvalID != "acp-ap-1" {
+			return false
+		}
+		select {
+		case decisionCh <- decision:
+			return true
+		default:
+			return false
+		}
+	}), nil
+}
+
+func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	runner := &mockInteractiveApprovalRunner{}
+	app.Runner = runner
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.Messages = nil
+	msg := &Message{ID: "msg-live-ap", ThinkingLive: true}
+	th.Messages = append(th.Messages, msg)
+
+	app.launchAgentTurn(th, msg, "open PR")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		pending := msg.Approval != nil && msg.Approval.State == ApprovalPending && th.Status == StatusWaiting
+		app.testMu.Unlock()
+		if pending {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	tester.Frame()
+	if !tester.HasText("Run gh pr create --repo demo/repo") {
+		t.Fatalf("expected interactive ApprovalCard headline to be visible")
+	}
+
+	if err := tester.Click("批准工具调用"); err != nil {
+		t.Fatalf("click approve button on ApprovalCard: %v", err)
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		done := th.Status == StatusReady && strings.Contains(msg.Text, "PR created after approval.")
+		app.testMu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	tester.Frame()
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.gotDecisions) != 1 || runner.gotDecisions[0] != agent.ApprovalAllowOnce {
+		t.Fatalf("expected runner to receive ApprovalAllowOnce, got %v", runner.gotDecisions)
+	}
+	if !tester.HasText("PR created after approval.") {
+		t.Fatalf("expected post-approval reply text to render, got msg.Text=%q", msg.Text)
+	}
+	// Resolved approval pill must NOT linger below the final answer when a Work Log exists;
+	// instead it is recorded cleanly on the matching tool row inside the Work Log.
+	if tester.HasText("Run gh pr create --repo demo/repo") {
+		t.Fatalf("expected resolved ApprovalCard to be dismissed from below the final answer")
+	}
+	if msg.Tools == nil || len(msg.Tools.Items) == 0 || msg.Tools.Items[0].Approval != "approved" {
+		t.Fatalf("expected approval outcome recorded on work-log tool item, got %+v", msg.Tools)
+	}
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+	tester.Frame()
+	if !tester.HasText("✓ 已批准") {
+		t.Fatalf("expected '✓ 已批准' badge inside expanded work-log tool row")
+	}
+}
+
+func TestStreamingTextChunksDoNotInjectSpuriousNewlines(t *testing.T) {
+	app, _ := newHeadlessApp(true, "zh-Hans")
+	th := app.activeThread()
+	msg := &Message{ID: "msg-stream-chunks", ThinkingLive: true}
+
+	chunks := []string{
+		"PR",
+		" 已成功创建：https://example.com/pr/814",
+		"\n- **分支",
+		"**: `feat/demo` → `v2`",
+		"\n- **标题**：`fix",
+		"(editor): keep caret after checkbox`",
+	}
+	for _, ch := range chunks {
+		app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: ch}, nil, false)
+	}
+
+	want := "PR 已成功创建：https://example.com/pr/814\n- **分支**: `feat/demo` → `v2`\n- **标题**：`fix(editor): keep caret after checkbox`"
+	if msg.Text != want {
+		t.Fatalf("unexpected streamed text:\ngot:  %q\nwant: %q", msg.Text, want)
+	}
+
+	// Only when a tool phase intervenes between two text blocks should a paragraph break be inserted.
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "run_command git status"}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Follow-up after tool."}, nil, false)
+	if !strings.HasSuffix(msg.Text, "\n\nFollow-up after tool.") {
+		t.Fatalf("expected paragraph break after tool phase, got %q", msg.Text)
+	}
+}
+
+func TestRemembersLastSelectedBranchAndModelAcrossModalBlankTabAndRestart(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	prefsPath := filepath.Join(t.TempDir(), "prefs.json")
+	app.PrefsPath = prefsPath
+	// Mark repo-2 as non-demo so selections persist immediately to prefsPath.
+	for i := range app.Repos {
+		if app.Repos[i].ID == "repo-2" {
+			app.Repos[i].IsDemo = false
+		}
+	}
+
+	// 1. Open New Worktree modal for acme/web-console and pick release/v2 + Antigravity Gemini 4 Neon (High).
+	if err := tester.Click("在 acme/web-console 新建 Worktree"); err != nil {
+		t.Fatalf("open New Worktree modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if err := tester.Click("基准分支 main"); err != nil {
+		t.Fatalf("open base branch dropdown: %v", err)
+	}
+	if err := tester.Click("release/v2"); err != nil {
+		t.Fatalf("select release/v2: %v", err)
+	}
+	if err := tester.Click("Agent Claude"); err != nil {
+		t.Fatalf("open agent dropdown: %v", err)
+	}
+	if err := tester.Click("Antigravity"); err != nil {
+		t.Fatalf("select Antigravity provider: %v", err)
+	}
+	if err := tester.Click("Gemini 4 Neon"); err != nil {
+		t.Fatalf("select Gemini 4 Neon: %v", err)
+	}
+	app.NewWorktree.Open = false
+	app.NewWorktree.AgentDropOpen = false
+
+	// 2. Reopening the modal on the same repo must pre-select release/v2 + Antigravity Gemini 4 Neon.
+	var repo2 Repo
+	for _, r := range app.Repos {
+		if r.ID == "repo-2" {
+			repo2 = r
+		}
+	}
+	app.openNewWorktreeModal(repo2)
+	if app.NewWorktree.BaseBranch != "release/v2" {
+		t.Fatalf("expected remembered BaseBranch 'release/v2', got %q", app.NewWorktree.BaseBranch)
+	}
+	if app.NewWorktree.Provider != ProviderAntigravity || app.NewWorktree.ModelID != "gemini-4-neon-high" || app.NewWorktree.Effort != "high" {
+		t.Fatalf("expected remembered Antigravity Gemini 4 Neon (high), got prov=%q model=%q effort=%q",
+			app.NewWorktree.Provider, app.NewWorktree.ModelID, app.NewWorktree.Effort)
+	}
+
+	// 3. Opening a new blank tab also inherits the remembered provider & model.
+	blank := app.openBlankTab(app.focusedPane())
+	models := app.enabledModels()
+	if models[blank.NewModelIdx%len(models)].Provider != ProviderAntigravity || blank.NewModelID != "gemini-4-neon-high" {
+		t.Fatalf("expected blank tab to inherit Antigravity gemini-4-neon-high, got idx=%d model=%q", blank.NewModelIdx, blank.NewModelID)
+	}
+
+	// 4. Reload preferences into a fresh App (simulating restart) and verify persistence.
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app2 := NewApp()
+	app2.DisableLiveTerminal()
+	app2.ApplyPreferences(prefsPath, loaded)
+	// Restore repo2 branches list (in live runtime syncRealRepoAsync populates Branches).
+	for i := range app2.Repos {
+		if app2.Repos[i].ID == "repo-2" {
+			app2.Repos[i].Branches = []string{"main", "release/v2"}
+			repo2 = app2.Repos[i]
+		}
+	}
+	app2.openNewWorktreeModal(repo2)
+	if app2.NewWorktree.BaseBranch != "release/v2" {
+		t.Fatalf("expected persisted BaseBranch 'release/v2' after restart, got %q", app2.NewWorktree.BaseBranch)
+	}
+	if app2.NewWorktree.Provider != ProviderAntigravity || app2.NewWorktree.ModelID != "gemini-4-neon-high" {
+		t.Fatalf("expected persisted provider/model after restart, got prov=%q model=%q", app2.NewWorktree.Provider, app2.NewWorktree.ModelID)
+	}
+
+	// 5. If the remembered branch was deleted on disk, fall back cleanly to branches[0].
+	repo2.Branches = []string{"main", "develop"}
+	if got := app2.preferredBaseBranch(repo2); got != "main" {
+		t.Fatalf("expected fallback to 'main' when saved branch is gone, got %q", got)
+	}
+}
+
+func TestLiveReasoningDefaultsCollapsedAndExpandsOnClick(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	th := app.activeThread()
+	th.Messages = nil
+	msg := &Message{ID: "msg-rs-def", ThinkingLive: true}
+	th.Messages = append(th.Messages, msg)
+
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventThinking, Text: "Detailed internal thought prose."}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventToolStart, ToolID: "c1", ToolLabel: "run_command go test ./..."}, nil, false)
+
+	tester.Frame()
+	if msg.Reasoning.Open || msg.Tools.Items[0].Open {
+		t.Fatalf("expected reasoning block and interleaved reasoning item collapsed by default")
+	}
+	if tester.HasText("Detailed internal thought prose.") {
+		t.Fatalf("expected reasoning prose hidden while collapsed by default")
+	}
+	if err := tester.Click("推理"); err != nil {
+		t.Fatalf("click 推理 row to expand: %v", err)
+	}
+	if !msg.Tools.Items[0].Open || !tester.HasText("Detailed internal thought prose.") {
+		t.Fatalf("expected reasoning prose visible after clicking 推理")
+	}
+}
+
+func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	var openedURL string
+	app.openURLFunc = func(u string) { openedURL = u }
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.Messages = nil
+	msg := &Message{ID: "msg-rich-1", ThinkingLive: true}
+	th.Messages = append(th.Messages, msg)
+
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind: agent.EventPlan,
+		PlanSteps: []agent.PlanStep{
+			{Title: "Inspect stream parsers", Status: "done"},
+			{Title: "Open pull request", Status: "in_progress"},
+		},
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:      agent.EventToolStart,
+		ToolID:    "sub-1",
+		ToolKind:  "subagent",
+		ToolLabel: "subagent · Codebase Researcher",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:         agent.EventToolStart,
+		ToolID:       "edit-fail-1",
+		ToolParentID: "sub-1",
+		ToolKind:     "edit",
+		ToolLabel:    "edit_file readonly.go",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:       agent.EventToolEnd,
+		ToolID:     "edit-fail-1",
+		ToolError:  true,
+		ToolDetail: "PermissionError: file is read-only",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:      agent.EventToolStart,
+		ToolID:    "pr-1",
+		ToolKind:  "search",
+		ToolLabel: `run_command gh pr create --title "fix: caret"`,
+	}, nil, false)
+	zero := 0
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind:         agent.EventToolEnd,
+		ToolID:       "pr-1",
+		ToolExitCode: &zero,
+		ToolDetail:   "https://github.com/markrahq/markra/pull/42\nCommand exited with code 0.",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind: agent.EventStatus,
+		Text: "Context compacted",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind: agent.EventText,
+		Text: "All changes pushed and PR opened.",
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{
+		Kind: agent.EventUsage,
+		Usage: &agent.UsageStats{
+			InputTokens:  12000,
+			OutputTokens: 2200,
+			TotalTokens:  14200,
+			CostUSD:      0.04,
+		},
+	}, nil, false)
+	app.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone}, nil, false)
+	// Expand work-log so we can also assert failed tool badge and subagent row render.
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+
+	tester.Frame()
+	tester.Advance(260 * time.Millisecond)
+
+	if !tester.HasText("任务步骤") || !tester.HasText("1/2") || !tester.HasText("Inspect stream parsers") {
+		t.Fatalf("expected live Plan checklist card to render")
+	}
+	if !tester.HasText("失败") {
+		t.Fatalf("expected failed non-shell tool to display red '失败' badge")
+	}
+	if !tester.HasText("subagent · Codebase Researcher") || !tester.HasText("Context compacted") {
+		t.Fatalf("expected subagent and lifecycle status rows in work-log")
+	}
+	if !tester.HasText("14.2k tokens · $0.04") {
+		t.Fatalf("expected formatted token & cost summary in footer")
+	}
+	if !tester.HasText("已创建 markra#42 · fix: caret") {
+		t.Fatalf("expected Created PR summary row to render")
+	}
+
+	if err := tester.Click("已创建 markra#42 · fix: caret"); err != nil {
+		t.Fatalf("click Created PR row: %v", err)
+	}
+	if openedURL != "https://github.com/markrahq/markra/pull/42" {
+		t.Fatalf("expected clicking Created PR row to open PR URL, got %q", openedURL)
 	}
 }
 

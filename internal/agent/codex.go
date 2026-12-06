@@ -37,6 +37,11 @@ func buildCodexArgs(req RunRequest) []string {
 	if eff := strings.TrimSpace(req.Effort); eff != "" {
 		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
 	}
+	for _, img := range req.Images {
+		if strings.TrimSpace(img) != "" {
+			args = append(args, "-i", strings.TrimSpace(img))
+		}
+	}
 	switch NormalizePermissionMode(ProviderCodex, req.Mode) {
 	case ModeCodexReadOnly:
 		args = append(args, "-s", "read-only")
@@ -53,28 +58,43 @@ func buildCodexArgs(req RunRequest) []string {
 	return args
 }
 
+type codexUsage struct {
+	InputTokens       int `json:"input_tokens"`
+	CachedInputTokens int `json:"cached_input_tokens"`
+	OutputTokens      int `json:"output_tokens"`
+}
+
 type codexEvent struct {
-	Type     string     `json:"type"`
-	ThreadID string     `json:"thread_id"`
-	Message  string     `json:"message"`
-	Error    *codexErr  `json:"error"`
-	Item     *codexItem `json:"item"`
+	Type     string      `json:"type"`
+	ThreadID string      `json:"thread_id"`
+	Message  string      `json:"message"`
+	Error    *codexErr   `json:"error"`
+	Item     *codexItem  `json:"item"`
+	Usage    *codexUsage `json:"usage"`
 }
 
 type codexErr struct {
 	Message string `json:"message"`
 }
 
+type codexTodoItem struct {
+	Text      string `json:"text"`
+	Completed bool   `json:"completed"`
+	Status    string `json:"status"`
+}
+
 type codexItem struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	Text             string `json:"text"`
-	Command          string `json:"command"`
-	AggregatedOutput string `json:"aggregated_output"`
-	ExitCode         *int   `json:"exit_code"`
-	Status           string `json:"status"`
-	Tool             string `json:"tool"`
-	Query            string `json:"query"`
+	ID               string          `json:"id"`
+	Type             string          `json:"type"`
+	Text             string          `json:"text"`
+	Command          string          `json:"command"`
+	AggregatedOutput string          `json:"aggregated_output"`
+	ExitCode         *int            `json:"exit_code"`
+	Status           string          `json:"status"`
+	Tool             string          `json:"tool"`
+	Query            string          `json:"query"`
+	Error            string          `json:"error"`
+	Items            []codexTodoItem `json:"items"`
 	Changes          []struct {
 		Path string `json:"path"`
 		Kind string `json:"kind"`
@@ -82,6 +102,48 @@ type codexItem struct {
 }
 
 func newCodexParser() func(string, func(Event)) {
+	emittedText := map[string]int{}
+	emittedThink := map[string]int{}
+
+	emitDelta := func(itemID, full string, seen map[string]int, kind EventKind, emit func(Event)) {
+		if full == "" {
+			return
+		}
+		prev := seen[itemID]
+		if len(full) <= prev {
+			return
+		}
+		delta := full[prev:]
+		seen[itemID] = len(full)
+		if kind == EventThinking && strings.TrimSpace(delta) == "" {
+			return
+		}
+		emit(Event{Kind: kind, Text: delta})
+	}
+
+	emitTodoPlan := func(items []codexTodoItem, emit func(Event)) {
+		if len(items) == 0 {
+			return
+		}
+		steps := make([]PlanStep, 0, len(items))
+		for _, it := range items {
+			title := strings.TrimSpace(it.Text)
+			if title == "" {
+				continue
+			}
+			st := "pending"
+			if it.Status != "" {
+				st = normalizePlanStatus(it.Status)
+			} else if it.Completed {
+				st = "done"
+			}
+			steps = append(steps, PlanStep{Title: title, Status: st})
+		}
+		if len(steps) > 0 {
+			emit(Event{Kind: EventPlan, PlanSteps: steps})
+		}
+	}
+
 	return func(line string, emit func(Event)) {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -135,29 +197,61 @@ func newCodexParser() func(string, func(Event)) {
 					ToolKind:  "search",
 					ToolLabel: "Search " + truncateLine(ev.Item.Query, 48),
 				})
+			case "todo_list":
+				emitTodoPlan(ev.Item.Items, emit)
+			case "reasoning":
+				emitDelta(ev.Item.ID, ev.Item.Text, emittedThink, EventThinking, emit)
+			case "agent_message":
+				emitDelta(ev.Item.ID, ev.Item.Text, emittedText, EventText, emit)
+			}
+
+		case "item.updated":
+			if ev.Item == nil {
+				return
+			}
+			switch ev.Item.Type {
+			case "reasoning":
+				emitDelta(ev.Item.ID, ev.Item.Text, emittedThink, EventThinking, emit)
+			case "agent_message":
+				emitDelta(ev.Item.ID, ev.Item.Text, emittedText, EventText, emit)
+			case "command_execution":
+				if detail := truncateBlock(ev.Item.AggregatedOutput, 6000); detail != "" {
+					emit(Event{
+						Kind:       EventToolUpdate,
+						ToolID:     ev.Item.ID,
+						ToolLabel:  "Run " + truncateLine(ev.Item.Command, 54),
+						ToolDetail: detail,
+					})
+				}
+			case "todo_list":
+				emitTodoPlan(ev.Item.Items, emit)
 			}
 
 		case "item.completed":
 			if ev.Item == nil {
 				return
 			}
+			failed := strings.EqualFold(ev.Item.Status, "failed") ||
+				strings.EqualFold(ev.Item.Status, "error") ||
+				strings.TrimSpace(ev.Item.Error) != "" ||
+				(ev.Item.ExitCode != nil && *ev.Item.ExitCode != 0)
+
 			switch ev.Item.Type {
 			case "reasoning":
-				if s := strings.TrimSpace(ev.Item.Text); s != "" {
-					emit(Event{Kind: EventThinking, Text: s})
-				}
+				emitDelta(ev.Item.ID, ev.Item.Text, emittedThink, EventThinking, emit)
 			case "agent_message":
-				if ev.Item.Text != "" {
-					emit(Event{Kind: EventText, Text: ev.Item.Text})
-				}
+				emitDelta(ev.Item.ID, ev.Item.Text, emittedText, EventText, emit)
+			case "todo_list":
+				emitTodoPlan(ev.Item.Items, emit)
 			case "command_execution":
-				detail := truncateBlock(ev.Item.AggregatedOutput, 6000)
+				detail := firstNonEmpty(truncateBlock(ev.Item.AggregatedOutput, 6000), ev.Item.Error)
 				emit(Event{
 					Kind:         EventToolEnd,
 					ToolID:       ev.Item.ID,
 					ToolLabel:    "Run " + truncateLine(ev.Item.Command, 54),
 					ToolDetail:   detail,
 					ToolExitCode: ev.Item.ExitCode,
+					ToolError:    failed,
 				})
 			case "file_change":
 				var paths []string
@@ -175,14 +269,38 @@ func newCodexParser() func(string, func(Event)) {
 					ToolID:     ev.Item.ID,
 					ToolKind:   "edit",
 					ToolLabel:  lbl,
-					ToolDetail: strings.Join(paths, ", "),
+					ToolDetail: firstNonEmpty(strings.Join(paths, ", "), ev.Item.Error),
+					ToolError:  failed,
 				})
 			case "mcp_tool_call", "web_search":
 				emit(Event{
-					Kind:   EventToolEnd,
-					ToolID: ev.Item.ID,
+					Kind:       EventToolEnd,
+					ToolID:     ev.Item.ID,
+					ToolDetail: ev.Item.Error,
+					ToolError:  failed,
 				})
 			}
+
+		case "turn.completed":
+			if ev.Usage != nil {
+				total := ev.Usage.InputTokens + ev.Usage.OutputTokens
+				emit(Event{
+					Kind: EventUsage,
+					Usage: &UsageStats{
+						InputTokens:  ev.Usage.InputTokens,
+						OutputTokens: ev.Usage.OutputTokens,
+						CachedTokens: ev.Usage.CachedInputTokens,
+						TotalTokens:  total,
+					},
+				})
+			}
+
+		case "reconnecting", "turn.reconnecting":
+			msg := firstNonEmpty(ev.Message, "Reconnecting…")
+			emit(Event{Kind: EventStatus, Text: msg})
+
+		case "context.compacted":
+			emit(Event{Kind: EventStatus, Text: "Context compacted"})
 
 		case "error", "turn.failed":
 			msg := ev.Message

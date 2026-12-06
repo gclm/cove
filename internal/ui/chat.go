@@ -3,14 +3,15 @@ package coveui
 import (
 	"fmt"
 	"math"
+	"path"
 	"strings"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
@@ -663,7 +664,25 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 		})
 
 		ui.Column(c).FillWidth().Padding(8, 22, 16, 22).AlignItems(ui.Center).Shrink(0).Children(func() {
-			components.ComposerSurface(c, pal).MaxWidth(740).Children(func() {
+			svc := c.Services()
+			surface := components.ComposerSurface(c, pal).MaxWidth(740)
+			if dropped := surface.DroppedFiles(); len(dropped) > 0 {
+				a.addAttachmentPathsToTab(tab, dropped)
+			}
+			dragOver := surface.FileDragOver()
+			if dragOver {
+				surface.Border(1.5, pal.PrimaryBg)
+			}
+			surface.Children(func() {
+				if dragOver {
+					ui.Row(c).FillWidth().Padding(4, 6).Radius(8).Background(pal.SurfaceMuted).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.paperclip).FontSize(12).TextColor(pal.TextSecondary)
+						ui.Text(c, a.t(c, "chat.dropToAttach")).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+					})
+				}
+				if rmID := a.renderAttachmentStrip(c, pal, "new-att-"+tab.ID, tab.Attachments, true); rmID != "" {
+					a.removeAttachmentFromTab(tab, rmID)
+				}
 				area := ui.TextAreaBase(c.Key("new-ta-"+tab.ID), &tab.NewPrompt).
 					Label(a.t(c, "blank.placeholder")).
 					Placeholder(a.t(c, "blank.placeholder")).
@@ -672,6 +691,9 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 					TextColor(pal.Text).
 					Lines(2, 5).
 					FillWidth().
+					OnPaste(func(text string) bool {
+						return a.handleComposerPaste(svc, tab, text)
+					}).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key != ui.KeyEnter {
 							return false
@@ -686,7 +708,7 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 							return false
 						}
 						tab.NewPrompt = k.Text()
-						if strings.TrimSpace(tab.NewPrompt) != "" {
+						if strings.TrimSpace(tab.NewPrompt) != "" || len(tab.Attachments) > 0 {
 							a.createThreadInTab(nil, pane, tab)
 							k.SetText("")
 						} else {
@@ -730,6 +752,10 @@ func (a *App) renderNewThreadCanvas(c *ui.Context, pal components.Palette, pane 
 				}
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 					ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+						if components.IconButton(c, pal, a.t(c, "chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0) {
+							a.focusPane(pane)
+							a.openAttachmentPickerForTab(c, tab)
+						}
 						if tab.TargetWorktreePath != "" {
 							// Bound to an existing worktree: display its branch pill cleanly.
 							ui.Row(c).
@@ -956,14 +982,20 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 	if m.IsUser {
 		ui.Row(c.Key(m.ID)).FillWidth().Children(func() {
 			ui.Spacer(c)
-			ui.Box(c).
+			ui.Column(c).
 				MaxWidth(540).
 				Padding(10, 15).
+				Gap(8).
 				Radius(18).
 				Background(pal.SurfaceMuted).
 				Border(1, pal.BorderSubtle).
 				Children(func() {
-					ui.Text(c, m.Text).Selectable().FontSize(13).TextColor(pal.Text)
+					if len(m.Attachments) > 0 {
+						a.renderAttachmentStrip(c, pal, "msg-att-"+m.ID, m.Attachments, false)
+					}
+					if strings.TrimSpace(m.Text) != "" {
+						ui.Text(c, m.Text).Selectable().FontSize(13).TextColor(pal.Text)
+					}
 				})
 		})
 		return
@@ -979,18 +1011,19 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 			a.renderWorkLog(c, pal, m)
 		}
 
+		if len(m.PlanSteps) > 0 {
+			a.renderPlanCard(c, pal, m)
+		}
+
 		if m.Text != "" {
 			markdown.View(c, m.Text, &a.MarkdownOpts).FontWeight(300)
 		}
 
-		if m.InlineDiff != nil {
-			if files := inlineDiffFiles(t, m.InlineDiff); len(files) > 0 {
-				a.renderInlineDiffCard(c, pal, pane, tab, t, m.InlineDiff, files)
-			}
-		}
-
-		if m.Approval != nil {
-			a.renderApprovalCard(c, pal, pane, t, m.Approval)
+		// Keep interactive ApprovalCard prominent while pending; once resolved on
+		// a turn with a Work Log, the approval outcome lives cleanly on the tool
+		// row inside the Work Log instead of cluttering the final answer below.
+		if m.Approval != nil && (m.Approval.State == ApprovalPending || m.Tools == nil) {
+			a.renderApprovalCard(c, pal, pane, t, m, m.Approval)
 		}
 
 		if !m.ThinkingLive && strings.TrimSpace(m.Text) != "" {
@@ -1056,7 +1089,26 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 						a.retryLastPrompt(c, pane, tab, t)
 					}
 				}
+
+				if m.Usage != nil && m.Usage.TotalTokens > 0 {
+					ui.Text(c, a.formatUsageSummary(c, m.Usage)).
+						Padding(0, 0, 0, 6).
+						Font(components.MonoFont).
+						FontSize(11).
+						TextColor(pal.TextMuted).
+						SingleLine()
+				}
 			})
+		}
+
+		if m.InlineDiff != nil {
+			if files := inlineDiffFiles(t, m.InlineDiff); len(files) > 0 {
+				a.renderChangedFilesCard(c, pal, pane, t, m.InlineDiff, files)
+			}
+		}
+
+		if m.CreatedPR != nil {
+			a.renderCreatedPRRow(c, pal, m.CreatedPR)
 		}
 	})
 }
@@ -1174,6 +1226,32 @@ func (a *App) localizedToolMeta(c *ui.Context, meta string) string {
 	}
 }
 
+func activeWorkPreview(g *ToolCallGroup) string {
+	if g == nil || len(g.Items) == 0 {
+		return ""
+	}
+	// Prefer the most recently started still-running tool/command; otherwise fall
+	// back to the latest completed tool/command while the turn is still working.
+	var latest string
+	for i := len(g.Items) - 1; i >= 0; i-- {
+		it := g.Items[i]
+		if it.Kind == "reasoning" {
+			continue
+		}
+		lbl := strings.TrimSpace(it.Label)
+		if lbl == "" {
+			continue
+		}
+		if it.Running {
+			return lbl
+		}
+		if latest == "" {
+			latest = lbl
+		}
+	}
+	return latest
+}
+
 func (a *App) workDurationFor(m *Message) string {
 	if strings.TrimSpace(m.WorkDuration) != "" {
 		return strings.TrimSpace(m.WorkDuration)
@@ -1216,7 +1294,9 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 				if m.ThinkingLive {
 					lbl := a.t(c, "chat.working")
 					trig := ui.ButtonBase(c.Key("work-hdr-"+m.ID)).
-						Padding(2, 6, 2, 0).
+						FillWidth().
+						Justify(ui.Start).
+						Padding(3, 6, 3, 2).
 						Radius(6).
 						Gap(6).
 						AlignItems(ui.Center).
@@ -1227,8 +1307,7 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 						trig.Background(pal.SurfaceHover)
 					}
 					trig.Children(func() {
-						ui.Text(c, lbl).FontSize(12).TextColor(pal.TextMuted).SingleLine().Opacity(components.LivePulseOpacity(c))
-						ui.Spinner(c).FontSize(11).TextColor(pal.TextMuted)
+						components.TextShimmer(c, pal, lbl, false, 12, 400)
 						if hasTools || hasReasoning {
 							components.AnimatedChevron(c, icons.chevronR, expanded, 11, pal.TextMuted)
 						}
@@ -1240,7 +1319,9 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 				}
 				lbl := a.tf(c, "chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
 				trig := ui.ButtonBase(c.Key("work-hdr-"+m.ID)).
-					Padding(2, 6, 2, 0).
+					FillWidth().
+					Justify(ui.Start).
+					Padding(3, 6, 3, 2).
 					Radius(6).
 					Gap(5).
 					AlignItems(ui.Center).
@@ -1303,16 +1384,21 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 			return
 		}
 
-		// Level 1: Categorized monochrome wrench summary row.
+		// Level 1: Categorized monochrome wrench summary row + live active tool/command shimmer preview.
 		g := m.Tools
 		groupLabel := a.localizedToolGroupLabel(c, g)
 		railOpen := g.Open
+		livePreview := ""
+		if m.ThinkingLive {
+			livePreview = activeWorkPreview(g)
+		}
 		ui.Column(c.Key(g.ID)).FillWidth().Gap(3).Transition(components.DisclosureTransition).Children(func() {
 			hdr := ui.ButtonBase(c).
-				AlignSelf(ui.Start).
-				Padding(2, 6, 2, 0).
-				Radius(6).
-				Gap(6).
+				FillWidth().
+				Justify(ui.Start).
+				Padding(3, 8, 3, 2).
+				Radius(7).
+				Gap(8).
 				AlignItems(ui.Center).
 				Cursor(ui.CursorPointer).
 				Label(groupLabel).
@@ -1321,9 +1407,14 @@ func (a *App) renderWorkLog(c *ui.Context, pal components.Palette, m *Message) {
 				hdr.Background(pal.SurfaceHover)
 			}
 			hdr.Children(func() {
-				ui.Icon(c, icons.wrench).FontSize(13).TextColor(pal.TextMuted)
-				ui.Text(c, groupLabel).FontSize(12).TextColor(pal.TextMuted).SingleLine()
-				components.AnimatedChevron(c, icons.chevronR, railOpen, 11, pal.TextMuted)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Icon(c, icons.wrench).FontSize(13).TextColor(pal.TextMuted)
+					ui.Text(c, groupLabel).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+					components.AnimatedChevron(c, icons.chevronR, railOpen, 11, pal.TextMuted)
+				})
+				if livePreview != "" {
+					components.TextShimmer(c, pal, livePreview, true, 11.5, 400).Grow(1).MinWidth(0)
+				}
 			})
 			if hdr.Clicked() {
 				g.Open = !g.Open
@@ -1369,7 +1460,8 @@ func (a *App) renderReasoningTextRow(c *ui.Context, pal components.Palette, key,
 
 	ui.Column(c.Key(key)).FillWidth().Gap(2).Children(func() {
 		row := ui.ButtonBase(c).
-			AlignSelf(ui.Start).
+			FillWidth().
+			Justify(ui.Start).
 			Padding(4, 8).
 			Radius(7).
 			Gap(6).
@@ -1401,8 +1493,13 @@ func (a *App) renderReasoningTextRow(c *ui.Context, pal components.Palette, key,
 
 func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *ToolCallItem) {
 	ic := icons.wrench
+	icColor := pal.TextMuted
 	isCmd := isCommandTool(item)
 	switch {
+	case item.Kind == "status":
+		ic = icons.info
+	case item.Kind == "subagent":
+		ic = icons.sparkles
 	case isCmd:
 		ic = icons.terminal
 	case item.Kind == "edit":
@@ -1412,13 +1509,20 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 	case item.Kind == "file":
 		ic = icons.file
 	}
+	if item.Failed {
+		icColor = pal.Danger
+	}
 	detail := strings.TrimSpace(item.Detail)
 	hasDetail := detail != ""
+	padLeft := float32(8)
+	if item.ParentID != "" {
+		padLeft = 24
+	}
 
 	ui.Column(c.Key(item.ID)).FillWidth().Gap(3).Children(func() {
 		row := ui.ButtonBase(c).
 			FillWidth().
-			Padding(4, 8).
+			Padding(4, 8, 4, padLeft).
 			Radius(7).
 			Justify(ui.SpaceBetween).
 			AlignItems(ui.Center).
@@ -1431,20 +1535,38 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 		}
 		row.Children(func() {
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-				ui.Icon(c, ic).FontSize(12).TextColor(pal.TextMuted).Shrink(0)
-				lblCol := pal.Text
-				if !item.Running && !isCmd {
-					lblCol = pal.TextSecondary
-				}
-				lblText := ui.Text(c, item.Label).FontSize(12).TextColor(lblCol).SingleLine().Grow(1).MinWidth(0)
-				if isCmd {
-					lblText.Font(components.MonoFont).FontSize(11.5)
-				}
+				ui.Icon(c, ic).FontSize(12).TextColor(icColor).Shrink(0)
 				if item.Running {
-					lblText.Opacity(components.LivePulseOpacity(c))
+					fs := float32(12)
+					if isCmd {
+						fs = 11.5
+					}
+					components.TextShimmer(c, pal, item.Label, isCmd, fs, 400).Grow(1).MinWidth(0)
+				} else {
+					lblCol := pal.Text
+					if item.Kind == "status" {
+						lblCol = pal.TextMuted
+					} else if !isCmd {
+						lblCol = pal.TextSecondary
+					}
+					lblText := ui.Text(c, item.Label).FontSize(12).TextColor(lblCol).SingleLine().Grow(1).MinWidth(0)
+					if isCmd {
+						lblText.Font(components.MonoFont).FontSize(11.5)
+					}
 				}
 			})
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if item.Approval == "approved" {
+					ui.Text(c, a.t(c, "chat.approvedBadge")).
+						FontSize(11).
+						TextColor(pal.Success).
+						SingleLine()
+				} else if item.Approval == "denied" {
+					ui.Text(c, a.t(c, "chat.deniedBadge")).
+						FontSize(11).
+						TextColor(pal.Danger).
+						SingleLine()
+				}
 				if item.Running {
 					if meta := a.localizedToolMeta(c, item.Meta); meta != "" {
 						ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
@@ -1459,6 +1581,12 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 					ui.Text(c, a.tf(c, "chat.exitCode", map[string]any{"code": code})).
 						FontSize(11).
 						TextColor(codeCol).
+						SingleLine()
+				} else if item.Failed {
+					ui.Text(c, a.t(c, "chat.toolFailed")).
+						FontSize(11).
+						FontWeight(500).
+						TextColor(pal.Danger).
 						SingleLine()
 				} else if meta := a.localizedToolMeta(c, item.Meta); meta != "" && meta != a.t(c, "chat.toolDone") {
 					ui.Text(c, meta).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
@@ -1500,6 +1628,135 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 	})
 }
 
+func (a *App) formatUsageSummary(c *ui.Context, u *MessageUsage) string {
+	if u == nil || u.TotalTokens <= 0 {
+		return ""
+	}
+	var countStr string
+	switch {
+	case u.TotalTokens >= 1_000_000:
+		countStr = fmt.Sprintf("%.1fM", float64(u.TotalTokens)/1_000_000)
+	case u.TotalTokens >= 1_000:
+		countStr = fmt.Sprintf("%.1fk", float64(u.TotalTokens)/1_000)
+	default:
+		countStr = fmt.Sprintf("%d", u.TotalTokens)
+	}
+	base := a.tf(c, "chat.tokensUsed", map[string]any{"count": countStr})
+	if u.CostUSD >= 0.005 {
+		return fmt.Sprintf("%s · $%.2f", base, u.CostUSD)
+	}
+	if u.CostUSD > 0 {
+		return fmt.Sprintf("%s · $%.4f", base, u.CostUSD)
+	}
+	return base
+}
+
+func (a *App) renderPlanCard(c *ui.Context, pal components.Palette, m *Message) {
+	if len(m.PlanSteps) == 0 {
+		return
+	}
+	doneCount := 0
+	for _, st := range m.PlanSteps {
+		if st.Status == "done" {
+			doneCount++
+		}
+	}
+	title := a.t(c, "chat.planTitle")
+	progress := fmt.Sprintf("%d/%d", doneCount, len(m.PlanSteps))
+
+	components.Card(c.Key("plan-"+m.ID), pal).Padding(8, 12).Gap(6).Children(func() {
+		hdr := ui.ButtonBase(c.Key("plan-hdr-"+m.ID)).
+			FillWidth().
+			Padding(2, 4).
+			Radius(6).
+			Justify(ui.SpaceBetween).
+			AlignItems(ui.Center).
+			Gap(8).
+			Cursor(ui.CursorPointer).
+			Label(title + " " + progress).
+			Transition(components.HoverTransition)
+		if hdr.Hovered() {
+			hdr.Background(pal.SurfaceHover)
+		}
+		hdr.Children(func() {
+			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.listChecks).FontSize(13).TextColor(pal.TextMuted).Shrink(0)
+				ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
+				ui.Text(c, progress).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+			})
+			components.AnimatedChevron(c, icons.chevronR, m.PlanOpen, 11, pal.TextMuted)
+		})
+		if hdr.Clicked() {
+			m.PlanOpen = !m.PlanOpen
+		}
+
+		if !m.PlanOpen {
+			return
+		}
+
+		ui.Column(c).FillWidth().Padding(2, 4, 2, 4).Gap(5).Children(func() {
+			for i, st := range m.PlanSteps {
+				ui.Row(c.Key(fmt.Sprintf("ps-%s-%d", m.ID, i))).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					switch st.Status {
+					case "done":
+						ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success).Shrink(0)
+						ui.Text(c, st.Title).FontSize(12).TextColor(pal.TextMuted).SingleLine().Grow(1).MinWidth(0)
+					case "in_progress":
+						ui.Box(c).Size(7, 7).Margin(0, 2, 0, 3).Radius(4).Background(pal.PrimaryBg).Shrink(0)
+						if m.ThinkingLive {
+							components.TextShimmer(c, pal, st.Title, false, 12, 500).Grow(1).MinWidth(0)
+						} else {
+							ui.Text(c, st.Title).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+						}
+					case "failed":
+						ui.Icon(c, icons.alertCircle).FontSize(12).TextColor(pal.Danger).Shrink(0)
+						ui.Text(c, st.Title).FontSize(12).TextColor(pal.Danger).SingleLine().Grow(1).MinWidth(0)
+					default: // pending / skipped
+						ui.Box(c).Size(7, 7).Margin(0, 2, 0, 3).Radius(4).Border(1.2, pal.BorderStrong).Shrink(0)
+						ui.Text(c, st.Title).FontSize(12).TextColor(pal.TextSecondary).SingleLine().Grow(1).MinWidth(0)
+					}
+				})
+			}
+		})
+	})
+}
+
+func (a *App) renderCreatedPRRow(c *ui.Context, pal components.Palette, pr *PRBadge) {
+	if pr == nil || pr.URL == "" {
+		return
+	}
+	prRef := pr.Repo + "#" + pr.Number
+	summary := a.tf(c, "chat.createdPR", map[string]any{"pr": prRef})
+	if pr.Title != "" {
+		summary += " · " + pr.Title
+	}
+
+	row := ui.ButtonBase(c.Key("pr-"+prRef)).
+		FillWidth().
+		Padding(6, 10).
+		Radius(8).
+		Justify(ui.SpaceBetween).
+		AlignItems(ui.Center).
+		Gap(8).
+		Cursor(ui.CursorPointer).
+		Label(summary).
+		Transition(components.HoverTransition)
+	if row.Hovered() {
+		row.Background(pal.SurfaceHover)
+	}
+	components.ApplyPressScale(row, 0.995)
+	row.Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			ui.Icon(c, icons.pullRequest).FontSize(13).TextColor(pal.Success).Shrink(0)
+			ui.Text(c, summary).FontSize(12.5).FontWeight(400).TextColor(pal.TextSecondary).SingleLine().Grow(1).MinWidth(0)
+		})
+		ui.Icon(c, icons.external).FontSize(11).TextColor(pal.TextMuted).Shrink(0)
+	})
+	if row.Clicked() {
+		a.openExternalURL(pr.URL)
+	}
+}
+
 func inlineDiffFiles(t *Thread, block *InlineDiffBlock) []*DiffFile {
 	if t == nil || len(t.Files) == 0 {
 		return nil
@@ -1520,108 +1777,139 @@ func inlineDiffFiles(t *Thread, block *InlineDiffBlock) []*DiffFile {
 	return scoped
 }
 
-func (a *App) renderInlineDiffCard(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, block *InlineDiffBlock, files []*DiffFile) {
+func changedFileDirAndExt(relPath string) (dir string, ext string, isCode bool) {
+	cleaned := strings.TrimPrefix(strings.ReplaceAll(relPath, "\\", "/"), "./")
+	d := path.Dir(cleaned)
+	if d != "." && d != "/" && d != "" {
+		dir = d + "/"
+	}
+	rawExt := strings.TrimPrefix(strings.ToLower(path.Ext(cleaned)), ".")
+	if rawExt != "" {
+		ext = strings.ToUpper(rawExt)
+	}
+	switch rawExt {
+	case "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "java", "kt", "swift", "c", "cc", "cpp", "h", "hpp", "rb", "php", "sh", "bash", "zsh", "sql", "css", "scss", "html", "vue", "svelte", "json", "yaml", "yml", "toml", "xml", "proto":
+		isCode = true
+	}
+	return dir, ext, isCode
+}
+
+func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, block *InlineDiffBlock, files []*DiffFile) {
 	if len(files) == 0 {
 		return
 	}
 	if block.Active >= len(files) {
 		block.Active = 0
 	}
-	cur := files[block.Active]
 
-	components.Card(c, pal).Clip().Children(func() {
+	var totalAdd, totalDel int
+	for _, f := range files {
+		totalAdd += f.Added
+		totalDel += f.Deleted
+	}
+
+	hdrText := a.tf(c, "chat.changedFilesCount", map[string]any{"count": len(files)})
+	if len(files) == 1 {
+		hdrText = a.t(c, "chat.changedFilesOne")
+	}
+
+	components.Card(c, pal).Padding(12, 14).Gap(6).Children(func() {
+		// Header: "3 个已更改的文件  +7 -18"
 		ui.Row(c).
 			FillWidth().
-			Padding(8, 12).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(pal.BorderSubtle).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
+			Padding(0, 6, 4, 6).
 			Gap(8).
-			Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for i, f := range files {
-						active := i == block.Active
-						ftab := ui.ButtonBase(c.Key(f.Path)).
-							Padding(4, 9).
-							Radius(8).
-							Gap(6).
-							AlignItems(ui.Center).
-							Cursor(ui.CursorPointer).
-							Label(f.Name)
-						if active {
-							ftab.Background(pal.SurfaceMuted).Border(1, pal.BorderSubtle)
-						} else {
-							ftab.Border(1, ui.Transparent)
-							if ftab.Hovered() {
-								ftab.Background(pal.SurfaceHover)
-							}
-						}
-						ftab.Transition(components.HoverTransition)
-						components.ApplyPressScale(ftab, 0.96)
-						ftab.Children(func() {
-							fg := pal.TextMuted
-							if active {
-								fg = pal.Text
-							}
-							ui.Text(c, f.Name).Font(components.MonoFont).FontSize(12).TextColor(fg).SingleLine()
-							ui.Text(c, fmt.Sprintf("+%d", f.Added)).Font(components.MonoFont).FontSize(11).TextColor(pal.Success).SingleLine()
-							if f.Deleted > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", f.Deleted)).Font(components.MonoFont).FontSize(11).TextColor(pal.Danger).SingleLine()
-							}
-						})
-						if ftab.Clicked() {
-							a.focusPane(pane)
-							block.Active = i
-						}
-					}
-				})
-
-				if components.GhostButton(c, pal, a.t(c, "chat.quoteFile"), nil, pal.TextMuted, false) {
-					a.focusPane(pane)
-					a.addQuoteRefToTab(tab, cur.Name)
-				}
-			})
-
-		ui.Box(c).FillWidth().Height(190).Background(pal.Background).Children(func() {
-			editor.DiffView(c, cur.InlineDiff).Fill()
-		})
-
-		ui.Row(c).
-			FillWidth().
-			Padding(10, 14).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(pal.BorderSubtle).
 			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(10).
 			Children(func() {
-				note := a.t(c, "chat.diffPendingNote")
-				noteColor := pal.TextMuted
-				if block.Approved {
-					note = a.t(c, "chat.diffApprovedNote")
-					noteColor = pal.Success
-				}
-				ui.Text(c, note).FontSize(12).TextColor(noteColor)
-
-				if !block.Approved {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if components.SecondaryButton(c, pal, a.t(c, "chat.reject"), nil) {
-							a.focusPane(pane)
-							a.addQuoteRefToTab(tab, cur.Name)
+				ui.Text(c, hdrText).FontSize(12).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
+				if totalAdd > 0 || totalDel > 0 {
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+						if totalAdd > 0 {
+							ui.Text(c, fmt.Sprintf("+%d", totalAdd)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
 						}
-						if components.PrimaryButton(c, pal, a.t(c, "chat.approve"), nil) {
-							a.focusPane(pane)
-							block.Approved = true
-							t.Status = StatusReady
+						if totalDel > 0 {
+							ui.Text(c, fmt.Sprintf("-%d", totalDel)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
 						}
 					})
 				}
 			})
+
+		// Compact clickable file list; clicking any row jumps the right Diff drawer to that file.
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for i, f := range files {
+				idx := i
+				file := f
+				dir, ext, isCode := changedFileDirAndExt(file.Path)
+				fileIcon := icons.file
+				if isCode {
+					fileIcon = icons.fileCode
+				}
+
+				threadIdx := -1
+				for ti, tf := range t.Files {
+					if tf.Path == file.Path {
+						threadIdx = ti
+						break
+					}
+				}
+				isFocusedInDiff := a.ShowDiff && a.ActiveThreadID == t.ID && threadIdx >= 0 && a.ActiveFileIdx == threadIdx
+
+				row := ui.ButtonBase(c.Key("cf-"+file.Path)).
+					FillWidth().
+					Padding(7, 8).
+					Radius(8).
+					Justify(ui.SpaceBetween).
+					AlignItems(ui.Center).
+					Gap(12).
+					Cursor(ui.CursorPointer).
+					Label(file.Name).
+					Transition(components.HoverTransition)
+				if isFocusedInDiff {
+					row.Background(pal.SurfaceMuted)
+				} else if row.Hovered() {
+					row.Background(pal.SurfaceHover)
+				}
+				components.ApplyPressScale(row, 0.992)
+				row.Children(func() {
+					ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+						ui.Icon(c, fileIcon).FontSize(14).TextColor(pal.TextMuted).Shrink(0)
+						ui.Text(c, file.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+					})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if dir != "" {
+							ui.Text(c, dir).Font(components.MonoFont).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+						}
+						if file.Added > 0 || file.Deleted > 0 {
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+								if file.Added > 0 {
+									ui.Text(c, fmt.Sprintf("+%d", file.Added)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Success).SingleLine()
+								}
+								if file.Deleted > 0 {
+									ui.Text(c, fmt.Sprintf("-%d", file.Deleted)).Font(components.MonoFont).FontSize(11.5).TextColor(pal.Danger).SingleLine()
+								}
+							})
+						}
+						if ext != "" {
+							ui.Text(c, "· "+ext).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						}
+						ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
+					})
+				})
+				if row.Clicked() {
+					a.focusPane(pane)
+					block.Active = idx
+					a.ActiveThreadID = t.ID
+					a.ShowDiff = true
+					if threadIdx >= 0 {
+						a.ActiveFileIdx = threadIdx
+					}
+				}
+			}
+		})
 	})
 }
 
-func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, ap *ApprovalCard) {
+func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *ChatPane, t *Thread, m *Message, ap *ApprovalCard) {
 	if ap.State != ApprovalPending {
 		statusText := a.t(c, "chat.approvedBadge")
 		statusColor := pal.Success
@@ -1653,7 +1941,7 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 	if a.focusedPane() == pane && !a.CommandPalette.Open && !c.FocusTakesText() &&
 		(c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Cmd, ui.KeyEnter)) {
 		a.focusPane(pane)
-		a.approveToolCall(c, t, ap, false)
+		a.approveToolCall(c, t, m, ap, false)
 		return
 	}
 
@@ -1668,46 +1956,103 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Text(c, ap.Headline).Font(components.MonoFont).FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Text(c, ap.Note).FontSize(12).TextColor(pal.TextMuted)
-		})
-
-		components.Inset(c, pal).Padding(11, 14).Gap(6).Children(func() {
-			for _, kv := range ap.Params {
-				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, kv.Key).Width(78).FontSize(12).TextColor(pal.TextMuted).SingleLine()
-					ui.Text(c, kv.Value).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).Grow(1).MinWidth(0)
-				})
+			if strings.TrimSpace(ap.Note) != "" {
+				ui.Text(c, ap.Note).FontSize(12).TextColor(pal.TextMuted)
 			}
 		})
+
+		if len(ap.Params) > 0 {
+			components.Inset(c, pal).Padding(11, 14).Gap(6).Children(func() {
+				for _, kv := range ap.Params {
+					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, kv.Key).Width(78).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, kv.Value).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).Grow(1).MinWidth(0)
+					})
+				}
+			})
+		}
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 			if components.GhostButton(c, pal, a.t(c, "chat.deny"), nil, pal.Text, false) {
 				a.focusPane(pane)
-				ap.State = ApprovalDenied
-				if ap.HookApprovalID != "" && a.HookServer != nil {
-					a.HookServer.ResolveApproval(ap.HookApprovalID, false)
-				}
-				t.Status = StatusReady
+				a.denyToolCall(t, m, ap)
 			}
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if components.GhostButton(c, pal, a.t(c, "chat.alwaysAllow"), nil, pal.Text, false) {
 					a.focusPane(pane)
-					a.approveToolCall(c, t, ap, true)
+					a.approveToolCall(c, t, m, ap, true)
 				}
 				if components.PrimaryKeycapButton(c, pal, a.t(c, "chat.approve"), "↵", a.t(c, "chat.approveToolLabel")) {
 					a.focusPane(pane)
-					a.approveToolCall(c, t, ap, false)
+					a.approveToolCall(c, t, m, ap, false)
 				}
 			})
 		})
 	})
 }
 
-func (a *App) approveToolCall(c *ui.Context, t *Thread, ap *ApprovalCard, always bool) {
+func recordApprovalInWorkLog(m *Message, ap *ApprovalCard, outcome string) {
+	if m == nil || m.Tools == nil || ap == nil {
+		return
+	}
+	var target *ToolCallItem
+	for i := len(m.Tools.Items) - 1; i >= 0; i-- {
+		it := m.Tools.Items[i]
+		if ap.ToolID != "" && it.ID == ap.ToolID {
+			target = it
+			break
+		}
+		if target == nil && it.Kind != "reasoning" && it.Kind != "status" && it.Running {
+			target = it
+		}
+	}
+	if target == nil {
+		for i := len(m.Tools.Items) - 1; i >= 0; i-- {
+			it := m.Tools.Items[i]
+			if it.Kind != "reasoning" && it.Kind != "status" {
+				target = it
+				break
+			}
+		}
+	}
+	if target != nil {
+		target.Approval = outcome
+	}
+}
+
+func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {
+	ap.State = ApprovalDenied
+	recordApprovalInWorkLog(m, ap, "denied")
+	if ap.HookApprovalID != "" {
+		if t.RunHandle != nil {
+			t.RunHandle.ResolveApproval(ap.HookApprovalID, agent.ApprovalDeny)
+		}
+		if a.HookServer != nil {
+			a.HookServer.ResolveApproval(ap.HookApprovalID, false)
+		}
+	}
+	if t.RunHandle != nil {
+		t.Status = StatusRunning
+	} else {
+		t.Status = StatusReady
+	}
+}
+
+func (a *App) approveToolCall(c *ui.Context, t *Thread, m *Message, ap *ApprovalCard, always bool) {
 	ap.State = ApprovalApproved
-	if ap.HookApprovalID != "" && a.HookServer != nil {
-		a.HookServer.ResolveApproval(ap.HookApprovalID, true)
+	recordApprovalInWorkLog(m, ap, "approved")
+	decision := agent.ApprovalAllowOnce
+	if always {
+		decision = agent.ApprovalAllowAlways
+	}
+	if ap.HookApprovalID != "" {
+		if t.RunHandle != nil {
+			t.RunHandle.ResolveApproval(ap.HookApprovalID, decision)
+		}
+		if a.HookServer != nil {
+			a.HookServer.ResolveApproval(ap.HookApprovalID, true)
+		}
 	}
 	if t.RunHandle != nil {
 		t.Status = StatusRunning
@@ -1723,7 +2068,6 @@ func (a *App) approveToolCall(c *ui.Context, t *Thread, ap *ApprovalCard, always
 			Text: a.t(c, "reply.approvedDone"),
 		})
 	}
-	_ = always
 }
 
 func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *ChatTab, t *Thread) {
@@ -1829,7 +2173,25 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 					}
 				}
 
-				components.ComposerSurface(c, pal).Children(func() {
+				svc := c.Services()
+				surface := components.ComposerSurface(c, pal)
+				if dropped := surface.DroppedFiles(); len(dropped) > 0 {
+					a.addAttachmentPathsToTab(tab, dropped)
+				}
+				dragOver := surface.FileDragOver()
+				if dragOver {
+					surface.Border(1.5, pal.PrimaryBg)
+				}
+				surface.Children(func() {
+					if dragOver {
+						ui.Row(c).FillWidth().Padding(4, 6).Radius(8).Background(pal.SurfaceMuted).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.paperclip).FontSize(12).TextColor(pal.TextSecondary)
+							ui.Text(c, a.t(c, "chat.dropToAttach")).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+						})
+					}
+					if rmID := a.renderAttachmentStrip(c, pal, "comp-att-"+tab.ID, tab.Attachments, true); rmID != "" {
+						a.removeAttachmentFromTab(tab, rmID)
+					}
 					area := ui.TextAreaBase(c.Key("comp-"+tab.ID), &tab.ComposerInput).
 						Label(a.t(c, "chat.composerPlaceholder")).
 						Placeholder(a.t(c, "chat.composerPlaceholder")).
@@ -1838,6 +2200,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 						TextColor(pal.Text).
 						Lines(2, 5).
 						FillWidth().
+						OnPaste(func(text string) bool {
+							return a.handleComposerPaste(svc, tab, text)
+						}).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter {
 								return false
@@ -1852,7 +2217,7 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 								return false
 							}
 							tab.ComposerInput = k.Text()
-							if strings.TrimSpace(tab.ComposerInput) != "" {
+							if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
 								a.sendMessageInTab(nil, pane, tab)
 								k.SetText("")
 							}
@@ -1868,6 +2233,10 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 					compact := len(a.Panes) > 1
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							if components.IconButton(c, pal, a.t(c, "chat.attachFiles"), icons.paperclip, len(tab.Attachments) > 0) {
+								a.focusPane(pane)
+								a.openAttachmentPickerForTab(c, tab)
+							}
 							if components.GhostButton(c, pal, a.t(c, "chat.terminal"), icons.terminal, pal.TextMuted, tab.ShowTray) {
 								a.focusPane(pane)
 								a.toggleTerminalTrayForTab(c, tab)

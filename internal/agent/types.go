@@ -6,6 +6,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -31,12 +32,32 @@ const (
 	EventThinking
 	EventText
 	EventToolStart
+	EventToolUpdate
 	EventToolEnd
+	EventPlan
+	EventUsage
+	EventStatus
 	EventApproval
 	EventLog
 	EventDone
 	EventError
 )
+
+// PlanStep is one step in an agent's live task / plan checklist.
+type PlanStep struct {
+	Title  string
+	Status string // "pending", "in_progress", "done", "failed", "skipped"
+}
+
+// UsageStats reports token accounting and optional USD cost for a turn.
+type UsageStats struct {
+	InputTokens    int
+	OutputTokens   int
+	CachedTokens   int
+	ThinkingTokens int
+	TotalTokens    int
+	CostUSD        float64
+}
 
 // ApprovalParam is one key-value pair rendered inside an inline ApprovalCard.
 type ApprovalParam struct {
@@ -44,17 +65,31 @@ type ApprovalParam struct {
 	Value string
 }
 
+// ApprovalDecision represents the user's choice on an interactive tool
+// permission prompt emitted by a bidirectional runner (such as Antigravity ACP).
+type ApprovalDecision int
+
+const (
+	ApprovalAllowOnce ApprovalDecision = iota
+	ApprovalAllowAlways
+	ApprovalDeny
+)
+
 // Event is a normalized streaming message delivered from an agent runner or hook.
 type Event struct {
 	Kind             EventKind
 	SessionID        string
 	Text             string
 	ToolID           string
-	ToolKind         string // "file", "search", "edit"
+	ToolParentID     string
+	ToolKind         string // "file", "search", "edit", "command", "subagent", "status"
 	ToolLabel        string
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
 	ToolExitCode     *int
+	ToolError        bool
+	PlanSteps        []PlanStep
+	Usage            *UsageStats
 	ApprovalID       string
 	ApprovalHeadline string
 	ApprovalRisk     string // "high", "medium", "low"
@@ -68,6 +103,7 @@ type RunRequest struct {
 	Provider     Provider
 	WorktreePath string
 	Prompt       string
+	Images       []string
 	SessionID    string
 	Model        string
 	Effort       string // "", "low", "medium", "high", "xhigh", "max"
@@ -78,8 +114,9 @@ type RunRequest struct {
 
 // RunHandle controls an active background agent process.
 type RunHandle struct {
-	cancel func()
-	done   chan struct{}
+	cancel          func()
+	done            chan struct{}
+	resolveApproval func(approvalID string, decision ApprovalDecision) bool
 }
 
 // NewRunHandle constructs a RunHandle with custom cancellation and completion
@@ -89,6 +126,25 @@ func NewRunHandle(cancel func(), done chan struct{}) *RunHandle {
 		cancel: cancel,
 		done:   done,
 	}
+}
+
+// NewInteractiveRunHandle constructs a RunHandle that also supports answering
+// interactive tool permission prompts (e.g. Antigravity ACP session/request_permission).
+func NewInteractiveRunHandle(cancel func(), done chan struct{}, resolveApproval func(approvalID string, decision ApprovalDecision) bool) *RunHandle {
+	return &RunHandle{
+		cancel:          cancel,
+		done:            done,
+		resolveApproval: resolveApproval,
+	}
+}
+
+// ResolveApproval delivers the user's permission decision for approvalID to the
+// active runner. Returns true if approvalID matched an open waiting prompt.
+func (h *RunHandle) ResolveApproval(approvalID string, decision ApprovalDecision) bool {
+	if h == nil || h.resolveApproval == nil || approvalID == "" {
+		return false
+	}
+	return h.resolveApproval(approvalID, decision)
 }
 
 // Cancel terminates the running agent process group immediately.
@@ -168,15 +224,16 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return nil, fmt.Errorf("%s CLI not found in PATH", bin)
 	}
 
+	if req.Provider == ProviderAntigravity {
+		return startAntigravityACP(ctx, binPath, req, onEvent)
+	}
+
 	var args []string
 	var parser func(line string, emit func(Event))
 	switch req.Provider {
 	case ProviderCodex:
 		args = buildCodexArgs(req)
 		parser = newCodexParser()
-	case ProviderAntigravity:
-		args = buildAntigravityArgs(req)
-		parser = newAntigravityParser()
 	default:
 		args = buildClaudeArgs(req)
 		parser = newClaudeParser()
@@ -314,10 +371,12 @@ func scanLines(r io.Reader, handle func(string)) {
 }
 
 // classifyToolKind maps tool names across Claude, Codex, and Antigravity into
-// Cove's three UI icon kinds ("file", "search", "edit").
+// Cove's semantic UI icon kinds ("file", "search", "edit", "subagent").
 func classifyToolKind(name string) string {
-	n := strings.ToLower(name)
+	n := strings.ToLower(strings.TrimSpace(name))
 	switch {
+	case n == "agent" || n == "task" || strings.Contains(n, "subagent"):
+		return "subagent"
 	case strings.Contains(n, "edit") || strings.Contains(n, "write") || strings.Contains(n, "patch") || strings.Contains(n, "replace") || strings.Contains(n, "create"):
 		return "edit"
 	case strings.Contains(n, "search") || strings.Contains(n, "grep") || strings.Contains(n, "glob") || strings.Contains(n, "find") || strings.Contains(n, "bash") || strings.Contains(n, "command") || strings.Contains(n, "exec") || strings.Contains(n, "shell"):
@@ -325,6 +384,53 @@ func classifyToolKind(name string) string {
 	default:
 		return "file"
 	}
+}
+
+// normalizePlanStatus maps provider-specific checklist statuses (Claude, Codex,
+// Antigravity ACP/stream) into Cove's canonical five states.
+func normalizePlanStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "completed", "done", "complete", "finished", "success":
+		return "done"
+	case "in_progress", "in-progress", "running", "active", "working":
+		return "in_progress"
+	case "failed", "error":
+		return "failed"
+	case "skipped", "cancelled", "canceled":
+		return "skipped"
+	default:
+		return "pending"
+	}
+}
+
+// parseUpdateStepsPlan extracts PlanSteps from Antigravity's `update_steps`
+// tool parameters (`{"steps":[{"title":"...","status":"..."}]}`).
+func parseUpdateStepsPlan(raw json.RawMessage) []PlanStep {
+	if len(raw) == 0 {
+		return nil
+	}
+	var payload struct {
+		Steps []struct {
+			Title   string `json:"title"`
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Steps) == 0 {
+		return nil
+	}
+	out := make([]PlanStep, 0, len(payload.Steps))
+	for _, s := range payload.Steps {
+		title := strings.TrimSpace(firstNonEmpty(s.Title, s.Content))
+		if title == "" {
+			continue
+		}
+		out = append(out, PlanStep{
+			Title:  title,
+			Status: normalizePlanStatus(s.Status),
+		})
+	}
+	return out
 }
 
 // summarizeStderr extracts the most informative error line(s) from CLI stderr,

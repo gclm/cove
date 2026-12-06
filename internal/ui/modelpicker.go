@@ -245,7 +245,7 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 						})
 						if row.Clicked() {
 							tab.NewRepoIdx = idx
-							tab.NewBranchIdx = 0
+							tab.NewBranchIdx = a.preferredBranchIndex(a.Repos[idx])
 							a.SimplePicker.Open = false
 						}
 					}
@@ -283,6 +283,7 @@ func (a *App) renderSimplePickerPopover(c *ui.Context, pal components.Palette, w
 					})
 					if row.Clicked() {
 						tab.NewBranchIdx = idx
+						a.rememberRepoBranch(repo, br)
 						a.SimplePicker.Open = false
 					}
 				}
@@ -429,8 +430,7 @@ func (a *App) applyPickedModel(c *ui.Context, prov Provider, modelID, effort str
 			tab.NewModelID = modelID
 			tab.NewEffort = effort
 			tab.NewMode = agent.NormalizePermissionMode(agent.Provider(prov), tab.NewMode)
-			a.DefaultModels[prov] = modelID
-			a.DefaultEfforts[prov] = effort
+			a.rememberModelSelection(prov, modelID, effort, false)
 		} else if th := a.threadByID(tab.ThreadID); th != nil {
 			// Active sessions remain bound to their original vendor so CLI session
 			// resumption IDs never cross incompatible backends.
@@ -438,8 +438,7 @@ func (a *App) applyPickedModel(c *ui.Context, prov Provider, modelID, effort str
 			th.ModelID = modelID
 			th.Effort = effort
 			th.ModelLabel = a.composerModelLabel(c, prov, modelID, effort, false)
-			a.DefaultModels[prov] = modelID
-			a.DefaultEfforts[prov] = effort
+			a.rememberModelSelection(prov, modelID, effort, false)
 		}
 	}
 	a.savePreferences()

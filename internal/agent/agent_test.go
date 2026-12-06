@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +135,64 @@ func TestParseAntigravityStream(t *testing.T) {
 	if !gotSession || !gotThinking || !gotToolStart || !gotToolEnd {
 		t.Fatalf("missing expected Antigravity events: session=%v thinking=%v toolStart=%v toolEnd=%v",
 			gotSession, gotThinking, gotToolStart, gotToolEnd)
+	}
+}
+
+func TestParseAntigravityStreamLoadsRealThinkingFromTranscript(t *testing.T) {
+	brainRoot := t.TempDir()
+	prevRoots := agyBrainRootsOverride
+	agyBrainRootsOverride = []string{brainRoot}
+	t.Cleanup(func() { agyBrainRootsOverride = prevRoots })
+
+	convID := "conv-real-thinking"
+	logDir := filepath.Join(brainRoot, convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	compact := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"fix bug"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","thinking":"First, inspect the git diff base calculation in internal/git/git.go."}`,
+		`{"step_index":2,"type":"GENERIC","content":"ok"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","thinking":"Truncated preview...","truncated_fields":["thinking"]}`,
+	}, "\n") + "\n"
+	full := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"fix bug"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","thinking":"First, inspect the git diff base calculation in internal/git/git.go."}`,
+		`{"step_index":2,"type":"GENERIC","content":"ok"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","thinking":"Full un-truncated reasoning trace from transcript_full.jsonl."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(compact), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "transcript_full.jsonl"), []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := []string{
+		`{"event":"init","conversation_id":"conv-real-thinking","init":{"cwd":"/tmp/demo"}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"conv-real-thinking","step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":1.8,"usage":{"thinking_tokens":140}}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"conv-real-thinking","step_index":2,"state":"DONE","step_type":"tool","tool_name":"view_file","duration_seconds":0.2,"tool_info":{"name":"view_file","parameters":{"Path":"git.go"},"output":"package git"}}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"conv-real-thinking","step_index":3,"state":"DONE","step_type":"agent_response","duration_seconds":2.2,"usage":{"thinking_tokens":380}}}`,
+		`{"event":"result","result":{"conversation_id":"conv-real-thinking","status":"SUCCESS","response":"Done.","duration_seconds":4.2,"num_turns":1,"usage":{"thinking_tokens":520,"total_tokens":2000}}}`,
+	}
+
+	var thinkings []string
+	parse := newAntigravityParser()
+	for _, l := range lines {
+		parse(l, func(e Event) {
+			if e.Kind == EventThinking {
+				thinkings = append(thinkings, e.Text)
+			}
+		})
+	}
+	if len(thinkings) != 2 {
+		t.Fatalf("expected 2 real thinking events across steps 1 and 3, got %d: %#v", len(thinkings), thinkings)
+	}
+	if thinkings[0] != "First, inspect the git diff base calculation in internal/git/git.go." {
+		t.Fatalf("unexpected step 1 thinking: %q", thinkings[0])
+	}
+	if thinkings[1] != "Full un-truncated reasoning trace from transcript_full.jsonl." {
+		t.Fatalf("unexpected step 3 full thinking: %q", thinkings[1])
 	}
 }
 
@@ -426,5 +486,181 @@ func TestParsersPreserveMultilineOutputAndExitCodes(t *testing.T) {
 	}
 	if !strings.Contains(claudeEvs[0].ToolDetail, "\n2: func main()") {
 		t.Fatalf("expected multiline Claude tool_result preserved, got %q", claudeEvs[0].ToolDetail)
+	}
+}
+
+func TestClaudeStreamingPartialMessagesPlanUsageErrorsAndSubagents(t *testing.T) {
+	args := buildClaudeArgs(RunRequest{Provider: ProviderClaude, Prompt: "ship it"})
+	if !strings.Contains(strings.Join(args, " "), "--include-partial-messages") {
+		t.Fatalf("expected --include-partial-messages in Claude args: %v", args)
+	}
+
+	lines := []string{
+		`{"type":"system","subtype":"compact_boundary"}`,
+		`{"type":"stream_event","event":{"type":"message_start"}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Step "}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"one."}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"world!"}}}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Step one."},{"type":"text","text":"Hello world!"},{"type":"tool_use","id":"tu-plan","name":"TodoWrite","input":{"todos":[{"content":"Inspect","status":"completed"},{"content":"Patch","status":"in_progress"}]}},{"type":"tool_use","id":"tu-sub","name":"Agent","input":{"description":"Audit parser","subagent_type":"Explore"}}]}}`,
+		`{"type":"assistant","parent_tool_use_id":"tu-sub","message":{"content":[{"type":"tool_use","id":"tu-child","name":"Read","input":{"file_path":"a.go"}}]}}`,
+		`{"type":"user","parent_tool_use_id":"tu-sub","message":{"content":[{"type":"tool_result","tool_use_id":"tu-child","content":"file not found","is_error":true}]}}`,
+		`{"type":"result","result":"Hello world!","total_cost_usd":0.042,"usage":{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":3000}}`,
+	}
+
+	var (
+		textOut, thinkOut string
+		gotStatus         bool
+		gotPlan           []PlanStep
+		gotSubagent       bool
+		gotNestedErr      bool
+		gotUsage          *UsageStats
+	)
+	parse := newClaudeParser()
+	for _, l := range lines {
+		parse(l, func(e Event) {
+			switch e.Kind {
+			case EventStatus:
+				if strings.Contains(e.Text, "compacted") {
+					gotStatus = true
+				}
+			case EventThinking:
+				thinkOut += e.Text
+			case EventText:
+				textOut += e.Text
+			case EventPlan:
+				gotPlan = e.PlanSteps
+			case EventToolStart:
+				if e.ToolID == "tu-sub" && e.ToolKind == "subagent" && strings.Contains(e.ToolLabel, "Audit parser") {
+					gotSubagent = true
+				}
+			case EventToolEnd:
+				if e.ToolID == "tu-child" && e.ToolParentID == "tu-sub" && e.ToolError {
+					gotNestedErr = true
+				}
+			case EventUsage:
+				gotUsage = e.Usage
+			}
+		})
+	}
+	if thinkOut != "Step one." {
+		t.Fatalf("expected deduplicated streamed thinking 'Step one.', got %q", thinkOut)
+	}
+	if textOut != "Hello world!" {
+		t.Fatalf("expected deduplicated streamed text 'Hello world!', got %q", textOut)
+	}
+	if !gotStatus || len(gotPlan) != 2 || gotPlan[0].Status != "done" || gotPlan[1].Status != "in_progress" {
+		t.Fatalf("unexpected status=%v plan=%+v", gotStatus, gotPlan)
+	}
+	if !gotSubagent || !gotNestedErr {
+		t.Fatalf("expected subagent=%v nestedErr=%v", gotSubagent, gotNestedErr)
+	}
+	if gotUsage == nil || gotUsage.TotalTokens != 4200 || gotUsage.CostUSD < 0.04 {
+		t.Fatalf("unexpected Claude usage: %+v", gotUsage)
+	}
+}
+
+func TestCodexItemUpdatedTodoListUsageAndErrors(t *testing.T) {
+	lines := []string{
+		`{"type":"thread.started","thread_id":"codex-2"}`,
+		`{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"go test ./..."}}`,
+		`{"type":"item.updated","item":{"id":"cmd-1","type":"command_execution","command":"go test ./...","aggregated_output":"running...\n"}}`,
+		`{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"go test ./...","aggregated_output":"running...\nFAIL","exit_code":1,"status":"failed"}}`,
+		`{"type":"item.updated","item":{"id":"r-1","type":"reasoning","text":"Checking "}}`,
+		`{"type":"item.completed","item":{"id":"r-1","type":"reasoning","text":"Checking tests."}}`,
+		`{"type":"item.updated","item":{"id":"td-1","type":"todo_list","items":[{"text":"Run tests","completed":true},{"text":"Fix race","completed":false}]}}`,
+		`{"type":"item.updated","item":{"id":"m-1","type":"agent_message","text":"Done "}}`,
+		`{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":"Done fixing."}}`,
+		`{"type":"reconnecting","message":"Reconnecting to Codex"}`,
+		`{"type":"turn.completed","usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400}}`,
+	}
+
+	var (
+		thinkOut, textOut string
+		gotUpdate         bool
+		gotFailedTool     bool
+		gotPlan           []PlanStep
+		gotStatus         bool
+		gotUsage          *UsageStats
+	)
+	parse := newCodexParser()
+	for _, l := range lines {
+		parse(l, func(e Event) {
+			switch e.Kind {
+			case EventThinking:
+				thinkOut += e.Text
+			case EventText:
+				textOut += e.Text
+			case EventToolUpdate:
+				if e.ToolID == "cmd-1" && strings.Contains(e.ToolDetail, "running...") {
+					gotUpdate = true
+				}
+			case EventToolEnd:
+				if e.ToolID == "cmd-1" && e.ToolError {
+					gotFailedTool = true
+				}
+			case EventPlan:
+				gotPlan = e.PlanSteps
+			case EventStatus:
+				gotStatus = strings.Contains(e.Text, "Reconnecting")
+			case EventUsage:
+				gotUsage = e.Usage
+			}
+		})
+	}
+	if thinkOut != "Checking tests." {
+		t.Fatalf("expected deduplicated Codex thinking, got %q", thinkOut)
+	}
+	if textOut != "Done fixing." {
+		t.Fatalf("expected deduplicated Codex text, got %q", textOut)
+	}
+	if !gotUpdate || !gotFailedTool || !gotStatus || len(gotPlan) != 2 || gotPlan[0].Status != "done" {
+		t.Fatalf("unexpected Codex streaming results: update=%v failed=%v status=%v plan=%+v", gotUpdate, gotFailedTool, gotStatus, gotPlan)
+	}
+	if gotUsage == nil || gotUsage.TotalTokens != 5400 || gotUsage.CachedTokens != 2000 {
+		t.Fatalf("unexpected Codex usage: %+v", gotUsage)
+	}
+}
+
+func TestAntigravityStreamPlanToolErrorSubagentCheckpointUsage(t *testing.T) {
+	lines := []string{
+		`{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"checkpoint"}}`,
+		`{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"subagent","duration_seconds":1.2,"subagent_info":{"role":"Codebase Researcher","type_name":"research","conversation_id":"sub-1"}}}`,
+		`{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"update_steps","tool_info":{"name":"update_steps","parameters":{"steps":[{"title":"Inspect","status":"done"},{"title":"Fix","status":"in_progress"}]}}}}`,
+		`{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"edit_file","tool_info":{"name":"edit_file","parameters":{"Path":"foo.go"},"error":{"type":"PermissionError","message":"read-only file"}}}}`,
+		`{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"Done","duration_seconds":2.0,"usage":{"input_tokens":800,"output_tokens":200,"thinking_tokens":100,"cache_read_tokens":400,"total_tokens":1500}}}`,
+	}
+
+	var (
+		gotCheckpoint bool
+		gotSubagent   bool
+		gotPlan       []PlanStep
+		gotToolErr    bool
+		gotUsage      *UsageStats
+	)
+	parse := newAntigravityParser()
+	for _, l := range lines {
+		parse(l, func(e Event) {
+			switch e.Kind {
+			case EventStatus:
+				gotCheckpoint = strings.Contains(e.Text, "Checkpoint")
+			case EventToolStart:
+				if e.ToolKind == "subagent" && strings.Contains(e.ToolLabel, "Codebase Researcher") {
+					gotSubagent = true
+				}
+			case EventPlan:
+				gotPlan = e.PlanSteps
+			case EventToolEnd:
+				if e.ToolID == "agy-step-4" && e.ToolError && strings.Contains(e.ToolDetail, "PermissionError: read-only file") {
+					gotToolErr = true
+				}
+			case EventUsage:
+				gotUsage = e.Usage
+			}
+		})
+	}
+	if !gotCheckpoint || !gotSubagent || len(gotPlan) != 2 || !gotToolErr || gotUsage == nil || gotUsage.TotalTokens != 1500 {
+		t.Fatalf("unexpected Antigravity stream results: cp=%v sub=%v plan=%+v err=%v usage=%+v",
+			gotCheckpoint, gotSubagent, gotPlan, gotToolErr, gotUsage)
 	}
 }

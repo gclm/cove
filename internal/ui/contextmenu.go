@@ -478,29 +478,136 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 		})
 	})
 
-	// Render active dropdown in a higher floating Overlay layer so it hovers
-	// cleanly over the modal without ever changing the modal's height.
+	// Render active dropdown in a higher floating Overlay layer wrapped in its own
+	// .Modal() focus scope so its search TextInputBase can receive keyboard focus
+	// above components.Modal's DialogBase focus trap without resizing the modal.
 	if a.NewWorktree.Open && (a.NewWorktree.BranchDropOpen || a.NewWorktree.AgentDropOpen) {
 		ui.Overlay(c, func() {
-			dismiss := ui.ButtonBase(c.Key("nw-pop-backdrop")).
+			popLayer := ui.Box(c.Key("nw-pop-modal")).
 				Absolute().
 				Left(0).
 				Top(0).
 				Fill().
 				ZIndex(110).
-				Label("Dismiss picker")
-			if dismiss.Clicked() || dismiss.RightClicked() {
+				Modal()
+			if popLayer.OverlayShortcut(0, ui.KeyEscape) {
 				a.NewWorktree.BranchDropOpen = false
 				a.NewWorktree.AgentDropOpen = false
 				return
 			}
+			popLayer.Children(func() {
+				dismiss := ui.ButtonBase(c.Key("nw-pop-backdrop")).
+					Absolute().
+					Left(0).
+					Top(0).
+					Fill().
+					ZIndex(110).
+					Label("Dismiss picker")
+				if dismiss.Clicked() || dismiss.RightClicked() {
+					a.NewWorktree.BranchDropOpen = false
+					a.NewWorktree.AgentDropOpen = false
+					return
+				}
 
-			if a.NewWorktree.BranchDropOpen {
-				anchor := a.NewWorktree.BranchAnchor
+				if a.NewWorktree.BranchDropOpen {
+					anchor := a.NewWorktree.BranchAnchor
+					cardW := max(anchor.W, float32(432))
+					const estH float32 = 210
+					px, py := components.ClampPosition(anchor.X, anchor.Y+anchor.H+6, cardW, estH, 12, winBounds)
+					ui.Column(c.Key("nw-branch-drop")).
+						Absolute().
+						Left(px).
+						Top(py).
+						Width(cardW).
+						Radius(12).
+						Background(pal.Surface).
+						Border(1, pal.BorderStrong).
+						Shadow(0, 18, 44, 0, pal.ShadowThumb).
+						ZIndex(111).
+						Clip().
+						Children(func() {
+							var branchSearchIn ui.Element
+							ui.Row(c).
+								FillWidth().
+								Padding(8, 10).
+								Gap(7).
+								BorderWidth(0, 0, 1, 0).
+								BorderColor(pal.BorderSubtle).
+								AlignItems(ui.Center).
+								Children(func() {
+									ui.Icon(c, icons.search).FontSize(12).TextColor(pal.TextMuted)
+									searchLbl := a.t(c, "newWorktree.searchBranch")
+									branchSearchIn = ui.TextInputBase(c.Key("nw-branch-search"), &a.NewWorktree.BranchSearch).
+										Label(searchLbl).
+										Placeholder(searchLbl).
+										PlaceholderColor(pal.TextMuted).
+										FontSize(12).
+										TextColor(pal.Text).
+										MinHeight(20).
+										Grow(1).
+										AutoFocus()
+								})
+							q := strings.ToLower(strings.TrimSpace(a.NewWorktree.BranchSearch))
+							var firstMatch string
+							ui.Scroll(c.Key("nw-branch-scroll")).MaxHeight(168).FillWidth().Padding(4).Children(func() {
+								ui.Column(c).FillWidth().Gap(2).Children(func() {
+									for _, br := range branches {
+										if q != "" && !strings.Contains(strings.ToLower(br), q) {
+											continue
+										}
+										if firstMatch == "" {
+											firstMatch = br
+										}
+										b := br
+										sel := b == a.NewWorktree.BaseBranch
+										row := ui.ButtonBase(c.Key("nw-br-"+b)).
+											FillWidth().
+											Padding(7, 9).
+											Radius(8).
+											Justify(ui.SpaceBetween).
+											AlignItems(ui.Center).
+											Gap(8).
+											Cursor(ui.CursorPointer).
+											Label(b)
+										if sel {
+											row.Background(pal.SurfaceMuted)
+										} else if row.Hovered() {
+											row.Background(pal.SurfaceHover)
+										}
+										row.Children(func() {
+											ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+												ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
+												ui.Text(c, b).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).SingleLine()
+											})
+											if sel {
+												ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
+											}
+										})
+										if row.Clicked() {
+											a.NewWorktree.BaseBranch = b
+											a.NewWorktree.BranchDropOpen = false
+											a.NewWorktree.BranchSearch = ""
+											a.rememberRepoBranch(*repo, b)
+										}
+									}
+								})
+							})
+							if branchSearchIn.Submitted() && firstMatch != "" {
+								a.NewWorktree.BaseBranch = firstMatch
+								a.NewWorktree.BranchDropOpen = false
+								a.NewWorktree.BranchSearch = ""
+								a.rememberRepoBranch(*repo, firstMatch)
+							}
+						})
+					return
+				}
+
+				// Floating Orca-style Agent & Model selector card.
+				anchor := a.NewWorktree.AgentAnchor
 				cardW := max(anchor.W, float32(432))
-				const estH float32 = 210
+				const estH float32 = 300
 				px, py := components.ClampPosition(anchor.X, anchor.Y+anchor.H+6, cardW, estH, 12, winBounds)
-				ui.Column(c.Key("nw-branch-drop")).
+				ui.Column(c.Key("nw-agent-card")).
 					Absolute().
 					Left(px).
 					Top(py).
@@ -508,259 +615,191 @@ func (a *App) renderNewWorktreeModal(c *ui.Context, pal components.Palette, winB
 					Radius(12).
 					Background(pal.Surface).
 					Border(1, pal.BorderStrong).
-					Shadow(0, 18, 44, 0, pal.ShadowThumb).
+					Shadow(0, 20, 48, 0, pal.ShadowThumb).
 					ZIndex(111).
 					Clip().
 					Children(func() {
+						// Vendor brand icon tab bar with bottom active indicator.
 						ui.Row(c).
 							FillWidth().
-							Padding(8, 10).
+							Padding(6, 10, 0, 10).
+							Gap(4).
+							BorderWidth(0, 0, 1, 0).
+							BorderColor(pal.BorderSubtle).
+							AlignItems(ui.End).
+							Children(func() {
+								for _, m := range enabled {
+									opt := m
+									active := opt.Provider == prov
+									tab := ui.ButtonBase(c.Key("nw-prov-"+string(opt.Provider))).
+										Padding(6, 12, 8, 12).
+										Radius(8, 8, 0, 0).
+										Center().
+										Cursor(ui.CursorPointer).
+										Label(opt.Name)
+									if active {
+										tab.BorderWidth(0, 0, 2, 0).BorderColor(pal.Text)
+									} else {
+										tab.BorderWidth(0, 0, 2, 0).BorderColor(ui.Transparent)
+										if tab.Hovered() {
+											tab.Background(pal.SurfaceHover)
+										}
+									}
+									tab.Children(func() {
+										renderProviderIcon(c, opt.Provider, 17, pal)
+									})
+									if tab.Clicked() && !active {
+										a.NewWorktree.Provider = opt.Provider
+										a.NewWorktree.ModelID = a.defaultModelIDFor(opt.Provider)
+										a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
+										a.NewWorktree.ModelSearch = ""
+										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+									}
+								}
+							})
+
+						// Search models + refresh row.
+						ui.Row(c).
+							FillWidth().
+							Padding(7, 10).
 							Gap(7).
 							BorderWidth(0, 0, 1, 0).
 							BorderColor(pal.BorderSubtle).
 							AlignItems(ui.Center).
 							Children(func() {
 								ui.Icon(c, icons.search).FontSize(12).TextColor(pal.TextMuted)
-								ui.TextInputBase(c.Key("nw-branch-search"), &a.NewWorktree.BranchSearch).
-									Placeholder(a.t(c, "newWorktree.searchBranch")).
+								searchLbl := a.tf(c, "newWorktree.searchModels", map[string]any{"agent": providerDisplayName(prov)})
+								ui.TextInputBase(c.Key("nw-model-search"), &a.NewWorktree.ModelSearch).
+									Label(searchLbl).
+									Placeholder(searchLbl).
 									PlaceholderColor(pal.TextMuted).
 									FontSize(12).
 									TextColor(pal.Text).
-									Grow(1)
+									MinHeight(20).
+									Grow(1).
+									AutoFocus()
+								refBtn := ui.ButtonBase(c.Key("nw-refresh-models")).
+									Size(22, 22).
+									Radius(6).
+									Center().
+									Cursor(ui.CursorPointer).
+									Label(a.t(c, "newWorktree.refreshModels"))
+								if refBtn.Hovered() {
+									refBtn.Background(pal.SurfaceHover)
+								}
+								refBtn.Children(func() {
+									ui.Icon(c, icons.refresh).FontSize(12).TextColor(pal.TextMuted)
+								})
+								if refBtn.Clicked() {
+									a.refreshModelsForProviderAsync(prov)
+								}
 							})
-						q := strings.ToLower(strings.TrimSpace(a.NewWorktree.BranchSearch))
-						ui.Scroll(c.Key("nw-branch-scroll")).MaxHeight(168).FillWidth().Padding(4).Children(func() {
+
+						// Scrollable model list (160px = 5 clean rows without slicing the 6th row in half).
+						mq := strings.ToLower(strings.TrimSpace(a.NewWorktree.ModelSearch))
+						ui.Scroll(c.Key("nw-model-scroll")).MaxHeight(160).FillWidth().Padding(4).Children(func() {
 							ui.Column(c).FillWidth().Gap(2).Children(func() {
-								for _, br := range branches {
-									if q != "" && !strings.Contains(strings.ToLower(br), q) {
+								for _, ch := range choices {
+									choice := ch
+									lbl := choice.Label
+									if choice.ID == "" {
+										lbl = a.t(c, "model.default")
+									}
+									if mq != "" && !strings.Contains(strings.ToLower(lbl), mq) && !strings.Contains(strings.ToLower(choice.ID), mq) {
 										continue
 									}
-									b := br
-									sel := b == a.NewWorktree.BaseBranch
-									row := ui.ButtonBase(c.Key("nw-br-"+b)).
+									matched, _ := choice.MatchesModel(a.NewWorktree.ModelID, a.NewWorktree.Effort)
+									ic, icColor := modelIconAndColor(choice.IconKind, pal)
+
+									row := ui.ButtonBase(c.Key("nw-mdl-"+string(prov)+"-"+choice.ID)).
 										FillWidth().
-										Padding(7, 9).
+										Padding(7, 10).
 										Radius(8).
 										Justify(ui.SpaceBetween).
 										AlignItems(ui.Center).
 										Gap(8).
 										Cursor(ui.CursorPointer).
-										Label(b)
-									if sel {
+										Label(lbl)
+									if matched {
 										row.Background(pal.SurfaceMuted)
 									} else if row.Hovered() {
 										row.Background(pal.SurfaceHover)
 									}
 									row.Children(func() {
-										ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-											ui.Icon(c, icons.branch).FontSize(11).TextColor(pal.TextMuted)
-											ui.Text(c, b).Font(components.MonoFont).FontSize(12).TextColor(pal.Text).SingleLine()
+										ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+											renderBrandIcon(c, ic, 14, icColor)
+											ui.Text(c, lbl).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
 										})
-										if sel {
-											ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Success)
+										if matched {
+											ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
 										}
 									})
 									if row.Clicked() {
-										a.NewWorktree.BaseBranch = b
-										a.NewWorktree.BranchDropOpen = false
-										a.NewWorktree.BranchSearch = ""
+										a.NewWorktree.ModelID = choice.ID
+										a.NewWorktree.Effort = choice.DefaultEffort
+										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
 									}
 								}
 							})
 						})
-					})
-				return
-			}
 
-			// Floating Orca-style Agent & Model selector card.
-			anchor := a.NewWorktree.AgentAnchor
-			cardW := max(anchor.W, float32(432))
-			const estH float32 = 300
-			px, py := components.ClampPosition(anchor.X, anchor.Y+anchor.H+6, cardW, estH, 12, winBounds)
-			ui.Column(c.Key("nw-agent-card")).
-				Absolute().
-				Left(px).
-				Top(py).
-				Width(cardW).
-				Radius(12).
-				Background(pal.Surface).
-				Border(1, pal.BorderStrong).
-				Shadow(0, 20, 48, 0, pal.ShadowThumb).
-				ZIndex(111).
-				Clip().
-				Children(func() {
-					// Vendor brand icon tab bar with bottom active indicator.
-					ui.Row(c).
-						FillWidth().
-						Padding(6, 10, 0, 10).
-						Gap(4).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.BorderSubtle).
-						AlignItems(ui.End).
-						Children(func() {
-							for _, m := range enabled {
-								opt := m
-								active := opt.Provider == prov
-								tab := ui.ButtonBase(c.Key("nw-prov-"+string(opt.Provider))).
-									Padding(6, 12, 8, 12).
-									Radius(8, 8, 0, 0).
-									Center().
-									Cursor(ui.CursorPointer).
-									Label(opt.Name)
-								if active {
-									tab.BorderWidth(0, 0, 2, 0).BorderColor(pal.Text)
-								} else {
-									tab.BorderWidth(0, 0, 2, 0).BorderColor(ui.Transparent)
-									if tab.Hovered() {
-										tab.Background(pal.SurfaceHover)
-									}
-								}
-								tab.Children(func() {
-									renderProviderIcon(c, opt.Provider, 17, pal)
-								})
-								if tab.Clicked() && !active {
-									a.NewWorktree.Provider = opt.Provider
-									a.NewWorktree.ModelID = a.defaultModelIDFor(opt.Provider)
-									a.NewWorktree.Effort = a.defaultEffortFor(opt.Provider)
-									a.NewWorktree.ModelSearch = ""
-								}
-							}
-						})
-
-					// Search models + refresh row.
-					ui.Row(c).
-						FillWidth().
-						Padding(7, 10).
-						Gap(7).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.BorderSubtle).
-						AlignItems(ui.Center).
-						Children(func() {
-							ui.Icon(c, icons.search).FontSize(12).TextColor(pal.TextMuted)
-							ui.TextInputBase(c.Key("nw-model-search"), &a.NewWorktree.ModelSearch).
-								Placeholder(a.tf(c, "newWorktree.searchModels", map[string]any{"agent": providerDisplayName(prov)})).
-								PlaceholderColor(pal.TextMuted).
-								FontSize(12).
-								TextColor(pal.Text).
-								Grow(1)
-							refBtn := ui.ButtonBase(c.Key("nw-refresh-models")).
-								Size(22, 22).
-								Radius(6).
-								Center().
-								Cursor(ui.CursorPointer).
-								Label(a.t(c, "newWorktree.refreshModels"))
-							if refBtn.Hovered() {
-								refBtn.Background(pal.SurfaceHover)
-							}
-							refBtn.Children(func() {
-								ui.Icon(c, icons.refresh).FontSize(12).TextColor(pal.TextMuted)
-							})
-							if refBtn.Clicked() {
-								a.refreshModelsForProviderAsync(prov)
-							}
-						})
-
-					// Scrollable model list (160px = 5 clean rows without slicing the 6th row in half).
-					mq := strings.ToLower(strings.TrimSpace(a.NewWorktree.ModelSearch))
-					ui.Scroll(c.Key("nw-model-scroll")).MaxHeight(160).FillWidth().Padding(4).Children(func() {
-						ui.Column(c).FillWidth().Gap(2).Children(func() {
-							for _, ch := range choices {
-								choice := ch
-								lbl := choice.Label
-								if choice.ID == "" {
-									lbl = a.t(c, "model.default")
-								}
-								if mq != "" && !strings.Contains(strings.ToLower(lbl), mq) && !strings.Contains(strings.ToLower(choice.ID), mq) {
-									continue
-								}
-								matched, _ := choice.MatchesModel(a.NewWorktree.ModelID, a.NewWorktree.Effort)
-								ic, icColor := modelIconAndColor(choice.IconKind, pal)
-
-								row := ui.ButtonBase(c.Key("nw-mdl-"+string(prov)+"-"+choice.ID)).
-									FillWidth().
-									Padding(7, 10).
-									Radius(8).
-									Justify(ui.SpaceBetween).
-									AlignItems(ui.Center).
-									Gap(8).
-									Cursor(ui.CursorPointer).
-									Label(lbl)
-								if matched {
-									row.Background(pal.SurfaceMuted)
-								} else if row.Hovered() {
-									row.Background(pal.SurfaceHover)
-								}
-								row.Children(func() {
-									ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-										renderBrandIcon(c, ic, 14, icColor)
-										ui.Text(c, lbl).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
-									})
-									if matched {
-										ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
-									}
-								})
-								if row.Clicked() {
-									a.NewWorktree.ModelID = choice.ID
-									a.NewWorktree.Effort = choice.DefaultEffort
-								}
-							}
-						})
-					})
-
-					// Inline Thinking Effort bar (默认 | Low | Med | High | XHigh).
-					if activeChoice != nil && len(activeChoice.Efforts) > 0 {
-						ui.Row(c).
-							FillWidth().
-							Padding(7, 10).
-							Gap(6).
-							BorderWidth(1, 0, 0, 0).
-							BorderColor(pal.BorderSubtle).
-							AlignItems(ui.Center).
-							Children(func() {
-								_, curEff := activeChoice.MatchesModel(a.NewWorktree.ModelID, a.NewWorktree.Effort)
-								effBtn := func(key, label string, selected bool) bool {
-									b := ui.ButtonBase(c.Key("nw-eff-"+key)).
-										Padding(3, 8).
-										Radius(6).
-										Cursor(ui.CursorPointer).
-										Label(label)
-									fg := pal.TextMuted
-									weight := 400
-									if selected {
-										b.Background(pal.SurfaceMuted)
-										fg = pal.Text
-										weight = 600
-									} else if b.Hovered() {
-										b.Background(pal.SurfaceHover)
-										fg = pal.Text
-									}
-									b.Children(func() {
-										ui.Text(c, label).FontSize(11).FontWeight(weight).TextColor(fg).SingleLine()
-									})
-									return b.Clicked()
-								}
-
-								isDefault := curEff == "" || strings.EqualFold(curEff, activeChoice.DefaultEffort)
-								if effBtn("default", a.t(c, "newWorktree.effortDefault"), isDefault && a.NewWorktree.Effort == "") {
-									a.NewWorktree.ModelID = activeChoice.ID
-									a.NewWorktree.Effort = ""
-								}
-								for _, eo := range activeChoice.Efforts {
-									opt := eo
-									shortLbl := shortEffortPillLabel(opt.Level, opt.Label)
-									selected := a.NewWorktree.Effort != "" && strings.EqualFold(curEff, opt.Level)
-									if effBtn(opt.Level, shortLbl, selected) {
-										if opt.ModelID != "" {
-											a.NewWorktree.ModelID = opt.ModelID
-										} else {
-											a.NewWorktree.ModelID = activeChoice.ID
+						// Inline Thinking Effort bar (默认 | Low | Med | High | XHigh).
+						if activeChoice != nil && len(activeChoice.Efforts) > 0 {
+							ui.Row(c).
+								FillWidth().
+								Padding(7, 10).
+								Gap(6).
+								BorderWidth(1, 0, 0, 0).
+								BorderColor(pal.BorderSubtle).
+								AlignItems(ui.Center).
+								Children(func() {
+									_, curEff := activeChoice.MatchesModel(a.NewWorktree.ModelID, a.NewWorktree.Effort)
+									effBtn := func(key, label string, selected bool) bool {
+										b := ui.ButtonBase(c.Key("nw-eff-"+key)).
+											Padding(3, 8).
+											Radius(6).
+											Cursor(ui.CursorPointer).
+											Label(label)
+										fg := pal.TextMuted
+										weight := 400
+										if selected {
+											b.Background(pal.SurfaceMuted)
+											fg = pal.Text
+											weight = 600
+										} else if b.Hovered() {
+											b.Background(pal.SurfaceHover)
+											fg = pal.Text
 										}
-										a.NewWorktree.Effort = opt.Level
+										b.Children(func() {
+											ui.Text(c, label).FontSize(11).FontWeight(weight).TextColor(fg).SingleLine()
+										})
+										return b.Clicked()
 									}
-								}
-							})
-					}
-				})
+
+									isDefault := curEff == "" || strings.EqualFold(curEff, activeChoice.DefaultEffort)
+									if effBtn("default", a.t(c, "newWorktree.effortDefault"), isDefault && a.NewWorktree.Effort == "") {
+										a.NewWorktree.ModelID = activeChoice.ID
+										a.NewWorktree.Effort = ""
+										a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+									}
+									for _, eo := range activeChoice.Efforts {
+										opt := eo
+										shortLbl := shortEffortPillLabel(opt.Level, opt.Label)
+										selected := a.NewWorktree.Effort != "" && strings.EqualFold(curEff, opt.Level)
+										if effBtn(opt.Level, shortLbl, selected) {
+											if opt.ModelID != "" {
+												a.NewWorktree.ModelID = opt.ModelID
+											} else {
+												a.NewWorktree.ModelID = activeChoice.ID
+											}
+											a.NewWorktree.Effort = opt.Level
+											a.rememberModelSelection(a.NewWorktree.Provider, a.NewWorktree.ModelID, a.NewWorktree.Effort, !repo.IsDemo)
+										}
+									}
+								})
+						}
+					})
+			})
 		})
 	}
 }
