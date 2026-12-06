@@ -135,6 +135,7 @@ type App struct {
 
 	// pendingToast delivers background goroutine feedback on the next frame.
 	pendingToast   string
+	pendingTabDrop *tabDropAction
 	chatAreaBounds ui.Rect
 	copiedUntil    map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
 	confirmUntil   map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
@@ -1243,6 +1244,7 @@ func (a *App) renderMainArea(c *ui.Context, pal components.Palette) {
 }
 
 func (a *App) renderChatPanes(c *ui.Context, pal components.Palette) {
+	a.pendingTabDrop = nil
 	wrap := ui.Box(c).Fill()
 	a.chatAreaBounds = wrap.Bounds()
 	wrap.Children(func() {
@@ -1262,6 +1264,14 @@ func (a *App) renderChatPanes(c *ui.Context, pal components.Palette) {
 			func() { a.renderChatPane(c, pal, a.Panes[1], 1) },
 		).SplitReset(50).Fill()
 	})
+	// Apply deferred tab reorder/move/split after both panes finish rendering
+	// so collapsing a split pane never invalidates a sibling callback mid-frame.
+	if a.pendingTabDrop != nil {
+		act := *a.pendingTabDrop
+		a.pendingTabDrop = nil
+		a.applyTabDrop(act)
+		c.Invalidate()
+	}
 }
 
 func (a *App) selectThread(id string) {

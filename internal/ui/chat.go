@@ -24,93 +24,202 @@ func (a *App) renderChatPane(c *ui.Context, pal components.Palette, pane *ChatPa
 	ui.Column(c.Key(pane.ID)).Fill().Background(pal.Background).Children(func() {
 		a.renderTabBar(c, pal, pane, paneIdx, isFocused, isLastPane)
 
-		if tab == nil || tab.ThreadID == "" {
-			a.renderNewThreadCanvas(c, pal, pane, tab)
-			return
-		}
-
-		t := a.threadByID(tab.ThreadID)
-		if t == nil {
-			a.renderNewThreadCanvas(c, pal, pane, tab)
-			return
-		}
-
-		a.renderThreadSubheader(c, pal, pane, tab, t)
-
-		if tab.ViewMode == 1 {
-			a.renderAgentTUIView(c, pal, pane, tab, t)
-			return
-		}
-
-		// Auto-follow the bottom on initial open and whenever new messages, tokens,
-		// or tool calls arrive (unless the user manually scrolled up to read history).
-		sig := threadContentSignature(t)
-		nearBottom := tab.ChatScroll.MaxY <= 0 || tab.ChatScroll.Y >= tab.ChatScroll.MaxY-24
-		if tab.ForceScrollBottom || (tab.LastContentSig == 0 && len(t.Messages) > 0) || (sig != tab.LastContentSig && nearBottom) {
-			tab.ChatScroll.Y = math.MaxFloat32
-			tab.ForceScrollBottom = false
-		}
-		tab.LastContentSig = sig
-
-		scrollWrap := ui.Box(c).Grow(1).FillWidth()
-		wrapBounds := scrollWrap.Bounds()
-		scrollWrap.Children(func() {
-			if len(t.Messages) == 0 {
-				a.renderEmptyThreadCanvas(c, pal, pane, tab, t)
-			} else {
-				ui.Scroll(c.Key("scroll-"+tab.ID)).TrackScroll(&tab.ChatScroll).Fill().Padding(18, 22).Children(func() {
-					ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Column(c).FillWidth().MaxWidth(740).Gap(20).Padding(0, 0, 14, 0).Children(func() {
-							for i, msg := range t.Messages {
-								isLast := i == len(t.Messages)-1
-								a.renderMessage(c, pal, pane, tab, t, msg, isLast)
-							}
-						})
-					})
-				})
+		bodyWrap := ui.Box(c.Key("pane-body-" + pane.ID)).Grow(1).FillWidth().MinHeight(0)
+		bodyBounds := bodyWrap.Bounds()
+		overPayload, isOver := ui.DragOver[tabDragPayload](bodyWrap)
+		dropPayload, isDrop := ui.Drop[tabDragPayload](bodyWrap)
+		activeZone := dropZoneNone
+		if (isOver || isDrop) && bodyBounds.W > 0 && bodyBounds.H > 0 {
+			// Only query PointerPosition while a tab is dragged over this pane body
+			// so flagTrackPointer is never set at rest.
+			px, py, _ := bodyWrap.PointerPosition()
+			nx, ny := px/bodyBounds.W, py/bodyBounds.H
+			if isDrop {
+				zone := paneDropZoneFor(nx, ny, dropPayload.PaneID != pane.ID)
+				if !a.isPaneDropNoOp(dropPayload.PaneID, dropPayload.TabID, pane, zone) {
+					a.pendingTabDrop = &tabDropAction{
+						SrcPaneID: dropPayload.PaneID,
+						SrcTabID:  dropPayload.TabID,
+						DstPaneID: pane.ID,
+						InsertIdx: -1,
+						Zone:      zone,
+					}
+				}
 			}
+			if isOver {
+				zone := paneDropZoneFor(nx, ny, overPayload.PaneID != pane.ID)
+				if !a.isPaneDropNoOp(overPayload.PaneID, overPayload.TabID, pane, zone) {
+					activeZone = zone
+				}
+			}
+		}
 
-			if tab.ChatScroll.MaxY > 40 && tab.ChatScroll.Y < tab.ChatScroll.MaxY-48 {
-				jump := ui.ButtonBase(c.Key("jump-bottom-"+tab.ID)).
-					Absolute().
-					Bottom(14).
-					ZIndex(10).
-					Padding(5, 12).
-					Radius(components.RadiusPill).
-					Background(pal.Surface).
-					Border(1, pal.Border).
-					Shadow(0, 4, 14, 0, pal.ShadowSoft).
-					Gap(5).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label(a.t(c, "chat.scrollToBottom"))
-				if wrapBounds.W > 140 {
-					jump.Left((wrapBounds.W - 108) / 2)
-				} else {
-					jump.Right(16)
+		bodyWrap.Children(func() {
+			ui.Column(c).Fill().Children(func() {
+				if tab == nil || tab.ThreadID == "" {
+					a.renderNewThreadCanvas(c, pal, pane, tab)
+					return
 				}
-				if jump.Hovered() {
-					jump.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
+
+				t := a.threadByID(tab.ThreadID)
+				if t == nil {
+					a.renderNewThreadCanvas(c, pal, pane, tab)
+					return
 				}
-				jump.Transition(components.FloatingPillTransition)
-				components.ApplyPressScale(jump, 0.96)
-				jump.Children(func() {
-					ui.Icon(c, icons.arrowDown).FontSize(12).TextColor(pal.TextSecondary)
-					ui.Text(c, a.t(c, "chat.scrollToBottom")).FontSize(11).FontWeight(500).TextColor(pal.Text).SingleLine()
-				})
-				if jump.Clicked() {
+
+				a.renderThreadSubheader(c, pal, pane, tab, t)
+
+				if tab.ViewMode == 1 {
+					a.renderAgentTUIView(c, pal, pane, tab, t)
+					return
+				}
+
+				// Auto-follow the bottom on initial open and whenever new messages, tokens,
+				// or tool calls arrive (unless the user manually scrolled up to read history).
+				sig := threadContentSignature(t)
+				nearBottom := tab.ChatScroll.MaxY <= 0 || tab.ChatScroll.Y >= tab.ChatScroll.MaxY-24
+				if tab.ForceScrollBottom || (tab.LastContentSig == 0 && len(t.Messages) > 0) || (sig != tab.LastContentSig && nearBottom) {
 					tab.ChatScroll.Y = math.MaxFloat32
-					tab.ForceScrollBottom = true
+					tab.ForceScrollBottom = false
 				}
+				tab.LastContentSig = sig
+
+				scrollWrap := ui.Box(c).Grow(1).FillWidth()
+				wrapBounds := scrollWrap.Bounds()
+				scrollWrap.Children(func() {
+					if len(t.Messages) == 0 {
+						a.renderEmptyThreadCanvas(c, pal, pane, tab, t)
+					} else {
+						ui.Scroll(c.Key("scroll-"+tab.ID)).TrackScroll(&tab.ChatScroll).Fill().Padding(18, 22).Children(func() {
+							ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+								ui.Column(c).FillWidth().MaxWidth(740).Gap(20).Padding(0, 0, 14, 0).Children(func() {
+									for i, msg := range t.Messages {
+										isLast := i == len(t.Messages)-1
+										a.renderMessage(c, pal, pane, tab, t, msg, isLast)
+									}
+								})
+							})
+						})
+					}
+
+					if tab.ChatScroll.MaxY > 40 && tab.ChatScroll.Y < tab.ChatScroll.MaxY-48 {
+						jump := ui.ButtonBase(c.Key("jump-bottom-"+tab.ID)).
+							Absolute().
+							Bottom(14).
+							ZIndex(10).
+							Padding(5, 12).
+							Radius(components.RadiusPill).
+							Background(pal.Surface).
+							Border(1, pal.Border).
+							Shadow(0, 4, 14, 0, pal.ShadowSoft).
+							Gap(5).
+							AlignItems(ui.Center).
+							Cursor(ui.CursorPointer).
+							Label(a.t(c, "chat.scrollToBottom"))
+						if wrapBounds.W > 140 {
+							jump.Left((wrapBounds.W - 108) / 2)
+						} else {
+							jump.Right(16)
+						}
+						if jump.Hovered() {
+							jump.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
+						}
+						jump.Transition(components.FloatingPillTransition)
+						components.ApplyPressScale(jump, 0.96)
+						jump.Children(func() {
+							ui.Icon(c, icons.arrowDown).FontSize(12).TextColor(pal.TextSecondary)
+							ui.Text(c, a.t(c, "chat.scrollToBottom")).FontSize(11).FontWeight(500).TextColor(pal.Text).SingleLine()
+						})
+						if jump.Clicked() {
+							tab.ChatScroll.Y = math.MaxFloat32
+							tab.ForceScrollBottom = true
+						}
+					}
+				})
+
+				if tab.ShowTray {
+					a.renderTerminalTray(c, pal, tab, t)
+				}
+
+				a.renderComposer(c, pal, pane, tab, t)
+			})
+
+			if activeZone != dropZoneNone {
+				a.renderPaneDropPreview(c, pal, pane.ID, activeZone, bodyBounds)
 			}
 		})
-
-		if tab.ShowTray {
-			a.renderTerminalTray(c, pal, tab, t)
-		}
-
-		a.renderComposer(c, pal, pane, tab, t)
 	})
+}
+
+func (a *App) renderPaneDropPreview(c *ui.Context, pal components.Palette, paneID string, zone paneDropZone, bounds ui.Rect) {
+	const inset float32 = 10
+	const gap float32 = 6
+	var icon *ui.SVG
+	var label string
+
+	preview := ui.Box(c.Key("drop-preview-"+paneID)).
+		Absolute().
+		ZIndex(40).
+		Radius(components.RadiusPanel).
+		Border(1.5, pal.BorderStrong).
+		Center()
+	if pal.Dark {
+		preview.Background(pal.PrimaryBg.Alpha(0.11))
+	} else {
+		preview.Background(pal.PrimaryBg.Alpha(0.06))
+	}
+
+	switch zone {
+	case dropZoneSplitRight:
+		preview.Left(bounds.W/2 + gap).Right(inset).Top(inset).Bottom(inset)
+		icon = icons.arrowRight
+		label = a.t(c, "tab.dropSplitRight")
+	case dropZoneSplitLeft:
+		preview.Left(inset).Right(bounds.W/2 + gap).Top(inset).Bottom(inset)
+		icon = icons.arrowLeft
+		label = a.t(c, "tab.dropSplitLeft")
+	case dropZoneSplitDown:
+		preview.Left(inset).Right(inset).Top(bounds.H/2 + gap).Bottom(inset)
+		icon = icons.arrowDown
+		label = a.t(c, "tab.dropSplitDown")
+	case dropZoneSplitUp:
+		preview.Left(inset).Right(inset).Top(inset).Bottom(bounds.H/2 + gap)
+		icon = icons.arrowUp
+		label = a.t(c, "tab.dropSplitUp")
+	case dropZoneCenter:
+		preview.Left(inset).Right(inset).Top(inset).Bottom(inset)
+		icon = icons.split
+		label = a.t(c, "tab.dropMoveHere")
+	default:
+		return
+	}
+
+	preview.Children(func() {
+		ui.Row(c).
+			Padding(7, 14).
+			Gap(7).
+			Radius(components.RadiusPill).
+			Background(pal.Surface).
+			Border(1, pal.BorderStrong).
+			Shadow(0, 6, 18, 0, pal.ShadowSoft).
+			AlignItems(ui.Center).
+			Children(func() {
+				ui.Icon(c, icon).FontSize(13).TextColor(pal.TextSecondary)
+				ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+			})
+	})
+}
+
+func tabInsertIndexAt(pane *ChatPane, wx float32) int {
+	for i := range pane.Tabs {
+		if i < len(pane.tabBounds) && pane.tabBounds[i].W > 0 {
+			midX := pane.tabBounds[i].X + pane.tabBounds[i].W/2
+			if wx < midX {
+				return i
+			}
+		}
+	}
+	return len(pane.Tabs)
 }
 
 func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane, paneIdx int, isFocused, isLastPane bool) {
@@ -124,7 +233,7 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 	if isLastPane && bar.Right > 0 && !(a.ShowDiff && a.activeThread() != nil) {
 		padR = bar.Right + 8
 	}
-	ui.Row(c).
+	tabBar := ui.Row(c.Key("tab-bar-"+pane.ID)).
 		Height(barH).
 		Padding(4, padR, 0, padL).
 		Background(pal.Stage).
@@ -134,129 +243,159 @@ func (a *App) renderTabBar(c *ui.Context, pal components.Palette, pane *ChatPane
 		Justify(ui.SpaceBetween).
 		Gap(6).
 		DragWindow().
-		Shrink(0).
-		Children(func() {
-			if len(pane.Tabs) > pane.LastTabCount && pane.LastTabCount > 0 {
-				pane.TabScroll.X = math.MaxFloat32
+		Shrink(0)
+
+	// Single drop target on the whole tab bar avoids flicker across the 3px gaps
+	// between tabs and lets trailing empty space append cleanly to the strip.
+	dropIndicatorIdx := -1
+	overPayload, isOver := ui.DragOver[tabDragPayload](tabBar)
+	dropPayload, isDrop := ui.Drop[tabDragPayload](tabBar)
+	if isOver || isDrop {
+		px, _, _ := tabBar.PointerPosition()
+		wx := tabBar.Bounds().X + px
+		rawIdx := tabInsertIndexAt(pane, wx)
+		if isDrop {
+			a.pendingTabDrop = &tabDropAction{
+				SrcPaneID: dropPayload.PaneID,
+				SrcTabID:  dropPayload.TabID,
+				DstPaneID: pane.ID,
+				InsertIdx: rawIdx,
 			}
-			pane.LastTabCount = len(pane.Tabs)
+		}
+		if isOver {
+			if finalIdx, noOp := a.resolveTabInsertIndex(pane, overPayload.PaneID, overPayload.TabID, rawIdx); !noOp {
+				dropIndicatorIdx = finalIdx
+			}
+		}
+	}
 
-			ui.Row(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.End).Children(func() {
-				if paneIdx == 0 && a.SidebarHidden {
-					// Keep the 28px toggle vertically centered inside the 40px bar (center y=20)
-					// so toggling Cmd+B never shifts the button vertically relative to traffic lights.
-					ui.Box(c).Margin(0, 2, 6, 0).Shrink(0).Children(func() {
-						if components.IconButton(c, pal, a.t(c, "tab.toggleSidebarLabel"), icons.panelLeft, false) {
-							a.SidebarHidden = false
-						}
-					})
-				}
-				ui.ScrollHorizontal(c.Key("tab-scroll-" + pane.ID)).TrackScroll(&pane.TabScroll).Scrollbars(false).Grow(1).MinWidth(0).Children(func() {
-					ui.Row(c).Gap(3).AlignItems(ui.End).Children(func() {
-						// Defer tab closure until after the loop: slices.Delete zeroes the
-						// vacated tail slot in the backing array, which would hand a nil
-						// *ChatTab to the next range iteration and panic.
-						closeIdx := -1
-						for i, tab := range pane.Tabs {
-							if a.renderSingleTab(c, pal, pane, tab, i, i == pane.ActiveTab, isFocused) {
-								closeIdx = i
-							}
-						}
-						if closeIdx >= 0 {
-							a.closeTab(pane, closeIdx)
-						}
-					})
+	tabBar.Children(func() {
+		if len(pane.Tabs) > pane.LastTabCount && pane.LastTabCount > 0 {
+			pane.TabScroll.X = math.MaxFloat32
+		}
+		pane.LastTabCount = len(pane.Tabs)
+		if len(pane.tabBounds) != len(pane.Tabs) {
+			pane.tabBounds = make([]ui.Rect, len(pane.Tabs))
+		}
+
+		ui.Row(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.End).Children(func() {
+			if paneIdx == 0 && a.SidebarHidden {
+				// Keep the 28px toggle vertically centered inside the 40px bar (center y=20)
+				// so toggling Cmd+B never shifts the button vertically relative to traffic lights.
+				ui.Box(c).Margin(0, 2, 6, 0).Shrink(0).Children(func() {
+					if components.IconButton(c, pal, a.t(c, "tab.toggleSidebarLabel"), icons.panelLeft, false) {
+						a.SidebarHidden = false
+					}
 				})
+			}
+			ui.ScrollHorizontal(c.Key("tab-scroll-" + pane.ID)).TrackScroll(&pane.TabScroll).Scrollbars(false).Grow(1).MinWidth(0).Children(func() {
+				ui.Row(c).Gap(3).AlignItems(ui.End).Children(func() {
+					// Defer tab closure until after the loop: slices.Delete zeroes the
+					// vacated tail slot in the backing array, which would hand a nil
+					// *ChatTab to the next range iteration and panic.
+					closeIdx := -1
+					for i, tab := range pane.Tabs {
+						dropLeft := dropIndicatorIdx == i
+						dropRight := i == len(pane.Tabs)-1 && dropIndicatorIdx == len(pane.Tabs)
+						if a.renderSingleTab(c, pal, pane, tab, i, i == pane.ActiveTab, isFocused, dropLeft, dropRight) {
+							closeIdx = i
+						}
+					}
+					if closeIdx >= 0 {
+						a.closeTab(pane, closeIdx)
+					}
+				})
+			})
 
-				addBtn := ui.ButtonBase(c.Key("add-tab-"+pane.ID)).
-					Size(28, 28).
-					Margin(0, 0, 4, 2).
+			addBtn := ui.ButtonBase(c.Key("add-tab-"+pane.ID)).
+				Size(28, 28).
+				Margin(0, 0, 4, 2).
+				Radius(8).
+				Center().
+				Cursor(ui.CursorPointer).
+				Shrink(0).
+				Label(a.t(c, "tab.newTabLabel"))
+			if addBtn.Hovered() {
+				addBtn.Background(pal.SurfaceHover)
+			}
+			addBtn.Transition(components.HoverTransition)
+			components.ApplyPressScale(addBtn, 0.92)
+			addBtn.Children(func() {
+				ui.Icon(c, icons.plus).FontSize(13).TextColor(pal.TextMuted)
+			})
+			if addBtn.Clicked() {
+				a.openBlankTab(pane)
+			}
+		})
+
+		ui.Row(c).Gap(4).Margin(0, 0, 4, 0).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if isLastPane {
+				if components.IconButton(c, pal, a.t(c, "tab.splitChatLabel"), icons.split, len(a.Panes) > 1) {
+					a.toggleSplitPane()
+				}
+
+				// Compact live language switcher popover ("EN", "中文", "日本語", …).
+				langBtn := ui.ButtonBase(c.Key("toggle-lang")).
+					Height(28).
+					Padding(0, 8).
 					Radius(8).
-					Center().
+					Gap(4).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
 					Cursor(ui.CursorPointer).
 					Shrink(0).
-					Label(a.t(c, "tab.newTabLabel"))
-				if addBtn.Hovered() {
-					addBtn.Background(pal.SurfaceHover)
+					Label(a.t(c, "tab.toggleLangLabel"))
+				langFg := pal.TextMuted
+				if a.LangPicker.Open {
+					langBtn.Background(pal.SurfaceActive)
+					langFg = pal.Text
+				} else if langBtn.Hovered() {
+					langBtn.Background(pal.SurfaceHover)
+					langFg = pal.Text
 				}
-				addBtn.Transition(components.HoverTransition)
-				components.ApplyPressScale(addBtn, 0.92)
-				addBtn.Children(func() {
-					ui.Icon(c, icons.plus).FontSize(13).TextColor(pal.TextMuted)
+				langBtn.Transition(components.HoverTransition)
+				components.ApplyPressScale(langBtn, 0.94)
+				langBtn.Children(func() {
+					ui.Text(c, i18n.ShortLabel(a.lang(c))).FontSize(11).FontWeight(500).TextColor(langFg).SingleLine()
+					ui.Icon(c, icons.chevronD).FontSize(10).TextColor(langFg)
 				})
-				if addBtn.Clicked() {
-					a.openBlankTab(pane)
+				if langBtn.Clicked() {
+					a.TabMenu.Open = false
+					a.ModelPicker.Open = false
+					a.SimplePicker.Open = false
+					a.LangPicker.Anchor = langBtn.Bounds()
+					a.LangPicker.Open = !a.LangPicker.Open
 				}
-			})
 
-			ui.Row(c).Gap(4).Margin(0, 0, 4, 0).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if isLastPane {
-					if components.IconButton(c, pal, a.t(c, "tab.splitChatLabel"), icons.split, len(a.Panes) > 1) {
-						a.toggleSplitPane()
-					}
-
-					// Compact live language switcher popover ("EN", "中文", "日本語", …).
-					langBtn := ui.ButtonBase(c.Key("toggle-lang")).
-						Height(28).
-						Padding(0, 8).
-						Radius(8).
-						Gap(4).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Cursor(ui.CursorPointer).
-						Shrink(0).
-						Label(a.t(c, "tab.toggleLangLabel"))
-					langFg := pal.TextMuted
-					if a.LangPicker.Open {
-						langBtn.Background(pal.SurfaceActive)
-						langFg = pal.Text
-					} else if langBtn.Hovered() {
-						langBtn.Background(pal.SurfaceHover)
-						langFg = pal.Text
-					}
-					langBtn.Transition(components.HoverTransition)
-					components.ApplyPressScale(langBtn, 0.94)
-					langBtn.Children(func() {
-						ui.Text(c, i18n.ShortLabel(a.lang(c))).FontSize(11).FontWeight(500).TextColor(langFg).SingleLine()
-						ui.Icon(c, icons.chevronD).FontSize(10).TextColor(langFg)
-					})
-					if langBtn.Clicked() {
-						a.TabMenu.Open = false
-						a.ModelPicker.Open = false
-						a.SimplePicker.Open = false
-						a.LangPicker.Anchor = langBtn.Bounds()
-						a.LangPicker.Open = !a.LangPicker.Open
-					}
-
-					themeIcon := icons.moon
+				themeIcon := icons.moon
+				if pal.Dark {
+					themeIcon = icons.sun
+				}
+				if components.IconButton(c, pal, a.t(c, "tab.toggleThemeLabel"), themeIcon, false) {
 					if pal.Dark {
-						themeIcon = icons.sun
+						a.ThemeMode = 1
+					} else {
+						a.ThemeMode = 2
 					}
-					if components.IconButton(c, pal, a.t(c, "tab.toggleThemeLabel"), themeIcon, false) {
-						if pal.Dark {
-							a.ThemeMode = 1
-						} else {
-							a.ThemeMode = 2
-						}
-						a.savePreferences()
-					}
+					a.savePreferences()
+				}
 
-					if active := a.activeThread(); active != nil {
-						diffLbl := a.tf(c, "tab.diffCount", map[string]any{"count": len(active.Files)})
-						if components.SecondaryButton(c, pal, diffLbl, nil) {
-							a.ShowDiff = !a.ShowDiff
-						}
-					}
-				} else if paneIdx > 0 {
-					if components.IconButton(c, pal, a.t(c, "tab.closeSplitLabel"), icons.closeX, false) {
-						a.toggleSplitPane()
+				if active := a.activeThread(); active != nil {
+					diffLbl := a.tf(c, "tab.diffCount", map[string]any{"count": len(active.Files)})
+					if components.SecondaryButton(c, pal, diffLbl, nil) {
+						a.ShowDiff = !a.ShowDiff
 					}
 				}
-			})
+			} else if paneIdx > 0 {
+				if components.IconButton(c, pal, a.t(c, "tab.closeSplitLabel"), icons.closeX, false) {
+					a.toggleSplitPane()
+				}
+			}
 		})
+	})
 }
 
-func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, tabIdx int, active, paneFocused bool) (wantClose bool) {
+func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, tabIdx int, active, paneFocused, dropLeft, dropRight bool) (wantClose bool) {
 	if tab == nil {
 		return false
 	}
@@ -288,8 +427,21 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 		Gap(6).
 		Radius(10, 10, 0, 0).
 		AlignItems(ui.Center).
-		Shrink(1)
+		Shrink(1).
+		Drag(tabDragPayload{PaneID: pane.ID, TabID: tab.ID})
+	if tabIdx < len(pane.tabBounds) {
+		pane.tabBounds[tabIdx] = tabBox.Bounds()
+	}
 	tabHovered := tabBox.Hovered()
+	tabDragging := tabBox.Dragging()
+	if tabDragging {
+		// Dim the resting slot while MyGo's paintDrag renders the floating ghost
+		// copy at crisp 75% opacity following the pointer.
+		tabBox.Opacity(0.35)
+		if a.TabMenu.Open {
+			a.closeTabContextMenu()
+		}
+	}
 
 	if active {
 		tabBox.Background(pal.Background).
@@ -309,7 +461,17 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 			tabBox.BorderWidth(2, 0, 0, 0).BorderColor(accentColor.Alpha(0.75))
 		}
 	}
-	tabBox.Transition(components.HoverTransition)
+	if tabDragging {
+		// Give both active and inactive dragged tabs a crisp framed card immediately
+		// (skipping HoverTransition) so the floating drag ghost is legible on frame 0.
+		tabBox.Background(pal.Surface).
+			BorderWidth(1, 1, 1, 1).
+			BorderColor(pal.BorderStrong).
+			Radius(10).
+			Shadow(0, 6, 18, 0, pal.ShadowSoft)
+	} else {
+		tabBox.Transition(components.HoverTransition)
+	}
 
 	tabBox.Children(func() {
 		sel := ui.ButtonBase(c.Key("sel-" + tab.ID)).
@@ -382,6 +544,29 @@ func (a *App) renderSingleTab(c *ui.Context, pal components.Palette, pane *ChatP
 			if closeBtn.Clicked() {
 				wantClose = true
 			}
+		}
+
+		if dropLeft {
+			ui.Box(c).
+				Absolute().
+				Left(0).
+				Top(5).
+				Bottom(5).
+				Width(2.5).
+				Radius(2).
+				Background(pal.PrimaryBg).
+				ZIndex(5)
+		}
+		if dropRight {
+			ui.Box(c).
+				Absolute().
+				Right(0).
+				Top(5).
+				Bottom(5).
+				Width(2.5).
+				Radius(2).
+				Background(pal.PrimaryBg).
+				ZIndex(5)
 		}
 	})
 	return wantClose

@@ -108,6 +108,35 @@ type ChatPane struct {
 	ActiveTab    int
 	TabScroll    ui.ScrollState
 	LastTabCount int
+	tabBounds    []ui.Rect
+}
+
+// tabDragPayload identifies the tab currently being dragged within the window.
+type tabDragPayload struct {
+	PaneID string
+	TabID  string
+}
+
+// paneDropZone identifies which docking region of a chat pane body a dragged tab targets.
+type paneDropZone int
+
+const (
+	dropZoneNone paneDropZone = iota
+	dropZoneSplitRight
+	dropZoneSplitLeft
+	dropZoneSplitDown
+	dropZoneSplitUp
+	dropZoneCenter
+)
+
+// tabDropAction queues a tab reorder, cross-pane move, or split-docking drop to
+// execute after renderChatPanes finishes so Panes/Tabs are never mutated mid-pass.
+type tabDropAction struct {
+	SrcPaneID string
+	SrcTabID  string
+	DstPaneID string
+	InsertIdx int // >= 0 for tab-bar insertion; -1 for pane-body Zone drop
+	Zone      paneDropZone
 }
 
 // TabContextMenuState holds the open floating right-click menu for a tab.
@@ -373,7 +402,7 @@ func (a *App) moveTabToSplit(srcPane *ChatPane, tabIdx int, dir SplitDirection) 
 	// when creating a split so both panes remain valid.
 	srcPane.Tabs = slices.Delete(srcPane.Tabs, tabIdx, tabIdx+1)
 	if len(srcPane.Tabs) == 0 {
-		srcPane.Tabs = []*ChatTab{{ID: a.nextID("tab")}}
+		srcPane.Tabs = []*ChatTab{a.newBlankTab()}
 		srcPane.ActiveTab = 0
 	} else if srcPane.ActiveTab >= len(srcPane.Tabs) {
 		srcPane.ActiveTab = len(srcPane.Tabs) - 1
@@ -493,6 +522,212 @@ func (a *App) threadByID(id string) *Thread {
 
 func (a *App) activeTab() *ChatTab {
 	return a.focusedPane().currentTab()
+}
+
+func (a *App) findPaneByID(paneID string) *ChatPane {
+	for _, p := range a.Panes {
+		if p.ID == paneID {
+			return p
+		}
+	}
+	return nil
+}
+
+// paneDropZoneFor maps normalized pointer coordinates (0..1) inside a chat pane
+// body to a 4-direction split edge or center pane move. Using minimum edge
+// distance gives deterministic diagonal tie-breaking at all four corners.
+func paneDropZoneFor(nx, ny float32, canDropCenter bool) paneDropZone {
+	if nx < 0 || nx > 1 || ny < 0 || ny > 1 {
+		return dropZoneNone
+	}
+	const edgeBand float32 = 0.28
+	dLeft := nx
+	dRight := 1 - nx
+	dTop := ny
+	dBottom := 1 - ny
+
+	minD := dRight
+	zone := dropZoneSplitRight
+	if dLeft < minD {
+		minD = dLeft
+		zone = dropZoneSplitLeft
+	}
+	if dBottom < minD {
+		minD = dBottom
+		zone = dropZoneSplitDown
+	}
+	if dTop < minD {
+		minD = dTop
+		zone = dropZoneSplitUp
+	}
+	if minD < edgeBand {
+		return zone
+	}
+	if canDropCenter {
+		return dropZoneCenter
+	}
+	return dropZoneNone
+}
+
+// resolveTabInsertIndex clamps rawIdx to the pinned/unpinned group boundary in
+// dstPane so drag-reordering never interleaves pinned and normal tabs, and
+// reports whether dropping at rawIdx would leave the tab unchanged.
+func (a *App) resolveTabInsertIndex(dstPane *ChatPane, srcPaneID, srcTabID string, rawIdx int) (int, bool) {
+	if dstPane == nil {
+		return 0, true
+	}
+	srcPane, srcIdx, srcTab := a.findPaneAndTab(srcPaneID, srcTabID)
+	if srcPane == nil || srcTab == nil {
+		return 0, true
+	}
+
+	pinnedCount := 0
+	for _, tab := range dstPane.Tabs {
+		if tab.Pinned {
+			pinnedCount++
+		}
+	}
+	idx := max(0, min(rawIdx, len(dstPane.Tabs)))
+	if srcTab.Pinned {
+		idx = min(idx, pinnedCount)
+	} else {
+		idx = max(idx, pinnedCount)
+	}
+
+	if srcPane == dstPane && (idx == srcIdx || idx == srcIdx+1) {
+		return idx, true
+	}
+	return idx, false
+}
+
+// moveTabToPaneAt reorders a tab within its pane or moves it into another pane
+// at rawIdx, collapsing the source split pane if it becomes empty.
+func (a *App) moveTabToPaneAt(srcPaneID, srcTabID, dstPaneID string, rawIdx int) {
+	dstPane := a.findPaneByID(dstPaneID)
+	srcPane, srcIdx, srcTab := a.findPaneAndTab(srcPaneID, srcTabID)
+	if dstPane == nil || srcPane == nil || srcTab == nil {
+		return
+	}
+	finalIdx, noOp := a.resolveTabInsertIndex(dstPane, srcPaneID, srcTabID, rawIdx)
+	if noOp {
+		return
+	}
+
+	if srcPane == dstPane {
+		targetIdx := finalIdx
+		if srcIdx < targetIdx {
+			targetIdx--
+		}
+		dstPane.Tabs = slices.Delete(dstPane.Tabs, srcIdx, srcIdx+1)
+		dstPane.Tabs = slices.Insert(dstPane.Tabs, targetIdx, srcTab)
+		dstPane.ActiveTab = targetIdx
+		a.focusPane(dstPane)
+		return
+	}
+
+	srcPane.Tabs = slices.Delete(srcPane.Tabs, srcIdx, srcIdx+1)
+	dstPane.Tabs = slices.Insert(dstPane.Tabs, finalIdx, srcTab)
+	dstPane.ActiveTab = finalIdx
+	if finalIdx < len(dstPane.Tabs)-1 {
+		// Prevent renderTabBar from auto-scrolling to the far right when inserting
+		// a cross-pane tab before the end of an overflowing tab strip.
+		dstPane.LastTabCount = len(dstPane.Tabs)
+	}
+
+	if len(srcPane.Tabs) == 0 && len(a.Panes) > 1 {
+		idx := a.paneIndex(srcPane)
+		a.Panes = slices.Delete(a.Panes, idx, idx+1)
+		a.SplitVertical = false
+	} else if len(srcPane.Tabs) > 0 && srcPane.ActiveTab >= len(srcPane.Tabs) {
+		srcPane.ActiveTab = len(srcPane.Tabs) - 1
+	}
+	a.focusPane(dstPane)
+}
+
+func (a *App) isPaneDropNoOp(srcPaneID, srcTabID string, dstPane *ChatPane, zone paneDropZone) bool {
+	if dstPane == nil || zone == dropZoneNone {
+		return true
+	}
+	srcPane, _, srcTab := a.findPaneAndTab(srcPaneID, srcTabID)
+	if srcPane == nil || srcTab == nil {
+		return true
+	}
+	if zone == dropZoneCenter {
+		return srcPane == dstPane
+	}
+	if len(a.Panes) <= 1 {
+		return false
+	}
+	vertical := zone == dropZoneSplitDown || zone == dropZoneSplitUp
+	targetIdx := 1
+	if zone == dropZoneSplitLeft || zone == dropZoneSplitUp {
+		targetIdx = 0
+	}
+	return a.Panes[targetIdx] == srcPane && a.SplitVertical == vertical
+}
+
+func (a *App) dropTabOnPane(srcPaneID, srcTabID string, dstPane *ChatPane, zone paneDropZone) {
+	if a.isPaneDropNoOp(srcPaneID, srcTabID, dstPane, zone) {
+		return
+	}
+	if zone == dropZoneCenter {
+		a.moveTabToPaneAt(srcPaneID, srcTabID, dstPane.ID, len(dstPane.Tabs))
+		return
+	}
+	srcPane, srcIdx, _ := a.findPaneAndTab(srcPaneID, srcTabID)
+	if srcPane == nil {
+		return
+	}
+
+	var dir SplitDirection
+	switch zone {
+	case dropZoneSplitRight:
+		dir = SplitRight
+	case dropZoneSplitLeft:
+		dir = SplitLeft
+	case dropZoneSplitDown:
+		dir = SplitDown
+	case dropZoneSplitUp:
+		dir = SplitUp
+	default:
+		return
+	}
+
+	if len(a.Panes) <= 1 {
+		a.moveTabToSplit(srcPane, srcIdx, dir)
+		return
+	}
+
+	vertical := dir == SplitDown || dir == SplitUp
+	targetIdx := 1
+	if dir == SplitLeft || dir == SplitUp {
+		targetIdx = 0
+	}
+
+	// Already in 2-pane mode: avoid creating a phantom blank tab when changing
+	// split orientation or moving a single-tab pane to the opposite side.
+	if a.Panes[targetIdx] == srcPane {
+		a.SplitVertical = vertical
+		srcPane.ActiveTab = srcIdx
+		a.focusPane(srcPane)
+		return
+	}
+	if len(srcPane.Tabs) == 1 {
+		a.Panes[0], a.Panes[1] = a.Panes[1], a.Panes[0]
+		a.SplitVertical = vertical
+		a.focusPane(srcPane)
+		return
+	}
+	a.moveTabToSplit(srcPane, srcIdx, dir)
+}
+
+func (a *App) applyTabDrop(act tabDropAction) {
+	if act.InsertIdx >= 0 {
+		a.moveTabToPaneAt(act.SrcPaneID, act.SrcTabID, act.DstPaneID, act.InsertIdx)
+		return
+	}
+	dstPane := a.findPaneByID(act.DstPaneID)
+	a.dropTabOnPane(act.SrcPaneID, act.SrcTabID, dstPane, act.Zone)
 }
 
 // removeThreadFromTabs cleans up tabs referencing a deleted worktree thread.
