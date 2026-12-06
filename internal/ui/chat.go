@@ -1016,8 +1016,9 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 			a.renderPlanCard(c, pal, m)
 		}
 
-		if m.Text != "" {
-			markdown.View(c, m.Text, &a.MarkdownOpts).FontWeight(300)
+		displayText := displayMessageText(t, m)
+		if displayText != "" {
+			markdown.View(c, displayText, &a.MarkdownOpts).FontWeight(300)
 		}
 
 		pending := m.pendingApproval()
@@ -1033,7 +1034,7 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 			a.renderApprovalCard(c, pal, pane, t, m, ap)
 		}
 
-		hasText := strings.TrimSpace(m.Text) != ""
+		hasText := strings.TrimSpace(displayText) != ""
 		if !m.ThinkingLive && hasText {
 			canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 			actions := ui.Row(c.Key("msg-act-" + m.ID)).Gap(4).AlignItems(ui.Center)
@@ -1072,7 +1073,7 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 					ui.Text(c, lbl).FontSize(11).TextColor(fg).SingleLine()
 				})
 				if copyBtn.Clicked() {
-					c.WriteClipboard(m.Text)
+					c.WriteClipboard(displayText)
 					a.markCopied(c, copyKey)
 				}
 
@@ -1115,6 +1116,17 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 			a.renderCreatedPRRow(c, pal, m.CreatedPR)
 		}
 	})
+}
+
+func displayMessageText(t *Thread, m *Message) string {
+	if m == nil || m.IsUser || m.Text == "" {
+		return ""
+	}
+	if t != nil && t.Provider == ProviderCodex && strings.Contains(m.Text, "::") {
+		clean, _ := agent.ExtractCodexDirectives(m.Text)
+		return clean
+	}
+	return m.Text
 }
 
 func lastUserPrompt(t *Thread) string {

@@ -928,6 +928,11 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 		msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
 	}
 	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: text})
+	// Preserve a paragraph break when a standalone status event (such as a Codex
+	// ::browser-complete item) arrives between two separate agent_message items.
+	if strings.TrimSpace(msg.Text) != "" {
+		msg.textNeedsBreak = true
+	}
 	updateToolGroupLabel(msg.Tools)
 }
 

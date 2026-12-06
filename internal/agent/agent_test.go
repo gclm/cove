@@ -782,3 +782,126 @@ func TestClaudeCommandMetadataUsesBashInput(t *testing.T) {
 		t.Fatalf("unexpected command metadata: %v", commands)
 	}
 }
+
+func TestExtractCodexDirectives(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		wantText  string
+		wantTitle []string
+	}{
+		{
+			name: "between paragraphs",
+			in: strings.Join([]string{
+				"First update.",
+				"",
+				`::browser-complete{title="Located sample app"}`,
+				"",
+				`::browser-complete{title="Checked preview window"}`,
+				"",
+				"Final summary.",
+			}, "\n"),
+			wantText:  "First update.\n\nFinal summary.",
+			wantTitle: []string{"Located sample app", "Checked preview window"},
+		},
+		{
+			name:      "standalone directive only",
+			in:        `::browser-complete{title="Verified page title"}`,
+			wantText:  "",
+			wantTitle: []string{"Verified page title"},
+		},
+		{
+			name:      "leading directive trims blank line",
+			in:        "::browser-complete{title=\"Opened preview\"}\n\nNext paragraph.",
+			wantText:  "Next paragraph.",
+			wantTitle: []string{"Opened preview"},
+		},
+		{
+			name:      "trailing directive trims blank line",
+			in:        "Finished check.\n\n::browser-complete{title=\"Closed tab\"}",
+			wantText:  "Finished check.",
+			wantTitle: []string{"Closed tab"},
+		},
+		{
+			name:      "escaped quotes and extra attrs",
+			in:        `::browser-complete{status="ok" title="Checked \"Alpha\" tab"}`,
+			wantText:  "",
+			wantTitle: []string{`Checked "Alpha" tab`},
+		},
+		{
+			name: "preserves fenced code block",
+			in: strings.Join([]string{
+				"Example syntax:",
+				"```markdown",
+				`::browser-complete{title="Literal example"}`,
+				"```",
+			}, "\n"),
+			wantText: strings.Join([]string{
+				"Example syntax:",
+				"```markdown",
+				`::browser-complete{title="Literal example"}`,
+				"```",
+			}, "\n"),
+		},
+		{
+			name:      "preserves unknown directive",
+			in:        "::custom-note{title=\"Keep me\"}\n\nBody.",
+			wantText:  "::custom-note{title=\"Keep me\"}\n\nBody.",
+			wantTitle: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotText, gotDirs := ExtractCodexDirectives(tc.in)
+			if gotText != tc.wantText {
+				t.Fatalf("clean text = %q, want %q", gotText, tc.wantText)
+			}
+			if len(gotDirs) != len(tc.wantTitle) {
+				t.Fatalf("directives = %+v, want %d items", gotDirs, len(tc.wantTitle))
+			}
+			for i, want := range tc.wantTitle {
+				if gotDirs[i].Name != "browser-complete" || gotDirs[i].Title != want {
+					t.Fatalf("directive[%d] = %+v, want title %q", i, gotDirs[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexStreamExtractsBrowserCompleteWithoutFlicker(t *testing.T) {
+	// Stream an agent_message incrementally across a directive boundary to verify
+	// partial ::browser-... prefixes never leak to EventText before line completion.
+	chunks := []string{
+		`{"type":"item.started","item":{"id":"m-1","type":"agent_message","text":"Start update.\n\n::brow"}}`,
+		`{"type":"item.updated","item":{"id":"m-1","type":"agent_message","text":"Start update.\n\n::browser-complete{title=\"Located sample app\"}\n\n::browser-complete{title=\"Checked"}}`,
+		`{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":"Start update.\n\n::browser-complete{title=\"Located sample app\"}\n\n::browser-complete{title=\"Checked window\"}\n\nDone."}}`,
+		`{"type":"item.completed","item":{"id":"m-2","type":"agent_message","text":"::browser-complete{title=\"Standalone step\"}"}}`,
+	}
+
+	var textChunks []string
+	var statuses []string
+	parse := newCodexParser()
+	for _, line := range chunks {
+		parse(line, func(ev Event) {
+			switch ev.Kind {
+			case EventText:
+				if strings.Contains(ev.Text, "::browser") {
+					t.Fatalf("partial directive leaked into EventText: %q", ev.Text)
+				}
+				textChunks = append(textChunks, ev.Text)
+			case EventStatus:
+				statuses = append(statuses, ev.Text)
+			}
+		})
+	}
+
+	gotText := strings.Join(textChunks, "")
+	if gotText != "Start update.\n\nDone." {
+		t.Fatalf("streamed text = %q, want %q", gotText, "Start update.\n\nDone.")
+	}
+	wantStatuses := []string{"Located sample app", "Checked window", "Standalone step"}
+	if strings.Join(statuses, "|") != strings.Join(wantStatuses, "|") {
+		t.Fatalf("statuses = %v, want %v", statuses, wantStatuses)
+	}
+}
