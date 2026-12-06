@@ -240,7 +240,7 @@ func CreateWorktree(ctx context.Context, repoRoot, worktreePath, branch, baseBra
 			script := filepath.Join(finalWt, scriptRel)
 			if st, err := os.Stat(script); err == nil && !st.IsDir() {
 				setupCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-				cmd := exec.CommandContext(setupCtx, "/bin/sh", script)
+				cmd := backgroundCommand(setupCtx, "/bin/sh", script)
 				cmd.Dir = finalWt
 				out, err := cmd.CombinedOutput()
 				cancel()
@@ -540,7 +540,7 @@ func OpenInEditor(editorIdx int, path string) error {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := backgroundCommand(ctx, "git", args...)
 	cmd.Dir = dir
 	// Prevent git from blocking on interactive credential/editor prompts inside GUI background tasks.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
