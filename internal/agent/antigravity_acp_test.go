@@ -345,7 +345,7 @@ func TestAntigravityACPInteractiveApproval(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	var gotSession, gotThinking, gotToolStart, gotToolEnd, gotDone bool
+	var gotSession, gotThinking, gotToolStart, gotToolEnd, gotCompleted, gotDone bool
 	var fullText string
 	for _, ev := range events {
 		switch ev.Kind {
@@ -362,7 +362,12 @@ func TestAntigravityACPInteractiveApproval(t *testing.T) {
 			gotToolEnd = ev.ToolID == "call_pr_1" && ev.ToolExitCode != nil && *ev.ToolExitCode == 0
 		case EventText:
 			fullText += ev.Text
+		case EventTurnCompleted:
+			gotCompleted = true
 		case EventDone:
+			if !gotCompleted {
+				t.Fatal("expected successful ACP turn completion before process completion")
+			}
 			gotDone = true
 		case EventError:
 			t.Fatalf("unexpected EventError: %s", ev.Err)

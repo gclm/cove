@@ -41,6 +41,7 @@ const (
 	EventLog
 	EventDone
 	EventError
+	EventTurnCompleted // Provider reported success while subprocess cleanup may still be pending.
 )
 
 // TurnOutcome describes a turn that ended without completing normally.

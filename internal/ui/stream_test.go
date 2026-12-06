@@ -70,6 +70,59 @@ func TestToolCompletionUsesItsID(t *testing.T) {
 	}
 }
 
+func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
+	for _, tc := range []struct {
+		locale, summary, worked string
+		dark                    bool
+	}{
+		{locale: "en", summary: "Used 2 tools", worked: "Worked for 1s", dark: true},
+		{locale: "zh-Hans", summary: "已使用 2 个工具", worked: "工作了 1s"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, tc.locale)
+			th := a.activeThread()
+			msg := &Message{ID: "synthetic-turn", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			th.Status = StatusRunning
+			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			const firstTool = "Read example.txt"
+			emit(agent.Event{Kind: agent.EventToolStart, ToolID: "read", ToolLabel: firstTool})
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read"})
+			emit(agent.Event{Kind: agent.EventText, Text: "Synthetic response."})
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "inspect", ToolLabel: "Inspect example.json"})
+			tester.Frame()
+			if !tester.HasText(firstTool) {
+				t.Fatal("tool rows should stay visible after individual tools finish")
+			}
+
+			emit(agent.Event{Kind: agent.EventTurnCompleted})
+			tester.Frame()
+			tester.Advance(260 * time.Millisecond)
+			if msg.Tools.Open || tester.HasText(firstTool) || !tester.HasText("Synthetic response.") {
+				t.Fatal("expected the tool rows to collapse and the response to stay visible at turn completion")
+			}
+			if !tester.HasText(tc.summary) {
+				t.Fatal("expected the collapsed tool summary to stay visible")
+			}
+			if th.Status != StatusRunning {
+				t.Fatal("process cleanup should still be pending")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-tools-collapsed-"+tc.locale+".png"), tester.Image())
+			}
+
+			emit(agent.Event{Kind: agent.EventDone})
+			tester.Frame()
+			if err := tester.Click(tc.worked); err != nil {
+				t.Fatal(err)
+			}
+			if !tester.HasText(firstTool) {
+				t.Fatal("expected completed tool rows to remain accessible through the work log")
+			}
+		})
+	}
+}
+
 func TestFailedTurnDoesNotReportSuccess(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()
