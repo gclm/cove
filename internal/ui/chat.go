@@ -1204,6 +1204,7 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 		displayText := displayMessageText(t, m)
 		if displayText != "" {
 			markdown.View(c, displayText, &a.MarkdownOpts).FontWeight(300)
+			a.renderMessageImageGallery(c, pal, t, m, displayText)
 		}
 
 		pending := m.pendingApproval()

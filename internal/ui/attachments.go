@@ -255,9 +255,26 @@ func (a *App) renderAttachmentStrip(c *ui.Context, pal components.Palette, keyPr
 				Border(1, pal.BorderSubtle)
 			chip.Children(func() {
 				if att.IsImage && att.Thumb != nil {
-					ui.Box(c).Size(26, 26).Radius(6).Clip().Border(1, pal.BorderSubtle).Shrink(0).Children(func() {
-						ui.Image(c, att.Thumb).Size(26, 26)
-					})
+					if !removable && att.Path != "" {
+						thumbBtn := ui.ButtonBase(c.Key("open-att-"+att.ID)).
+							Size(26, 26).
+							Radius(6).
+							Clip().
+							Border(1, pal.BorderSubtle).
+							Shrink(0).
+							Cursor(ui.CursorPointer).
+							Label(att.Name)
+						thumbBtn.Children(func() {
+							ui.Image(c, att.Thumb).Size(26, 26)
+						})
+						if thumbBtn.Clicked() {
+							a.LightboxImagePath = att.Path
+						}
+					} else {
+						ui.Box(c).Size(26, 26).Radius(6).Clip().Border(1, pal.BorderSubtle).Shrink(0).Children(func() {
+							ui.Image(c, att.Thumb).Size(26, 26)
+						})
+					}
 				} else {
 					_, _, isCode := changedFileDirAndExt(att.Name)
 					ic := icons.file

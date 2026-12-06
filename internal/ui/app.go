@@ -120,10 +120,12 @@ type App struct {
 	RepoCollapsed         map[string]bool
 	WorktreeCardCollapsed map[string]bool // Collapses a worktree node and its nested agent sessions
 
-	// Diff panel selection and Markdown options.
-	ActiveFileIdx   int
-	MarkdownOpts    markdown.Options
-	ReasoningMDOpts markdown.Options
+	// Diff panel selection, image lightbox/cache, and Markdown options.
+	ActiveFileIdx     int
+	LightboxImagePath string
+	imageCache        sync.Map
+	MarkdownOpts      markdown.Options
+	ReasoningMDOpts   markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner     agent.Runner
@@ -1037,6 +1039,12 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	mdTheme.Text = pal.Text
 	mdTheme.Muted = pal.TextMuted
 	a.MarkdownOpts.Theme = mdTheme
+	if a.MarkdownOpts.LoadImage == nil {
+		a.MarkdownOpts.LoadImage = a.loadMarkdownImage
+	}
+	if a.MarkdownOpts.OnLink == nil {
+		a.MarkdownOpts.OnLink = a.openMarkdownLink
+	}
 
 	rsTheme := markdown.DefaultTheme(uiTheme)
 	rsTheme.Font = components.UIFont
@@ -1046,6 +1054,12 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	rsTheme.Text = pal.TextSecondary
 	rsTheme.Muted = pal.TextMuted
 	a.ReasoningMDOpts.Theme = rsTheme
+	if a.ReasoningMDOpts.LoadImage == nil {
+		a.ReasoningMDOpts.LoadImage = a.loadMarkdownImage
+	}
+	if a.ReasoningMDOpts.OnLink == nil {
+		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
+	}
 	return pal
 }
 
@@ -1163,6 +1177,7 @@ func (a *App) View(c *ui.Context) {
 		a.renderSimplePickerPopover(c, pal, winBounds)
 		a.renderLangPickerPopover(c, pal, winBounds)
 		a.renderUpdateModal(c, pal)
+		a.renderImageLightbox(c, pal, winBounds)
 		a.renderCommandPalette(c, pal)
 		a.renderToastViewport(c, pal, winBounds)
 	})
