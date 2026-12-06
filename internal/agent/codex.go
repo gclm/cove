@@ -367,6 +367,7 @@ func newCodexParser() func(string, func(Event)) {
 					},
 				})
 			}
+			emit(Event{Kind: EventTurnCompleted})
 
 		case "reconnecting", "turn.reconnecting":
 			msg := firstNonEmpty(ev.Message, "Reconnecting…")

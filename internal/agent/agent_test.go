@@ -26,6 +26,9 @@ func TestParseClaudeStream(t *testing.T) {
 	for _, l := range lines {
 		parse(l, func(e Event) { events = append(events, e) })
 	}
+	if len(events) == 0 || events[len(events)-1].Kind != EventTurnCompleted {
+		t.Fatal("expected a turn completion event after the Claude result")
+	}
 
 	var gotSession, gotThinking, gotText, gotToolStart, gotToolEnd bool
 	for _, e := range events {
@@ -65,12 +68,16 @@ func TestParseCodexStream(t *testing.T) {
 		`{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"go test ./...","aggregated_output":"ok demo 0.1s","exit_code":0}}`,
 		`{"type":"item.completed","item":{"id":"r-1","type":"reasoning","text":"All checks pass."}}`,
 		`{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":"Patched singleflight lock."}}`,
+		`{"type":"turn.completed"}`,
 	}
 
 	var events []Event
 	parse := newCodexParser()
 	for _, l := range lines {
 		parse(l, func(e Event) { events = append(events, e) })
+	}
+	if len(events) == 0 || events[len(events)-1].Kind != EventTurnCompleted {
+		t.Fatal("expected a turn completion event even without Codex usage data")
 	}
 
 	var gotSession, gotToolStart, gotToolEnd, gotThinking, gotText bool
@@ -729,11 +736,16 @@ func TestCodexRichItems(t *testing.T) {
 			t.Errorf("expected one normalized event for %s, got %d", test.line, count)
 		}
 	}
+	var completed []Event
 	parse(`{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":40,"reasoning_output_tokens":10}}`, func(ev Event) {
-		if ev.Usage == nil || ev.Usage.ThinkingTokens != 10 || ev.Usage.TotalTokens != 90 {
-			t.Errorf("incorrect reasoning token accounting: %+v", ev.Usage)
-		}
+		completed = append(completed, ev)
 	})
+	if len(completed) != 2 || completed[0].Kind != EventUsage || completed[1].Kind != EventTurnCompleted {
+		t.Fatalf("expected usage followed by turn completion, got %+v", completed)
+	}
+	if usage := completed[0].Usage; usage == nil || usage.ThinkingTokens != 10 || usage.TotalTokens != 90 {
+		t.Errorf("incorrect reasoning token accounting: %+v", usage)
+	}
 }
 
 func TestClaudeToolLifecycle(t *testing.T) {

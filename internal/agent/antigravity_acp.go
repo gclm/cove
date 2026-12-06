@@ -810,6 +810,9 @@ func startAntigravityACPWithArgs(
 					emit(Event{Kind: EventLog, Text: fmt.Sprintf("✓ %d tokens", pr.Usage.TotalTokens)})
 				}
 			}
+			if doneEvent.Outcome == "" {
+				emit(Event{Kind: EventTurnCompleted})
+			}
 			return nil
 		}()
 

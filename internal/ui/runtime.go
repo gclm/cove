@@ -845,6 +845,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
 		}
 
+	case agent.EventTurnCompleted:
+		if msg.Tools != nil {
+			msg.Tools.Open = false
+		}
+
 	case agent.EventDone:
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome

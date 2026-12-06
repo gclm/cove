@@ -261,6 +261,7 @@ func newClaudeParser() func(string, func(Event)) {
 			if env.Result != "" && !streamedTextAny {
 				emit(Event{Kind: EventText, Text: env.Result})
 			}
+			emit(Event{Kind: EventTurnCompleted})
 		}
 	}
 }
