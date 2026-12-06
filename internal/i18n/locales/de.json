@@ -412,5 +412,17 @@
   "chat.changedFilesCount": "{count} geänderte Dateien",
   "chat.attachFiles": "Dateien oder Bilder anhängen",
   "chat.dropToAttach": "Dateien oder Bilder zum Anhängen ablegen",
-  "chat.removeAttachment": "{name} entfernen"
+  "chat.removeAttachment": "{name} entfernen",
+  "chat.composerPlaceholderRunning": "Agent läuft… Enter für Warteschlange, ⌘⇧↵ zum sofortigen Vorziehen",
+  "chat.queue": "Einreihen",
+  "chat.steer": "Vorziehen",
+  "chat.queueHeader": "Warteschlange ({count})",
+  "chat.queueClear": "Leeren",
+  "chat.queuePromote": "Nach oben",
+  "chat.queueSteerNow": "Unterbrechen und sofort senden",
+  "chat.queueSendNow": "Jetzt senden",
+  "chat.queueEdit": "Nachricht bearbeiten",
+  "chat.queueRemove": "Aus Warteschlange entfernen",
+  "toast.queuedMessage": "Eingereiht (#{pos})",
+  "toast.steeredMessage": "Aktuellen Lauf unterbrochen und gesendet"
 }

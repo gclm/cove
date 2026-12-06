@@ -412,5 +412,17 @@
   "chat.changedFilesCount": "{count} 件の変更されたファイル",
   "chat.attachFiles": "ファイルや画像を添付",
   "chat.dropToAttach": "ドロップしてファイルや画像を添付",
-  "chat.removeAttachment": "{name} を削除"
+  "chat.removeAttachment": "{name} を削除",
+  "chat.composerPlaceholderRunning": "Agent 実行中… Enter でキューに追加、⌘⇧↵ で割り込み送信",
+  "chat.queue": "キュー",
+  "chat.steer": "割り込み",
+  "chat.queueHeader": "送信待ちキュー ({count})",
+  "chat.queueClear": "クリア",
+  "chat.queuePromote": "先頭へ移動",
+  "chat.queueSteerNow": "中断して今すぐ送信",
+  "chat.queueSendNow": "今すぐ送信",
+  "chat.queueEdit": "キュー内のメッセージを編集",
+  "chat.queueRemove": "キューから削除",
+  "toast.queuedMessage": "キューに追加しました（{pos}番目）",
+  "toast.steeredMessage": "現在の実行を中断して送信しました"
 }

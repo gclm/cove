@@ -412,5 +412,17 @@
   "chat.changedFilesCount": "변경된 파일 {count}개",
   "chat.attachFiles": "파일 또는 이미지 첨부",
   "chat.dropToAttach": "놓아서 파일 또는 이미지 첨부",
-  "chat.removeAttachment": "{name} 제거"
+  "chat.removeAttachment": "{name} 제거",
+  "chat.composerPlaceholderRunning": "에이전트 실행 중… Enter로 대기열 추가, ⌘⇧↵로 즉시 끼어들기",
+  "chat.queue": "대기열",
+  "chat.steer": "끼어들기",
+  "chat.queueHeader": "전송 대기열 ({count})",
+  "chat.queueClear": "비우기",
+  "chat.queuePromote": "맨 앞으로 이동",
+  "chat.queueSteerNow": "중단 후 즉시 전송",
+  "chat.queueSendNow": "지금 전송",
+  "chat.queueEdit": "대기 메시지 편집",
+  "chat.queueRemove": "대기 메시지 삭제",
+  "toast.queuedMessage": "대기열에 추가됨 ({pos}번째)",
+  "toast.steeredMessage": "현재 턴을 중단하고 즉시 전송했습니다"
 }

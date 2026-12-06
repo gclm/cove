@@ -2224,7 +2224,152 @@ func (a *App) renderTerminalTray(c *ui.Context, pal components.Palette, tab *Cha
 		})
 }
 
+type queueDragPayload struct {
+	ThreadID string
+	FromIdx  int
+}
+
+func (a *App) renderQueueStrip(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, isRunning bool) {
+	if t == nil || len(t.Queue) == 0 {
+		return
+	}
+	moveFrom, moveTo := -1, -1
+	steerIdx, editIdx, removeIdx := -1, -1, -1
+	clearAll := false
+
+	components.Card(c.Key("queue-strip-"+t.ID), pal).Padding(8, 12).Gap(5).Children(func() {
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.listChecks).FontSize(12).TextColor(pal.TextMuted).Shrink(0)
+				ui.Text(c, a.tf(c, "chat.queueHeader", map[string]any{"count": len(t.Queue)})).
+					FontSize(11.5).
+					FontWeight(500).
+					TextColor(pal.TextMuted).
+					SingleLine()
+			})
+			if len(t.Queue) > 1 {
+				if components.GhostButton(c, pal, a.t(c, "chat.queueClear"), nil, pal.TextMuted, false) {
+					clearAll = true
+				}
+			}
+		})
+
+		ui.Column(c).FillWidth().Gap(3).Children(func() {
+			for i, qm := range t.Queue {
+				idx := i
+				preview := formatPromptDisplay(qm.Text, qm.QuotedRefs)
+				if preview == "" && len(qm.Attachments) > 0 {
+					preview = qm.Attachments[0].Name
+				}
+				preview = strings.ReplaceAll(preview, "\n", " ")
+
+				row := ui.Row(c.Key("qm-row-"+qm.ID)).
+					FillWidth().
+					Padding(4, 6).
+					Radius(7).
+					Background(pal.SurfaceMuted).
+					Border(1, ui.Transparent).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(8)
+
+				if payload, over := ui.DragOver[queueDragPayload](row); over && payload.ThreadID == t.ID && payload.FromIdx != idx {
+					row.BorderColor(pal.PrimaryBg).Background(pal.SurfaceHover)
+				}
+				if payload, dropped := ui.Drop[queueDragPayload](row); dropped && payload.ThreadID == t.ID && payload.FromIdx != idx {
+					moveFrom, moveTo = payload.FromIdx, idx
+				}
+
+				row.Children(func() {
+					dragZone := ui.Row(c.Key("qm-drag-" + qm.ID)).
+						Gap(7).
+						AlignItems(ui.Center).
+						Grow(1).
+						MinWidth(0).
+						Cursor(ui.CursorGrab).
+						Drag(queueDragPayload{ThreadID: t.ID, FromIdx: idx})
+					if dragZone.Dragging() {
+						dragZone.Cursor(ui.CursorGrabbing).Opacity(0.45)
+					}
+					dragZone.Children(func() {
+						gripCol := pal.TextMuted
+						if dragZone.Hovered() || dragZone.Dragging() {
+							gripCol = pal.TextSecondary
+						}
+						ui.Icon(c, icons.gripVertical).FontSize(12).TextColor(gripCol).Shrink(0)
+						ui.Text(c, fmt.Sprintf("%d", idx+1)).
+							Font(components.MonoFont).
+							FontSize(11).
+							TextColor(pal.TextMuted).
+							SingleLine().
+							Shrink(0)
+						ui.Text(c, preview).
+							FontSize(12).
+							TextColor(pal.Text).
+							SingleLine().
+							Grow(1).
+							MinWidth(0)
+						if len(qm.Attachments) > 0 {
+							ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+								ui.Icon(c, icons.paperclip).FontSize(11).TextColor(pal.TextMuted)
+								ui.Text(c, fmt.Sprintf("%d", len(qm.Attachments))).Font(components.MonoFont).FontSize(10.5).TextColor(pal.TextMuted).SingleLine()
+							})
+						}
+					})
+
+					ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+						steerLbl := a.t(c, "chat.queueSendNow")
+						steerCol := pal.TextSecondary
+						if isRunning {
+							steerLbl = a.t(c, "chat.queueSteerNow")
+							steerCol = pal.Warning
+						}
+						steerBtn := ui.ButtonBase(c.Key("qm-steer-"+qm.ID)).
+							Size(24, 24).
+							Radius(6).
+							Center().
+							Cursor(ui.CursorPointer).
+							Label(steerLbl).
+							Transition(components.HoverTransition)
+						if steerBtn.Hovered() {
+							steerBtn.Background(pal.SurfaceHover)
+						}
+						components.ApplyPressScale(steerBtn, 0.92)
+						steerBtn.Children(func() {
+							ui.Icon(c, icons.arrowUp).FontSize(12).TextColor(steerCol)
+						})
+						if steerBtn.Clicked() {
+							steerIdx = idx
+						}
+						if components.IconButton(c.Key("qm-edit-"+qm.ID), pal, a.t(c, "chat.queueEdit"), icons.edit, false) {
+							editIdx = idx
+						}
+						if components.IconButton(c.Key("qm-rm-"+qm.ID), pal, a.t(c, "chat.queueRemove"), icons.closeX, false) {
+							removeIdx = idx
+						}
+					})
+				})
+			}
+		})
+	})
+
+	switch {
+	case clearAll:
+		t.Queue = nil
+	case moveFrom >= 0 && moveTo >= 0:
+		a.moveQueuedMessage(t, moveFrom, moveTo)
+	case steerIdx >= 0:
+		a.steerQueuedMessage(c, pane, tab, t, steerIdx)
+	case editIdx >= 0:
+		a.editQueuedMessage(tab, t, editIdx)
+	case removeIdx >= 0:
+		a.removeQueuedMessage(t, removeIdx)
+	}
+}
+
 func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
+	isRunning, liveMsg := threadActiveRun(t)
+
 	ui.Column(c).
 		FillWidth().
 		Padding(8, 22, 16, 22).
@@ -2232,6 +2377,9 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 		Shrink(0).
 		Children(func() {
 			ui.Column(c).FillWidth().MaxWidth(740).Gap(8).Children(func() {
+				if len(t.Queue) > 0 {
+					a.renderQueueStrip(c, pal, pane, tab, t, isRunning)
+				}
 				if len(tab.QuotedRefs) > 0 {
 					var removeRef string
 					ui.Row(c).Gap(6).Wrap().Children(func() {
@@ -2256,6 +2404,10 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 				if dragOver {
 					surface.Border(1.5, pal.PrimaryBg)
 				}
+				placeholder := a.t(c, "chat.composerPlaceholder")
+				if isRunning {
+					placeholder = a.t(c, "chat.composerPlaceholderRunning")
+				}
 				surface.Children(func() {
 					if dragOver {
 						ui.Row(c).FillWidth().Padding(4, 6).Radius(8).Background(pal.SurfaceMuted).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -2268,7 +2420,7 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 					}
 					area := ui.TextAreaBase(c.Key("comp-"+tab.ID), &tab.ComposerInput).
 						Label(a.t(c, "chat.composerPlaceholder")).
-						Placeholder(a.t(c, "chat.composerPlaceholder")).
+						Placeholder(placeholder).
 						PlaceholderColor(pal.TextMuted).
 						FontSize(13).
 						TextColor(pal.Text).
@@ -2285,6 +2437,14 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 								next, nextCaret := insertNewlineAtCaret(k.Text(), tab.ComposerSelStart, tab.ComposerSelEnd, tab.ComposerLastLen)
 								k.SetText(next)
 								tab.ComposerCaret = nextCaret
+								return true
+							}
+							if k.Mods == ui.Cmd|ui.Shift {
+								tab.ComposerInput = k.Text()
+								if strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0 {
+									a.steerMessageInTab(nil, pane, tab)
+									k.SetText("")
+								}
 								return true
 							}
 							if k.Mods != 0 {
@@ -2346,15 +2506,21 @@ func (a *App) renderComposer(c *ui.Context, pal components.Palette, pane *ChatPa
 							}
 						})
 
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-							var liveMsg *Message
-							for i := len(t.Messages) - 1; i >= 0; i-- {
-								if t.Messages[i].ThinkingLive {
-									liveMsg = t.Messages[i]
-									break
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+							hasDraft := strings.TrimSpace(tab.ComposerInput) != "" || len(tab.Attachments) > 0
+							if isRunning && hasDraft {
+								if components.GhostButton(c, pal, a.t(c, "chat.steer"), icons.arrowUp, pal.Warning, false) {
+									a.steerMessageInTab(c, pane, tab)
 								}
+								if components.PrimaryButton(c, pal, a.t(c, "chat.queue"), icons.send) {
+									a.sendMessageInTab(c, pane, tab)
+								}
+								if components.IconButton(c, pal, a.t(c, "chat.stop"), icons.stopSquare, false) {
+									a.focusPane(pane)
+									a.stopThreadRun(c, t, liveMsg)
+								}
+								return
 							}
-							isRunning := t.RunHandle != nil || liveMsg != nil
 							if isRunning {
 								if components.PrimaryButton(c, pal, a.t(c, "chat.stop"), icons.stopSquare) {
 									a.focusPane(pane)

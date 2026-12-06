@@ -1204,9 +1204,43 @@ func (a *App) removeQuoteRefFromTab(tab *ChatTab, ref string) {
 	tab.QuotedRefs = slices.DeleteFunc(tab.QuotedRefs, func(v string) bool { return v == ref })
 }
 
+func threadActiveRun(t *Thread) (busy bool, liveMsg *Message) {
+	if t == nil {
+		return false, nil
+	}
+	for i := len(t.Messages) - 1; i >= 0; i-- {
+		if t.Messages[i].ThinkingLive {
+			liveMsg = t.Messages[i]
+			break
+		}
+	}
+	return t.RunHandle != nil || liveMsg != nil, liveMsg
+}
+
+func formatPromptDisplay(text string, refs []string) string {
+	displayText := strings.TrimSpace(text)
+	if len(refs) == 0 {
+		return displayText
+	}
+	tags := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if strings.TrimSpace(r) != "" {
+			tags = append(tags, "@"+strings.TrimSpace(r))
+		}
+	}
+	if len(tags) == 0 {
+		return displayText
+	}
+	if displayText != "" {
+		return strings.Join(tags, " ") + " " + displayText
+	}
+	return strings.Join(tags, " ")
+}
+
 func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	text := strings.TrimSpace(tab.ComposerInput)
 	atts := cloneAttachments(tab.Attachments)
+	refs := append([]string(nil), tab.QuotedRefs...)
 	if text == "" && len(atts) == 0 {
 		return
 	}
@@ -1215,19 +1249,130 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 	if t == nil {
 		return
 	}
+	tab.ComposerInput = ""
+	tab.QuotedRefs = nil
+	tab.Attachments = nil
 
-	displayText := text
-	if len(tab.QuotedRefs) > 0 {
-		var tags []string
-		for _, r := range tab.QuotedRefs {
-			tags = append(tags, "@"+r)
+	if busy, _ := threadActiveRun(t); busy {
+		t.Queue = append(t.Queue, QueuedMessage{
+			ID:          a.nextID("qm"),
+			Text:        text,
+			QuotedRefs:  refs,
+			Attachments: atts,
+		})
+		if c != nil {
+			c.Toast(a.tf(c, "toast.queuedMessage", map[string]any{"pos": len(t.Queue)}))
 		}
-		if displayText != "" {
-			displayText = strings.Join(tags, " ") + " " + displayText
-		} else {
-			displayText = strings.Join(tags, " ")
+		return
+	}
+	a.dispatchPromptToThread(c, tab, t, text, refs, atts)
+}
+
+// steerMessageInTab interrupts the active turn on tab's thread (when busy) and
+// immediately sends the composer draft as the next turn.
+func (a *App) steerMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
+	text := strings.TrimSpace(tab.ComposerInput)
+	atts := cloneAttachments(tab.Attachments)
+	refs := append([]string(nil), tab.QuotedRefs...)
+	if text == "" && len(atts) == 0 {
+		return
+	}
+	a.focusPane(pane)
+	t := a.threadByID(tab.ThreadID)
+	if t == nil {
+		return
+	}
+	tab.ComposerInput = ""
+	tab.QuotedRefs = nil
+	tab.Attachments = nil
+
+	if busy, liveMsg := threadActiveRun(t); busy {
+		a.cancelActiveTurnForSteer(t, liveMsg)
+		if c != nil {
+			c.Toast(a.t(c, "toast.steeredMessage"))
 		}
 	}
+	a.dispatchPromptToThread(c, tab, t, text, refs, atts)
+}
+
+func (a *App) steerQueuedMessage(c *ui.Context, pane *ChatPane, tab *ChatTab, t *Thread, idx int) {
+	if t == nil || idx < 0 || idx >= len(t.Queue) {
+		return
+	}
+	a.focusPane(pane)
+	qm := t.Queue[idx]
+	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	if busy, liveMsg := threadActiveRun(t); busy {
+		a.cancelActiveTurnForSteer(t, liveMsg)
+		if c != nil {
+			c.Toast(a.t(c, "toast.steeredMessage"))
+		}
+	}
+	a.dispatchPromptToThread(c, tab, t, qm.Text, qm.QuotedRefs, qm.Attachments)
+}
+
+func (a *App) moveQueuedMessage(t *Thread, from, to int) {
+	if t == nil || from < 0 || from >= len(t.Queue) || to < 0 || to >= len(t.Queue) || from == to {
+		return
+	}
+	qm := t.Queue[from]
+	if from < to {
+		copy(t.Queue[from:to], t.Queue[from+1:to+1])
+	} else {
+		copy(t.Queue[to+1:from+1], t.Queue[to:from])
+	}
+	t.Queue[to] = qm
+}
+
+func (a *App) promoteQueuedMessage(t *Thread, idx int) {
+	a.moveQueuedMessage(t, idx, 0)
+}
+
+func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
+	if tab == nil || t == nil || idx < 0 || idx >= len(t.Queue) {
+		return
+	}
+	qm := t.Queue[idx]
+	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+	tab.ComposerInput = qm.Text
+	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
+	tab.Attachments = cloneAttachments(qm.Attachments)
+}
+
+func (a *App) removeQueuedMessage(t *Thread, idx int) {
+	if t == nil || idx < 0 || idx >= len(t.Queue) {
+		return
+	}
+	t.Queue = slices.Delete(t.Queue, idx, idx+1)
+}
+
+func (a *App) cancelActiveTurnForSteer(t *Thread, liveMsg *Message) {
+	if t == nil {
+		return
+	}
+	if t.runningMessage != nil {
+		liveMsg = t.runningMessage
+	}
+	t.cancelTurn()
+	if liveMsg != nil {
+		liveMsg.outcome = agent.TurnCancelled
+		liveMsg.finishStream()
+	}
+	t.Status = StatusReady
+	t.TerminalLogs = append(t.TerminalLogs, "↯ interrupted by steered prompt")
+}
+
+func (a *App) dispatchPromptToThread(c *ui.Context, tab *ChatTab, t *Thread, text string, refs []string, atts []Attachment) {
+	if t == nil {
+		return
+	}
+	text = strings.TrimSpace(text)
+	atts = cloneAttachments(atts)
+	if text == "" && len(atts) == 0 {
+		return
+	}
+
+	displayText := formatPromptDisplay(text, refs)
 	agentPrompt, imagePaths := buildAgentPromptWithAttachments(displayText, atts)
 
 	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
@@ -1248,10 +1393,17 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		Text:        displayText,
 		Attachments: atts,
 	})
-	tab.ComposerInput = ""
-	tab.QuotedRefs = nil
-	tab.Attachments = nil
-	tab.ForceScrollBottom = true
+	if tab != nil {
+		tab.ForceScrollBottom = true
+	} else {
+		for _, p := range a.Panes {
+			for _, pt := range p.Tabs {
+				if pt.ThreadID == t.ID {
+					pt.ForceScrollBottom = true
+				}
+			}
+		}
+	}
 
 	if a.Runner != nil && !t.IsDemo {
 		reply := &Message{
@@ -1271,12 +1423,9 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 		t.Files[0].Added += 3
 	}
 	tgID := a.nextID("tg")
-	// Upgrade a standalone worktree's placeholder branch title to the user's first prompt.
-	if len(t.Messages) == 0 {
-		curTitle := strings.TrimSpace(t.Title)
-		if curTitle == "" || strings.EqualFold(curTitle, t.Branch) || strings.EqualFold(curTitle, t.shortBranch()) {
-			t.Title = truncateRunes(text, 44)
-		}
+	replyText := i18n.Tf(a.currentLocaleTag(), "reply.updatedFile", map[string]any{"file": targetFile})
+	if c != nil {
+		replyText = a.tf(c, "reply.updatedFile", map[string]any{"file": targetFile})
 	}
 
 	t.Messages = append(t.Messages, &Message{
@@ -1289,7 +1438,7 @@ func (a *App) sendMessageInTab(c *ui.Context, pane *ChatPane, tab *ChatTab) {
 				"更新 " + targetFile + " 并复跑当前 worktree 测试。",
 			},
 		},
-		Text: a.tf(c, "reply.updatedFile", map[string]any{"file": targetFile}),
+		Text: replyText,
 		Tools: &ToolCallGroup{
 			ID:    tgID,
 			Label: "Used 2 tools",

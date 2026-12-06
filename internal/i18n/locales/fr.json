@@ -412,5 +412,17 @@
   "chat.changedFilesCount": "{count} fichiers modifiés",
   "chat.attachFiles": "Joindre des fichiers ou images",
   "chat.dropToAttach": "Déposez des fichiers ou images à joindre",
-  "chat.removeAttachment": "Retirer {name}"
+  "chat.removeAttachment": "Retirer {name}",
+  "chat.composerPlaceholderRunning": "Agent en cours… Entrée pour mettre en file, ⌘⇧↵ pour interrompre",
+  "chat.queue": "File",
+  "chat.steer": "Prioritaire",
+  "chat.queueHeader": "File d’attente ({count})",
+  "chat.queueClear": "Vider",
+  "chat.queuePromote": "Placer en tête",
+  "chat.queueSteerNow": "Interrompre et envoyer",
+  "chat.queueSendNow": "Envoyer maintenant",
+  "chat.queueEdit": "Modifier le message en file",
+  "chat.queueRemove": "Supprimer de la file",
+  "toast.queuedMessage": "Ajouté à la file (#{pos})",
+  "toast.steeredMessage": "Tour interrompu et message envoyé"
 }

@@ -412,5 +412,17 @@
   "chat.changedFilesCount": "{count} 个已更改的文件",
   "chat.attachFiles": "添加文件或图片",
   "chat.dropToAttach": "松开以添加文件或图片",
-  "chat.removeAttachment": "移除 {name}"
+  "chat.removeAttachment": "移除 {name}",
+  "chat.composerPlaceholderRunning": "Agent 运行中… 回车加入队列，⌘⇧↵ 立即插队",
+  "chat.queue": "排队",
+  "chat.steer": "插队",
+  "chat.queueHeader": "待发送队列 ({count})",
+  "chat.queueClear": "清空",
+  "chat.queuePromote": "置顶",
+  "chat.queueSteerNow": "立即插队",
+  "chat.queueSendNow": "立即发送",
+  "chat.queueEdit": "编辑排队消息",
+  "chat.queueRemove": "移除排队消息",
+  "toast.queuedMessage": "已加入队列（第 {pos} 位）",
+  "toast.steeredMessage": "已中断当前轮次并插队发送"
 }

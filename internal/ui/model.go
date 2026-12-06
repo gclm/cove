@@ -220,6 +220,15 @@ type Message struct {
 	textNeedsBreak    bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
 }
 
+// QueuedMessage is a pending user prompt waiting to execute once the active
+// agent turn finishes, or ready to interrupt/steer immediately.
+type QueuedMessage struct {
+	ID          string
+	Text        string
+	QuotedRefs  []string
+	Attachments []Attachment
+}
+
 // Thread maps 1:1 to a Git worktree + agent conversation + optional native terminal.
 type Thread struct {
 	ID               string
@@ -241,6 +250,7 @@ type Thread struct {
 	WorktreeCreating bool // True while git worktree add is still running on disk
 	Files            []*DiffFile
 	Messages         []*Message
+	Queue            []QueuedMessage
 	TerminalLogs     []string
 	Term             *terminal.Terminal
 	TermErr          string

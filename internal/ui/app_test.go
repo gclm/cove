@@ -2775,6 +2775,254 @@ func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
 	}
 }
 
+type controllableTurn struct {
+	prompt    string
+	release   chan struct{}
+	cancelled chan struct{}
+	done      chan struct{}
+}
+
+type mockQueueRunner struct {
+	mu      sync.Mutex
+	turns   []*controllableTurn
+	started chan *controllableTurn
+}
+
+func (r *mockQueueRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	ct := &controllableTurn{
+		prompt:    req.Prompt,
+		release:   make(chan struct{}),
+		cancelled: make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	r.mu.Lock()
+	r.turns = append(r.turns, ct)
+	r.mu.Unlock()
+
+	var cancelOnce sync.Once
+	cancelFn := func() {
+		cancelOnce.Do(func() { close(ct.cancelled) })
+	}
+
+	go func() {
+		defer close(ct.done)
+		r.started <- ct
+		select {
+		case <-ct.release:
+			onEvent(agent.Event{Kind: agent.EventText, Text: "Finished: " + req.Prompt})
+			onEvent(agent.Event{Kind: agent.EventDone})
+		case <-ct.cancelled:
+			// Simulate a slight teardown delay so stale EventDone arrives after a steered turn starts.
+			time.Sleep(15 * time.Millisecond)
+			onEvent(agent.Event{Kind: agent.EventDone})
+		case <-ctx.Done():
+			onEvent(agent.Event{Kind: agent.EventDone})
+		}
+	}()
+
+	return agent.NewRunHandle(cancelFn, ct.done), nil
+}
+
+func waitTurnStart(t *testing.T, ch <-chan *controllableTurn) *controllableTurn {
+	t.Helper()
+	select {
+	case ct := <-ch:
+		return ct
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for mock turn to start")
+		return nil
+	}
+}
+
+func TestMessageQueueAutoDrainPromoteEditAndRemove(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
+	app.Runner = runner
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = t.TempDir()
+	th.Messages = nil
+	tab := app.activeTab()
+
+	// 1. Start Turn 1.
+	tab.ComposerInput = "first task"
+	tester.Frame()
+	if err := tester.Click("发送"); err != nil {
+		t.Fatalf("send first task: %v", err)
+	}
+	turn1 := waitTurnStart(t, runner.started)
+	if turn1.prompt != "first task" {
+		t.Fatalf("expected turn1 prompt 'first task', got %q", turn1.prompt)
+	}
+
+	// 2. While Turn 1 is running, queue two follow-up prompts (no cancellation).
+	tab.ComposerInput = "second task"
+	tester.Frame()
+	if err := tester.Click("排队"); err != nil {
+		t.Fatalf("queue second task: %v", err)
+	}
+	tab.ComposerInput = "third task"
+	tester.Frame()
+	if err := tester.Click("排队"); err != nil {
+		t.Fatalf("queue third task: %v", err)
+	}
+	tester.Frame()
+	if len(th.Queue) != 2 {
+		t.Fatalf("expected 2 queued messages, got %d", len(th.Queue))
+	}
+	if !tester.HasText("待发送队列 (2)") || !tester.HasText("second task") || !tester.HasText("third task") {
+		t.Fatalf("expected queue strip with both queued prompts visible")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tab.ComposerInput = "顺便把单测覆盖率也补一下"
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-queue-steer-dark-zh.png"), tester.Image())
+		app.ThemeMode = 1
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-queue-steer-light-zh.png"), tester.Image())
+		app.ThemeMode = 2
+		tab.ComposerInput = ""
+		tester.Frame()
+		tester.Advance(260 * time.Millisecond)
+	}
+
+	// 3. Drag-and-drop "third task" onto "second task" to reorder the queue.
+	src, ok := tester.Find("third task")
+	if !ok {
+		t.Fatal("expected to locate 'third task' row bounds for drag reorder")
+	}
+	dst, ok := tester.Find("second task")
+	if !ok {
+		t.Fatal("expected to locate 'second task' row bounds for drag reorder")
+	}
+	sx, sy := src.X+src.W/2, src.Y+src.H/2
+	dx, dy := dst.X+dst.W/2, dst.Y+dst.H/2
+	tester.Press(sx, sy)
+	tester.Move(sx, sy-8)
+	tester.Move(dx, dy)
+	tester.Release(dx, dy)
+	tester.Frame()
+	if th.Queue[0].Text != "third task" || th.Queue[1].Text != "second task" {
+		t.Fatalf("expected drag-reordered queue [third task, second task], got %+v", th.Queue)
+	}
+
+	// 4. Edit index 1 ("second task") back into composer, then re-queue it.
+	app.editQueuedMessage(tab, th, 1)
+	if tab.ComposerInput != "second task" || len(th.Queue) != 1 {
+		t.Fatalf("expected editQueuedMessage to restore draft into composer, draft=%q queue=%d", tab.ComposerInput, len(th.Queue))
+	}
+	tester.Frame()
+	if err := tester.Click("排队"); err != nil {
+		t.Fatalf("re-queue second task: %v", err)
+	}
+	if len(th.Queue) != 2 {
+		t.Fatalf("expected 2 queued items after re-queue, got %d", len(th.Queue))
+	}
+
+	// 5. Complete Turn 1 -> auto-drains "third task" -> complete -> auto-drains "second task".
+	close(turn1.release)
+	turn2 := waitTurnStart(t, runner.started)
+	if turn2.prompt != "third task" {
+		t.Fatalf("expected auto-drained turn2 'third task', got %q", turn2.prompt)
+	}
+	close(turn2.release)
+	turn3 := waitTurnStart(t, runner.started)
+	if turn3.prompt != "second task" {
+		t.Fatalf("expected auto-drained turn3 'second task', got %q", turn3.prompt)
+	}
+	close(turn3.release)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		done := th.Status == StatusReady && len(th.Queue) == 0 && th.RunHandle == nil
+		app.testMu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if th.Status != StatusReady || len(th.Queue) != 0 {
+		t.Fatalf("expected thread idle with empty queue after drain, status=%v queue=%d", th.Status, len(th.Queue))
+	}
+}
+
+func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	runner := &mockQueueRunner{started: make(chan *controllableTurn, 8)}
+	app.Runner = runner
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = t.TempDir()
+	th.Messages = nil
+	tab := app.activeTab()
+
+	// 1. Start Turn 1.
+	tab.ComposerInput = "slow refactor"
+	tester.Frame()
+	if err := tester.Click("发送"); err != nil {
+		t.Fatalf("send slow refactor: %v", err)
+	}
+	turn1 := waitTurnStart(t, runner.started)
+
+	// 2. Steer directly from composer -> cancels Turn 1 and immediately starts Turn 2.
+	tab.ComposerInput = "urgent hotfix"
+	tester.Frame()
+	if err := tester.Click("插队"); err != nil {
+		t.Fatalf("steer urgent hotfix: %v", err)
+	}
+	select {
+	case <-turn1.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected turn1 to be cancelled by steer")
+	}
+	turn2 := waitTurnStart(t, runner.started)
+	if turn2.prompt != "urgent hotfix" {
+		t.Fatalf("expected steered turn2 'urgent hotfix', got %q", turn2.prompt)
+	}
+	// Wait for turn1's stale EventDone to flush and confirm turn2 stays active.
+	<-turn1.done
+	time.Sleep(30 * time.Millisecond)
+	app.testMu.Lock()
+	stillRunning := th.Status == StatusRunning && th.RunHandle != nil
+	app.testMu.Unlock()
+	if !stillRunning {
+		t.Fatalf("stale EventDone from cancelled turn1 must not clobber active steered turn2 (status=%v handle=%v)", th.Status, th.RunHandle)
+	}
+
+	// 3. Queue another prompt, then click Stop -> Turn 2 stops and queued item stays waiting (no auto-drain on explicit Stop).
+	tab.ComposerInput = "later cleanup"
+	tester.Frame()
+	if err := tester.Click("排队"); err != nil {
+		t.Fatalf("queue later cleanup: %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("停止"); err != nil {
+		t.Fatalf("click stop while queue non-empty: %v", err)
+	}
+	<-turn2.done
+	time.Sleep(30 * time.Millisecond)
+	if th.Status != StatusReady || len(th.Queue) != 1 || th.Queue[0].Text != "later cleanup" {
+		t.Fatalf("expected Stop to preserve queued prompt without auto-starting it, status=%v queue=%+v", th.Status, th.Queue)
+	}
+
+	// 4. Clicking "立即发送" on the remaining queued prompt dispatches it cleanly.
+	tester.Frame()
+	if err := tester.Click("立即发送"); err != nil {
+		t.Fatalf("click send now on queued prompt: %v", err)
+	}
+	turn3 := waitTurnStart(t, runner.started)
+	if turn3.prompt != "later cleanup" {
+		t.Fatalf("expected turn3 'later cleanup', got %q", turn3.prompt)
+	}
+	close(turn3.release)
+	<-turn3.done
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

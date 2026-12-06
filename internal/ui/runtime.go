@@ -905,6 +905,12 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			a.savePreferences()
 			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeDiffSnap, hasDiffBaseline, false)
 		}
+		if len(th.Queue) > 0 && msg.outcome == "" && th.pendingApproval() == nil {
+			next := th.Queue[0]
+			th.Queue = th.Queue[1:]
+			a.dispatchPromptToThread(nil, nil, th, next.Text, next.QuotedRefs, next.Attachments)
+			return
+		}
 		if a.NotifyComplete && msg.outcome == "" {
 			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
 				"model": th.ModelLabel,
