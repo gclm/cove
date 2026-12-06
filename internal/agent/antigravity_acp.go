@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"cove/internal/process"
 )
 
 func buildAntigravityACPArgs(req RunRequest) []string {
@@ -154,6 +156,7 @@ func startAntigravityACPWithArgs(
 	}
 	cmd.Env = env
 	configureProcGroup(cmd)
+	process.HideConsoleWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

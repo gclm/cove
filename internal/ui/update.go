@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cove/internal/components"
+	"cove/internal/process"
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
@@ -257,6 +258,7 @@ func (a *App) openExternalURL(url string) {
 			cmd = exec.Command("open", url)
 		case "windows":
 			cmd = exec.Command("cmd", "/c", "start", "", url)
+			process.HideConsoleWindow(cmd)
 		default:
 			cmd = exec.Command("xdg-open", url)
 		}

@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"cove/internal/process"
 )
 
 // Provider identifies a supported local CLI coding agent.
@@ -284,6 +286,7 @@ func startSubprocess(
 	}
 	cmd.Env = env
 	configureProcGroup(cmd)
+	process.HideConsoleWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
