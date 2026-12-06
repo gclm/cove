@@ -1775,10 +1775,31 @@ func (a *App) renderCreatedPRRow(c *ui.Context, pal components.Palette, pr *PRBa
 }
 
 func inlineDiffFiles(t *Thread, block *InlineDiffBlock) []*DiffFile {
+	if block == nil {
+		return nil
+	}
+	if len(block.Files) > 0 {
+		var liveByPath map[string]*DiffFile
+		if t != nil && len(t.Files) > 0 {
+			liveByPath = make(map[string]*DiffFile, len(t.Files))
+			for _, f := range t.Files {
+				liveByPath[f.Path] = f
+			}
+		}
+		out := make([]*DiffFile, 0, len(block.Files))
+		for _, sf := range block.Files {
+			if live, ok := liveByPath[sf.Path]; ok {
+				out = append(out, live)
+			} else {
+				out = append(out, sf)
+			}
+		}
+		return out
+	}
 	if t == nil || len(t.Files) == 0 {
 		return nil
 	}
-	if block == nil || len(block.Paths) == 0 {
+	if len(block.Paths) == 0 {
 		return t.Files
 	}
 	allowed := make(map[string]struct{}, len(block.Paths))
@@ -1831,13 +1852,22 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 	}
 
 	components.Card(c, pal).Padding(12, 14).Gap(6).Children(func() {
-		// Header: "3 个已更改的文件  +7 -18"
-		ui.Row(c).
+		// Header: "3 个已更改的文件  +7 -18          [👁‍🗨 / ⌄]"
+		hdr := ui.ButtonBase(c.Key("cf-hdr-"+hdrText)).
 			FillWidth().
-			Padding(0, 6, 4, 6).
-			Gap(8).
+			Padding(2, 6, 4, 6).
+			Radius(6).
+			Justify(ui.SpaceBetween).
 			AlignItems(ui.Center).
-			Children(func() {
+			Gap(8).
+			Cursor(ui.CursorPointer).
+			Label(hdrText).
+			Transition(components.HoverTransition)
+		if hdr.Hovered() {
+			hdr.Background(pal.SurfaceHover)
+		}
+		hdr.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, hdrText).FontSize(12).FontWeight(500).TextColor(pal.TextMuted).SingleLine()
 				if totalAdd > 0 || totalDel > 0 {
 					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
@@ -1850,6 +1880,19 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 					})
 				}
 			})
+			if block.Collapsed {
+				ui.Icon(c, icons.chevronD).FontSize(12).TextColor(pal.TextMuted).Shrink(0)
+			} else {
+				ui.Icon(c, icons.eyeOff).FontSize(13).TextColor(pal.TextMuted).Shrink(0)
+			}
+		})
+		if hdr.Clicked() {
+			block.Collapsed = !block.Collapsed
+		}
+
+		if block.Collapsed {
+			return
+		}
 
 		// Compact clickable file list; clicking any row jumps the right Diff drawer to that file.
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -1919,6 +1962,9 @@ func (a *App) renderChangedFilesCard(c *ui.Context, pal components.Palette, pane
 					a.ShowDiff = true
 					if threadIdx >= 0 {
 						a.ActiveFileIdx = threadIdx
+					} else if file.PanelDiff != nil {
+						t.Files = append(t.Files, file)
+						a.ActiveFileIdx = len(t.Files) - 1
 					}
 				}
 			}

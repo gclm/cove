@@ -159,13 +159,14 @@ type ToolCallGroup struct {
 	Items []*ToolCallItem
 }
 
-// InlineDiffBlock attaches a multi-file diff preview card directly to an
-// assistant turn. When Paths is non-empty, the card scopes its tabs strictly
-// to the files changed during this specific turn rather than unrelated
-// pre-existing worktree edits.
+// InlineDiffBlock attaches a compact changed-files summary card directly to an
+// assistant turn. Files stores a self-contained snapshot of that turn's edits
+// so the card remains visible even after commits or app restarts.
 type InlineDiffBlock struct {
-	Active int
-	Paths  []string
+	Active    int
+	Paths     []string
+	Files     []*DiffFile
+	Collapsed bool
 }
 
 // ApprovalState tracks whether an inline permission gate is still pending.

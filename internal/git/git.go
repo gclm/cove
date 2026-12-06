@@ -316,6 +316,27 @@ func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branch string) 
 	return nil
 }
 
+// HeadSHA returns the current HEAD commit hash for worktreePath, or "" if the
+// repository has no commits yet.
+func HeadSHA(ctx context.Context, worktreePath string) string {
+	wt := expandHome(worktreePath)
+	out, err := runGit(ctx, wt, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// IsAncestor reports whether ancestorRef is an ancestor of descendantRef.
+func IsAncestor(ctx context.Context, worktreePath, ancestorRef, descendantRef string) bool {
+	if strings.TrimSpace(ancestorRef) == "" || strings.TrimSpace(descendantRef) == "" {
+		return false
+	}
+	wt := expandHome(worktreePath)
+	_, err := runGit(ctx, wt, "merge-base", "--is-ancestor", ancestorRef, descendantRef)
+	return err == nil
+}
+
 // StatusAndDiffs inspects uncommitted working-tree edits (staged, unstaged, and
 // untracked files) in worktreePath relative to HEAD, returning full old/new
 // text for each changed file so Cove's native DiffView renders live edits.
@@ -325,12 +346,26 @@ func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branch string) 
 // or switched mid-session would otherwise surface unrelated historical commits
 // as modified files even when `git status` is clean.
 func StatusAndDiffs(ctx context.Context, worktreePath, _ string) ([]FileChange, error) {
+	return diffAgainstRef(ctx, worktreePath, "HEAD")
+}
+
+// DiffSinceRef inspects all changes between compareRef and the current working
+// tree (including commits created since compareRef, staged/unstaged edits, and
+// untracked files). Used to build accurate per-turn changed-file cards even
+// when an agent commits its edits inside the same turn.
+func DiffSinceRef(ctx context.Context, worktreePath, compareRef string) ([]FileChange, error) {
+	ref := strings.TrimSpace(compareRef)
+	if ref == "" {
+		ref = "HEAD"
+	}
+	return diffAgainstRef(ctx, worktreePath, ref)
+}
+
+func diffAgainstRef(ctx context.Context, worktreePath, compareRef string) ([]FileChange, error) {
 	wt := expandHome(worktreePath)
 	if st, err := os.Stat(wt); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("worktree directory not found: %s", wt)
 	}
-
-	const compareRef = "HEAD"
 
 	kindByPath := map[string]string{}
 	var order []string

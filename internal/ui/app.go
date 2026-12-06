@@ -316,6 +316,22 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					Text:         sm.Text,
 					WorkDuration: sm.WorkDuration,
 					Usage:        (*MessageUsage)(sm.Usage),
+					CreatedPR:    (*PRBadge)(sm.CreatedPR),
+				}
+				if len(sm.ChangedFiles) > 0 {
+					paths := make([]string, 0, len(sm.ChangedFiles))
+					files := make([]*DiffFile, 0, len(sm.ChangedFiles))
+					for _, cf := range sm.ChangedFiles {
+						paths = append(paths, cf.Path)
+						files = append(files, &DiffFile{
+							Name:       cf.Name,
+							Path:       cf.Path,
+							ChangeKind: cf.ChangeKind,
+							Added:      cf.Added,
+							Deleted:    cf.Deleted,
+						})
+					}
+					msg.InlineDiff = &InlineDiffBlock{Paths: paths, Files: files}
 				}
 				for _, step := range sm.Plan {
 					msg.PlanSteps = append(msg.PlanSteps, PlanStep(step))
@@ -479,6 +495,18 @@ func (a *App) savePreferences() {
 				Text:         m.Text,
 				WorkDuration: m.WorkDuration,
 				Usage:        (*config.SavedUsage)(m.Usage),
+				CreatedPR:    (*config.SavedPRBadge)(m.CreatedPR),
+			}
+			if m.InlineDiff != nil {
+				for _, f := range inlineDiffFiles(th, m.InlineDiff) {
+					sm.ChangedFiles = append(sm.ChangedFiles, config.SavedChangedFile{
+						Name:       f.Name,
+						Path:       f.Path,
+						ChangeKind: f.ChangeKind,
+						Added:      f.Added,
+						Deleted:    f.Deleted,
+					})
+				}
 			}
 			for _, step := range m.PlanSteps {
 				sm.Plan = append(sm.Plan, config.SavedPlanStep(step))

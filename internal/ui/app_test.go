@@ -2657,6 +2657,124 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	}
 }
 
+type committingTurnRunner struct {
+	repoDir string
+}
+
+func (r *committingTurnRunner) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Modify a tracked file and commit it inside the same turn (making `git status` clean).
+		_ = os.WriteFile(filepath.Join(r.repoDir, "main.go"), []byte("package main\n\nfunc main() { println(\"updated\") }\n"), 0o644)
+		for _, args := range [][]string{
+			{"add", "main.go"},
+			{"commit", "-m", "feat: update main"},
+		} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = r.repoDir
+			_ = cmd.Run()
+		}
+		onEvent(agent.Event{Kind: agent.EventText, Text: "Committed changes to main.go."})
+		onEvent(agent.Event{Kind: agent.EventDone})
+	}()
+	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestChangedFilesCardSurvivesAgentCommitAndRestart(t *testing.T) {
+	repoDir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "main.go"}, {"commit", "-m", "init"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+
+	app, tester := newHeadlessApp(true, "zh-Hans")
+	prefsPath := filepath.Join(t.TempDir(), "prefs.json")
+	app.PrefsPath = prefsPath
+	app.Runner = &committingTurnRunner{repoDir: repoDir}
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.WorktreePath = repoDir
+	th.BaseBranch = "main"
+	th.Files = nil
+	th.Messages = nil
+	for i := range app.Repos {
+		if app.Repos[i].ID == th.RepoID {
+			app.Repos[i].IsDemo = false
+			app.Repos[i].Path = repoDir
+		}
+	}
+
+	msg := &Message{ID: "msg-commit-turn", ThinkingLive: true}
+	th.Messages = append(th.Messages, msg)
+	app.launchAgentTurn(th, msg, "edit and commit main.go")
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		app.testMu.Lock()
+		ready := msg.InlineDiff != nil && len(msg.InlineDiff.Files) > 0 && th.Status == StatusReady
+		app.testMu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if msg.InlineDiff == nil || len(msg.InlineDiff.Files) != 1 || msg.InlineDiff.Files[0].Path != "main.go" {
+		t.Fatalf("expected Changed Files card attached even after agent ran git commit, got %+v", msg.InlineDiff)
+	}
+
+	tester.Frame()
+	if !tester.HasText("1 个已更改的文件") || !tester.HasText("main.go") {
+		t.Fatalf("expected changed files card with 'main.go' rendered after commit")
+	}
+
+	// Clicking main.go opens the right-hand Diff drawer even though git status is clean.
+	if err := tester.Click("main.go"); err != nil {
+		t.Fatalf("click committed main.go row: %v", err)
+	}
+	if !app.ShowDiff {
+		t.Fatalf("expected clicking committed changed-file row to open Diff drawer")
+	}
+
+	// Clicking header collapses the changed-files list cleanly.
+	if err := tester.Click("1 个已更改的文件"); err != nil {
+		t.Fatalf("click changed-files header to collapse: %v", err)
+	}
+	if !msg.InlineDiff.Collapsed {
+		t.Fatalf("expected changed-files card collapsed after clicking header")
+	}
+
+	// Simulate app restart and confirm the Changed Files card is restored from preferences.json.
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	app2, tester2 := newHeadlessApp(true, "zh-Hans")
+	app2.ApplyPreferences(prefsPath, loaded)
+	tester2.Frame()
+	if !tester2.HasText("1 个已更改的文件") || !tester2.HasText("main.go") {
+		t.Fatalf("expected Changed Files card to persist across restart")
+	}
+}
+
 func savePNG(t *testing.T, path string, img image.Image) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

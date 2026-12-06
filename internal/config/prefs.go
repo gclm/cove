@@ -49,19 +49,36 @@ type SavedApproval struct {
 	Decision string `json:"decision"`
 }
 
+type SavedChangedFile struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	ChangeKind string `json:"change_kind,omitempty"`
+	Added      int    `json:"added,omitempty"`
+	Deleted    int    `json:"deleted,omitempty"`
+}
+
+type SavedPRBadge struct {
+	Repo   string `json:"repo"`
+	Number string `json:"number"`
+	Title  string `json:"title,omitempty"`
+	URL    string `json:"url"`
+}
+
 // SavedMessage persists a chat turn (user prompt or assistant reply with
 // reasoning and tool summary) so real worktree conversations survive restarts.
 type SavedMessage struct {
-	ID                string          `json:"id"`
-	IsUser            bool            `json:"is_user,omitempty"`
-	Text              string          `json:"text,omitempty"`
-	ReasoningDuration string          `json:"reasoning_duration,omitempty"`
-	ReasoningSteps    []string        `json:"reasoning_steps,omitempty"`
-	Tools             []SavedToolItem `json:"tools,omitempty"`
-	Plan              []SavedPlanStep `json:"plan,omitempty"`
-	Usage             *SavedUsage     `json:"usage,omitempty"`
-	Approvals         []SavedApproval `json:"approvals,omitempty"`
-	WorkDuration      string          `json:"work_duration,omitempty"`
+	ID                string             `json:"id"`
+	IsUser            bool               `json:"is_user,omitempty"`
+	Text              string             `json:"text,omitempty"`
+	ReasoningDuration string             `json:"reasoning_duration,omitempty"`
+	ReasoningSteps    []string           `json:"reasoning_steps,omitempty"`
+	Tools             []SavedToolItem    `json:"tools,omitempty"`
+	Plan              []SavedPlanStep    `json:"plan,omitempty"`
+	Usage             *SavedUsage        `json:"usage,omitempty"`
+	Approvals         []SavedApproval    `json:"approvals,omitempty"`
+	ChangedFiles      []SavedChangedFile `json:"changed_files,omitempty"`
+	CreatedPR         *SavedPRBadge      `json:"created_pr,omitempty"`
+	WorkDuration      string             `json:"work_duration,omitempty"`
 }
 
 // SavedThread persists a real Git worktree conversation and its CLI session ID.

@@ -232,3 +232,54 @@ func TestStatusAndDiffsIgnoresCommittedBranchHistoryFromOtherBase(t *testing.T) 
 		t.Fatalf("expected only hello.go modified, got %+v", changes)
 	}
 }
+
+func TestDiffSinceRefCapturesCommittedTurnEdits(t *testing.T) {
+	ctx := context.Background()
+	repo := initSyntheticRepo(t)
+	beforeHead := HeadSHA(ctx, repo)
+	if beforeHead == "" {
+		t.Fatal("expected non-empty initial HEAD SHA")
+	}
+
+	if err := os.WriteFile(filepath.Join(repo, "hello.go"), []byte("package demo\n\nfunc Hello() string { return \"committed\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "added.go"), []byte("package demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "hello.go", "added.go"}, {"commit", "-m", "turn edits"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Cove Test",
+			"GIT_AUTHOR_EMAIL=test@cove.local",
+			"GIT_COMMITTER_NAME=Cove Test",
+			"GIT_COMMITTER_EMAIL=test@cove.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	afterHead := HeadSHA(ctx, repo)
+	if afterHead == "" || afterHead == beforeHead {
+		t.Fatalf("expected HEAD to advance, before=%q after=%q", beforeHead, afterHead)
+	}
+	if !IsAncestor(ctx, repo, beforeHead, afterHead) {
+		t.Fatalf("expected beforeHead %q to be ancestor of afterHead %q", beforeHead, afterHead)
+	}
+
+	// Working tree is clean vs HEAD (only untracked .env exists), so hello.go and added.go aren't in StatusAndDiffs,
+	// while DiffSinceRef(beforeHead) captures both committed files cleanly.
+	committed, err := DiffSinceRef(ctx, repo, beforeHead)
+	if err != nil {
+		t.Fatalf("DiffSinceRef: %v", err)
+	}
+	found := map[string]bool{}
+	for _, ch := range committed {
+		found[ch.Path] = true
+	}
+	if !found["hello.go"] || !found["added.go"] {
+		t.Fatalf("expected hello.go and added.go in DiffSinceRef, got %+v", committed)
+	}
+}

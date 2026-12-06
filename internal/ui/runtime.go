@@ -564,9 +564,11 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	startedAt := th.StartedAt
 
 	go func() {
+		var beforeHead string
 		var beforeSnap map[string]string
 		hasBaseline := false
 		if !isDemo && wtPath != "" {
+			beforeHead = git.HeadSHA(turnCtx, wtPath)
 			if changes, err := git.StatusAndDiffs(turnCtx, wtPath, baseBranch); err == nil {
 				beforeSnap = fileChangesSnapshot(changes)
 				hasBaseline = true
@@ -588,10 +590,10 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 			a.runOnUI(func() {
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
-					a.applyAgentEvent(th, msg, ev, beforeSnap, hasBaseline)
+					a.applyAgentEventWithBaseline(th, msg, ev, beforeHead, beforeSnap, hasBaseline)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
-					a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeSnap, hasBaseline, false)
+					a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeSnap, hasBaseline, false)
 				}
 			})
 		})
@@ -624,6 +626,10 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 }
 
 func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
+	a.applyAgentEventWithBaseline(th, msg, ev, "", beforeDiffSnap, hasDiffBaseline)
+}
+
+func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, beforeHead string, beforeDiffSnap map[string]string, hasDiffBaseline bool) {
 	if !th.StartedAt.IsZero() {
 		d := time.Since(th.StartedAt).Round(time.Second)
 		th.Elapsed = fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
@@ -897,7 +903,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		}
 		if !th.IsDemo {
 			a.savePreferences()
-			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeDiffSnap, hasDiffBaseline, false)
+			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeHead, beforeDiffSnap, hasDiffBaseline, false)
 		}
 		if a.NotifyComplete && msg.outcome == "" {
 			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
@@ -1043,21 +1049,22 @@ func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
 // refreshThreadDiffsAsync re-reads Git status & diffs for a real worktree and
 // updates the right-hand Changes inspector (never attaching an inline card).
 func (a *App) refreshThreadDiffsAsync(th *Thread, attachToMsg *Message, notify bool) {
-	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, nil, false, notify)
+	a.refreshThreadDiffsWithBaselineAsync(th, attachToMsg, "", nil, false, notify)
 }
 
-// refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches an inline
-// diff review card to attachToMsg ONLY when the post-turn diff actually changed
-// compared to the pre-turn baseline snapshot (preventing read-only Q&A turns from
-// surfacing pre-existing worktree changes as new edits).
-func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, beforeSnap map[string]string, hasBaseline bool, notify bool) {
+// refreshThreadDiffsWithBaselineAsync refreshes th.Files and attaches a
+// self-contained changed-files card to attachToMsg whenever files changed during
+// the turn — including when the agent ran `git commit` inside the same turn
+// (causing HEAD to advance and working-tree `git diff HEAD` to become empty).
+func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Message, beforeHead string, beforeSnap map[string]string, hasBaseline bool, notify bool) {
 	if th == nil || th.IsDemo {
 		return
 	}
 	wtPath := th.WorktreePath
 	baseBranch := th.BaseBranch
 	go func() {
-		changes, err := git.StatusAndDiffs(context.Background(), wtPath, baseBranch)
+		ctx := context.Background()
+		changes, err := git.StatusAndDiffs(ctx, wtPath, baseBranch)
 		if err != nil {
 			if notify {
 				a.runOnUI(func() {
@@ -1066,18 +1073,59 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			}
 			return
 		}
-		var changedPaths []string
+
+		var turnChanges []git.FileChange
 		if attachToMsg != nil && hasBaseline {
-			changedPaths = diffChangedPaths(beforeSnap, changes)
+			afterHead := git.HeadSHA(ctx, wtPath)
+			if beforeHead != "" && afterHead != "" && afterHead != beforeHead {
+				// HEAD advanced during this turn (agent committed/amended). Diff against
+				// beforeHead when it is an ancestor so every committed + uncommitted edit
+				// from this turn is captured; fall back to HEAD~1 if the branch was rebased.
+				ref := beforeHead
+				if !git.IsAncestor(ctx, wtPath, beforeHead, afterHead) {
+					ref = "HEAD~1"
+				}
+				if committed, diffErr := git.DiffSinceRef(ctx, wtPath, ref); diffErr == nil {
+					turnChanges = committed
+				}
+			} else {
+				changedSet := make(map[string]struct{})
+				for _, p := range diffChangedPaths(beforeSnap, changes) {
+					changedSet[p] = struct{}{}
+				}
+				for _, ch := range changes {
+					if _, ok := changedSet[ch.Path]; ok {
+						turnChanges = append(turnChanges, ch)
+					}
+				}
+			}
 		}
+
 		a.runOnUI(func() {
 			files := make([]*DiffFile, 0, len(changes))
+			liveByPath := make(map[string]*DiffFile, len(changes))
 			for _, ch := range changes {
-				files = append(files, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+				df := newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent)
+				files = append(files, df)
+				liveByPath[ch.Path] = df
 			}
 			th.Files = files
-			if attachToMsg != nil && len(changedPaths) > 0 && attachToMsg.InlineDiff == nil {
-				attachToMsg.InlineDiff = &InlineDiffBlock{Paths: changedPaths}
+			if attachToMsg != nil && len(turnChanges) > 0 && attachToMsg.InlineDiff == nil {
+				turnPaths := make([]string, 0, len(turnChanges))
+				turnFiles := make([]*DiffFile, 0, len(turnChanges))
+				for _, ch := range turnChanges {
+					turnPaths = append(turnPaths, ch.Path)
+					if live, ok := liveByPath[ch.Path]; ok {
+						turnFiles = append(turnFiles, live)
+					} else {
+						turnFiles = append(turnFiles, newDiffFile(ch.Name, ch.Path, ch.ChangeKind, ch.OldContent, ch.NewContent))
+					}
+				}
+				attachToMsg.InlineDiff = &InlineDiffBlock{
+					Paths: turnPaths,
+					Files: turnFiles,
+				}
+				a.savePreferences()
 			}
 		})
 	}()
