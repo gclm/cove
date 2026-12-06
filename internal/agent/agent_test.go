@@ -79,9 +79,9 @@ func TestParseCodexStream(t *testing.T) {
 		case EventSession:
 			gotSession = e.SessionID == "codex-th-99"
 		case EventToolStart:
-			gotToolStart = e.ToolID == "cmd-1" && e.ToolKind == "search"
+			gotToolStart = e.ToolID == "cmd-1" && e.ToolKind == "search" && e.ToolCommand == "go test ./..."
 		case EventToolEnd:
-			gotToolEnd = e.ToolID == "cmd-1" && e.ToolExitCode != nil && *e.ToolExitCode == 0 && strings.Contains(e.ToolDetail, "ok")
+			gotToolEnd = e.ToolID == "cmd-1" && e.ToolCommand == "go test ./..." && e.ToolExitCode != nil && *e.ToolExitCode == 0 && strings.Contains(e.ToolDetail, "ok")
 		case EventThinking:
 			gotThinking = strings.Contains(e.Text, "All checks pass")
 		case EventText:
@@ -662,5 +662,123 @@ func TestAntigravityStreamPlanToolErrorSubagentCheckpointUsage(t *testing.T) {
 	if !gotCheckpoint || !gotSubagent || len(gotPlan) != 2 || !gotToolErr || gotUsage == nil || gotUsage.TotalTokens != 1500 {
 		t.Fatalf("unexpected Antigravity stream results: cp=%v sub=%v plan=%+v err=%v usage=%+v",
 			gotCheckpoint, gotSubagent, gotPlan, gotToolErr, gotUsage)
+	}
+}
+
+func TestScanLinesContinuesAfterOversizedOutput(t *testing.T) {
+	input := "first\r\n" + strings.Repeat("x", 4*1024*1024+1) + "\nlast"
+	var lines []string
+	var diagnostics []error
+	scanLines(strings.NewReader(input), func(line string) { lines = append(lines, line) }, func(err error) {
+		diagnostics = append(diagnostics, err)
+	})
+	if len(diagnostics) != 1 {
+		t.Fatalf("expected one oversized line diagnostic, got %v", diagnostics)
+	}
+	if strings.Join(lines, "|") != "first|last" {
+		t.Fatalf("wanted both valid lines, got %q", lines)
+	}
+}
+
+func TestProviderErrorDetails(t *testing.T) {
+	t.Run("Codex", func(t *testing.T) {
+		newCodexParser()(`{"type":"item.completed","item":{"id":"test","type":"mcp_tool_call","status":"failed","error":{"message":"synthetic diagnostic"}}}`, func(ev Event) {
+			if ev.Kind != EventToolEnd || !ev.ToolError || ev.ToolDetail != "synthetic diagnostic" {
+				t.Errorf("expected failed tool with structured error detail, got %+v", ev)
+			}
+		})
+	})
+	t.Run("Claude", func(t *testing.T) {
+		newClaudeParser()(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["synthetic diagnostic"]}`, func(ev Event) {
+			if ev.Kind != EventError || ev.Err != "synthetic diagnostic" {
+				t.Errorf("expected provider error detail, got %+v", ev)
+			}
+		})
+	})
+}
+
+func TestCodexDeclinedCommand(t *testing.T) {
+	newCodexParser()(`{"type":"item.completed","item":{"id":"test","type":"command_execution","command":"example","status":"declined","exit_code":null}}`, func(ev Event) {
+		if ev.Kind != EventToolEnd || ev.ToolMeta != "denied" {
+			t.Errorf("expected a denied tool outcome, got %+v", ev)
+		}
+	})
+}
+
+func TestCodexRichItems(t *testing.T) {
+	parse := newCodexParser()
+	cases := []struct {
+		line   string
+		kind   EventKind
+		detail string
+	}{
+		{`{"type":"item.completed","item":{"id":"mcp","type":"mcp_tool_call","server":"sample","tool":"lookup","result":{"content":[{"type":"text","text":"synthetic result"}]}}}`, EventToolEnd, "synthetic result"},
+		{`{"type":"item.completed","item":{"id":"search","type":"web_search","query":"sample","results":[{"title":"Synthetic page"}]}}`, EventToolEnd, "Synthetic page"},
+		{`{"type":"item.completed","item":{"id":"child","type":"collab_tool_call","tool":"wait","agents_states":{"example":{"status":"completed","message":"Synthetic child result"}}}}`, EventToolEnd, "Synthetic child result"},
+		{`{"type":"item.completed","item":{"id":"warning","type":"error","message":"Synthetic notice"}}`, EventStatus, "Synthetic notice"},
+	}
+	for _, test := range cases {
+		count := 0
+		parse(test.line, func(ev Event) {
+			count++
+			if ev.Kind != test.kind || !strings.Contains(ev.ToolDetail+ev.Text, test.detail) {
+				t.Errorf("expected %q in event kind %v, got %+v", test.detail, test.kind, ev)
+			}
+		})
+		if count != 1 {
+			t.Errorf("expected one normalized event for %s, got %d", test.line, count)
+		}
+	}
+	parse(`{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":40,"reasoning_output_tokens":10}}`, func(ev Event) {
+		if ev.Usage == nil || ev.Usage.ThinkingTokens != 10 || ev.Usage.TotalTokens != 90 {
+			t.Errorf("incorrect reasoning token accounting: %+v", ev.Usage)
+		}
+	})
+}
+
+func TestClaudeToolLifecycle(t *testing.T) {
+	parse := newClaudeParser()
+	cases := []struct {
+		line   string
+		kind   EventKind
+		detail string
+	}{
+		{`{"type":"tool_progress","tool_use_id":"tool-1","elapsed_time_seconds":32}`, EventToolUpdate, "32s"},
+		{`{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"Before","outcome":"error","stderr":"synthetic stderr"}`, EventToolEnd, "synthetic stderr"},
+		{`{"type":"system","subtype":"task_notification","task_id":"task-1","status":"completed","summary":"Synthetic task finished"}`, EventToolEnd, "Synthetic task finished"},
+	}
+	for _, test := range cases {
+		count := 0
+		parse(test.line, func(ev Event) {
+			count++
+			if ev.Kind != test.kind || !strings.Contains(ev.ToolMeta+ev.ToolDetail, test.detail) {
+				t.Errorf("expected %q in event kind %v, got %+v", test.detail, test.kind, ev)
+			}
+		})
+		if count != 1 {
+			t.Errorf("expected one normalized event for %s, got %d", test.line, count)
+		}
+	}
+}
+
+func TestCodexToolCompletionRetainsContext(t *testing.T) {
+	newCodexParser()(`{"type":"item.completed","item":{"id":"mcp","type":"mcp_tool_call","server":"sample","tool":"lookup","arguments":{"name":"synthetic input"},"result":{"content":[{"type":"text","text":"synthetic output"}],"structured_content":{"found":true}}}}`, func(ev Event) {
+		for _, want := range []string{"synthetic input", "synthetic output", `"found":true`} {
+			if !strings.Contains(ev.ToolDetail, want) {
+				t.Errorf("tool detail lost %q: %q", want, ev.ToolDetail)
+			}
+		}
+	})
+}
+
+func TestClaudeCommandMetadataUsesBashInput(t *testing.T) {
+	commands := make(map[string]string)
+	newClaudeParser()(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"shell","name":"Bash","input":{"command":"gh pr create --fill"}},{"type":"tool_use","id":"other","name":"sample_tool","input":{"command":"gh pr create --fill"}}]}}`, func(ev Event) {
+		if ev.Kind == EventToolStart {
+			commands[ev.ToolID] = ev.ToolCommand
+		}
+	})
+	if commands["shell"] != "gh pr create --fill" || commands["other"] != "" {
+		t.Fatalf("unexpected command metadata: %v", commands)
 	}
 }

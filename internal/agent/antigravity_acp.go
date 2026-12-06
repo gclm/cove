@@ -115,7 +115,8 @@ type acpToolTracker struct {
 }
 
 type acpPendingPerm struct {
-	ch chan ApprovalDecision
+	options []acpPermissionOption
+	ch      chan string
 }
 
 // startAntigravityACP runs Antigravity over its official Agent Client Protocol
@@ -189,6 +190,7 @@ func startAntigravityACPWithArgs(
 		suppressUpdates atomic.Bool
 		emittedThought  atomic.Bool
 		stdoutEOF       = make(chan struct{})
+		stdoutFault     = make(chan error, 1)
 		done            = make(chan struct{})
 	)
 
@@ -237,18 +239,17 @@ func startAntigravityACPWithArgs(
 
 	resolveApproval := func(approvalID string, decision ApprovalDecision) bool {
 		permMu.Lock()
+		defer permMu.Unlock()
 		p, ok := pendingPerms[approvalID]
-		if ok {
-			delete(pendingPerms, approvalID)
-		}
-		permMu.Unlock()
-		if !ok {
+		if !ok || runCtx.Err() != nil {
 			return false
 		}
-		select {
-		case p.ch <- decision:
-		default:
+		id := selectACPOptionID(p.options, decision)
+		if id == "" && decision != ApprovalDeny {
+			return false
 		}
+		delete(pendingPerms, approvalID)
+		p.ch <- id
 		return true
 	}
 
@@ -283,6 +284,9 @@ func startAntigravityACPWithArgs(
 		case <-callCtx.Done():
 			cleanup()
 			return acpMessage{}, callCtx.Err()
+		case err := <-stdoutFault:
+			cleanup()
+			return acpMessage{}, err
 		case <-stdoutEOF:
 			cleanup()
 			return acpMessage{}, fmt.Errorf("agy acp exited before replying to %s", method)
@@ -293,6 +297,7 @@ func startAntigravityACPWithArgs(
 
 	go func() {
 		defer close(done)
+		defer cancelCtx()
 		defer stopWatch()
 
 		var (
@@ -362,6 +367,10 @@ func startAntigravityACPWithArgs(
 				id := firstNonEmpty(upd.ToolCallID, upd.Name, "tool")
 				name := firstNonEmpty(upd.Name, upd.Title, "tool")
 				rawIn := firstNonEmptyRaw(upd.RawInput, upd.Args)
+				var command string
+				if upd.Kind == "execute" || name == "run_command" {
+					command = toolCommand(rawIn)
+				}
 				if name == "update_steps" {
 					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
@@ -384,11 +393,12 @@ func startAntigravityACPWithArgs(
 				toolsMu.Unlock()
 				if !exists {
 					emit(Event{
-						Kind:       EventToolStart,
-						ToolID:     id,
-						ToolKind:   classifyToolKind(name),
-						ToolLabel:  label,
-						ToolDetail: detail,
+						Kind:        EventToolStart,
+						ToolID:      id,
+						ToolKind:    classifyToolKind(name),
+						ToolLabel:   label,
+						ToolDetail:  detail,
+						ToolCommand: command,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + label})
 				}
@@ -397,6 +407,10 @@ func startAntigravityACPWithArgs(
 				id := firstNonEmpty(upd.ToolCallID, upd.Name, "tool")
 				name := firstNonEmpty(upd.Name, upd.Title, "tool")
 				rawIn := firstNonEmptyRaw(upd.RawInput, upd.Args)
+				var command string
+				if upd.Kind == "execute" || name == "run_command" {
+					command = toolCommand(rawIn)
+				}
 				if name == "update_steps" {
 					if steps := parseUpdateStepsPlan(rawIn); len(steps) > 0 {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
@@ -437,11 +451,12 @@ func startAntigravityACPWithArgs(
 
 				if !exists {
 					emit(Event{
-						Kind:       EventToolStart,
-						ToolID:     id,
-						ToolKind:   classifyToolKind(name),
-						ToolLabel:  finalLabel,
-						ToolDetail: detail,
+						Kind:        EventToolStart,
+						ToolID:      id,
+						ToolKind:    classifyToolKind(name),
+						ToolLabel:   finalLabel,
+						ToolDetail:  detail,
+						ToolCommand: command,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + finalLabel})
 				}
@@ -455,7 +470,9 @@ func startAntigravityACPWithArgs(
 						exitCode = &code
 					}
 					meta := ""
-					if elapsed >= 50*time.Millisecond {
+					if status == "cancelled" {
+						meta = "stopped"
+					} else if elapsed >= 50*time.Millisecond {
 						meta = fmt.Sprintf("%.1fs", elapsed.Seconds())
 					}
 					emit(Event{
@@ -464,15 +481,17 @@ func startAntigravityACPWithArgs(
 						ToolLabel:    finalLabel,
 						ToolMeta:     meta,
 						ToolDetail:   resDetail,
+						ToolCommand:  command,
 						ToolExitCode: exitCode,
 						ToolError:    failed,
 					})
 				} else if partial := extractACPToolOutput(upd.Content, upd.RawOutput); partial != "" {
 					emit(Event{
-						Kind:       EventToolUpdate,
-						ToolID:     id,
-						ToolLabel:  finalLabel,
-						ToolDetail: partial,
+						Kind:        EventToolUpdate,
+						ToolID:      id,
+						ToolLabel:   finalLabel,
+						ToolDetail:  partial,
+						ToolCommand: command,
 					})
 				}
 			}
@@ -492,8 +511,8 @@ func startAntigravityACPWithArgs(
 			permMu.Lock()
 			permSeq++
 			apID := fmt.Sprintf("acp-ap-%d", permSeq)
-			ch := make(chan ApprovalDecision, 1)
-			pendingPerms[apID] = &acpPendingPerm{ch: ch}
+			ch := make(chan string, 1)
+			pendingPerms[apID] = &acpPendingPerm{options: p.Options, ch: ch}
 			permMu.Unlock()
 
 			ev := buildACPApprovalEvent(apID, p, req.WorktreePath)
@@ -501,10 +520,9 @@ func startAntigravityACPWithArgs(
 
 			// Wait for the user's ApprovalCard click in a separate goroutine so the
 			// stdout scanner stays non-blocking and continues processing updates.
-			go func(idCopy json.RawMessage, opts []acpPermissionOption) {
+			go func(idCopy json.RawMessage) {
 				select {
-				case decision := <-ch:
-					optID := selectACPOptionID(opts, decision)
+				case optID := <-ch:
 					if optID != "" {
 						_ = writeJSON(map[string]any{
 							"jsonrpc": "2.0",
@@ -530,7 +548,7 @@ func startAntigravityACPWithArgs(
 					delete(pendingPerms, apID)
 					permMu.Unlock()
 				}
-			}(append(json.RawMessage(nil), rawID...), append([]acpPermissionOption(nil), p.Options...))
+			}(append(json.RawMessage(nil), rawID...))
 		}
 
 		ioWG.Add(2)
@@ -581,6 +599,13 @@ func startAntigravityACPWithArgs(
 						}
 					}
 				}
+			}, func(err error) {
+				// A dropped RPC response cannot be matched to its waiting call.
+				select {
+				case stdoutFault <- err:
+				default:
+				}
+				emit(Event{Kind: EventError, Err: err.Error(), Outcome: TurnInterrupted})
 			})
 		}()
 
@@ -597,9 +622,12 @@ func startAntigravityACPWithArgs(
 				}
 				stderrMu.Unlock()
 				emit(Event{Kind: EventLog, Text: trimmed})
+			}, func(err error) {
+				emit(Event{Kind: EventLog, Text: err.Error()})
 			})
 		}()
 
+		doneEvent := Event{Kind: EventDone}
 		turnErr := func() error {
 			initCtx, cancelInit := context.WithTimeout(runCtx, 30*time.Second)
 			defer cancelInit()
@@ -744,7 +772,18 @@ func startAntigravityACPWithArgs(
 			}
 
 			var pr acpPromptResult
-			if len(promptResp.Result) > 0 && json.Unmarshal(promptResp.Result, &pr) == nil && pr.Usage != nil {
+			if err := json.Unmarshal(promptResp.Result, &pr); err != nil {
+				return fmt.Errorf("decode ACP prompt result: %w", err)
+			}
+			switch pr.StopReason {
+			case "end_turn", "":
+			case "cancelled":
+				doneEvent.Outcome = TurnCancelled
+			default:
+				doneEvent.Outcome = TurnInterrupted
+				doneEvent.Text = pr.StopReason
+			}
+			if pr.Usage != nil {
 				if pr.Usage.ThoughtTokens > 0 && !emittedThought.Load() {
 					if steps := readAgyThinkingSince(sid, preTurnMaxStep); len(steps) > 0 {
 						for _, th := range steps {
@@ -810,7 +849,10 @@ func startAntigravityACPWithArgs(
 				}
 			}
 		}
-		emit(Event{Kind: EventDone})
+		if runCtx.Err() != nil {
+			doneEvent.Outcome = TurnCancelled
+		}
+		emit(doneEvent)
 	}()
 
 	return NewInteractiveRunHandle(cancelAll, done, resolveApproval), nil
@@ -949,16 +991,11 @@ func buildACPApprovalEvent(apID string, p acpPermissionParams, worktreePath stri
 	toolName := firstNonEmpty(tc.Name, tc.Kind, "tool")
 	rawIn := firstNonEmptyRaw(tc.RawInput, tc.Args)
 
-	var cmdStr, pathStr, summary string
+	cmdStr := toolCommand(rawIn)
+	var pathStr, summary string
 	if len(rawIn) > 0 {
 		var m map[string]any
 		if json.Unmarshal(rawIn, &m) == nil {
-			for _, k := range []string{"CommandLine", "command", "cmd"} {
-				if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
-					cmdStr = strings.TrimSpace(v)
-					break
-				}
-			}
 			for _, k := range []string{"Path", "path", "file_path", "TargetFile", "AbsolutePath"} {
 				if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
 					pathStr = strings.TrimSpace(v)
@@ -1001,6 +1038,13 @@ func buildACPApprovalEvent(apID string, p acpPermissionParams, worktreePath stri
 		params = append(params, ApprovalParam{Key: "Input", Value: truncateLine(string(rawIn), 180)})
 	}
 
+	options := []ApprovalDecision{ApprovalDeny}
+	for _, decision := range []ApprovalDecision{ApprovalAllowOnce, ApprovalAllowAlways} {
+		if selectACPOptionID(p.Options, decision) != "" {
+			options = append(options, decision)
+		}
+	}
+
 	return Event{
 		Kind:             EventApproval,
 		ToolID:           tc.ToolCallID,
@@ -1009,6 +1053,7 @@ func buildACPApprovalEvent(apID string, p acpPermissionParams, worktreePath stri
 		ApprovalRisk:     classifyACPApprovalRisk(toolName, tc.Kind, cmdStr),
 		ApprovalNote:     note,
 		ApprovalParams:   params,
+		ApprovalOptions:  options,
 	}
 }
 
@@ -1036,57 +1081,24 @@ func classifyACPApprovalRisk(toolName, kind, cmd string) string {
 }
 
 func selectACPOptionID(options []acpPermissionOption, decision ApprovalDecision) string {
-	if len(options) == 0 {
-		return ""
-	}
-	findByKinds := func(kinds ...string) string {
-		for _, want := range kinds {
-			for _, o := range options {
-				if strings.EqualFold(o.Kind, want) {
-					return o.OptionID
-				}
-			}
-		}
-		return ""
-	}
-	findByKeywords := func(words ...string) string {
-		for _, o := range options {
-			low := strings.ToLower(o.OptionID + " " + o.Name)
-			for _, w := range words {
-				if strings.Contains(low, w) {
-					return o.OptionID
-				}
-			}
-		}
-		return ""
-	}
-
+	var kind string
 	switch decision {
 	case ApprovalAllowAlways:
-		if id := findByKinds("allow_always", "allow_once"); id != "" {
-			return id
-		}
-		if id := findByKeywords("always", "allow", "approve"); id != "" {
-			return id
-		}
-		return options[0].OptionID
+		kind = "allow_always"
 	case ApprovalAllowOnce:
-		if id := findByKinds("allow_once", "allow_always"); id != "" {
-			return id
-		}
-		if id := findByKeywords("allow", "approve"); id != "" {
-			return id
-		}
-		return options[0].OptionID
-	default: // ApprovalDeny
-		if id := findByKinds("reject_once", "reject_always"); id != "" {
-			return id
-		}
-		if id := findByKeywords("deny", "reject", "cancel"); id != "" {
-			return id
-		}
-		return options[len(options)-1].OptionID
+		kind = "allow_once"
+	case ApprovalDeny:
+		kind = "reject_once"
+	default:
+		return ""
 	}
+	// A differently scoped option must never replace the user's decision.
+	for _, option := range options {
+		if option.Kind == kind {
+			return option.OptionID
+		}
+	}
+	return ""
 }
 
 // parseRPCNumericID is kept explicit for clean error handling if callers ever

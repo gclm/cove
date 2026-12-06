@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -1019,14 +1020,21 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 			markdown.View(c, m.Text, &a.MarkdownOpts).FontWeight(300)
 		}
 
-		// Keep interactive ApprovalCard prominent while pending; once resolved on
-		// a turn with a Work Log, the approval outcome lives cleanly on the tool
-		// row inside the Work Log instead of cluttering the final answer below.
-		if m.Approval != nil && (m.Approval.State == ApprovalPending || m.Tools == nil) {
-			a.renderApprovalCard(c, pal, pane, t, m, m.Approval)
+		pending := m.pendingApproval()
+		for _, ap := range m.Approvals {
+			if ap.State == ApprovalPending && ap != pending {
+				continue
+			}
+			tool := approvalTool(m, ap)
+			if tool != nil && (ap.State == ApprovalApproved && tool.Approval == "approved" ||
+				ap.State == ApprovalDenied && tool.Approval == "denied") {
+				continue
+			}
+			a.renderApprovalCard(c, pal, pane, t, m, ap)
 		}
 
-		if !m.ThinkingLive && strings.TrimSpace(m.Text) != "" {
+		hasText := strings.TrimSpace(m.Text) != ""
+		if !m.ThinkingLive && hasText {
 			canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 			actions := ui.Row(c.Key("msg-act-" + m.ID)).Gap(4).AlignItems(ui.Center)
 			actOp := float32(0.48)
@@ -1090,15 +1098,11 @@ func (a *App) renderMessage(c *ui.Context, pal components.Palette, pane *ChatPan
 					}
 				}
 
-				if m.Usage != nil && m.Usage.TotalTokens > 0 {
-					ui.Text(c, a.formatUsageSummary(c, m.Usage)).
-						Padding(0, 0, 0, 6).
-						Font(components.MonoFont).
-						FontSize(11).
-						TextColor(pal.TextMuted).
-						SingleLine()
-				}
+				a.renderUsage(c, pal, m.Usage)
 			})
+		}
+		if !m.ThinkingLive && !hasText {
+			a.renderUsage(c, pal, m.Usage)
 		}
 
 		if m.InlineDiff != nil {
@@ -1221,6 +1225,8 @@ func (a *App) localizedToolMeta(c *ui.Context, meta string) string {
 		return a.t(c, "chat.toolDone")
 	case "stopped":
 		return a.t(c, "chat.toolStopped")
+	case "denied":
+		return a.t(c, "chat.denyStatus")
 	default:
 		return meta
 	}
@@ -1628,8 +1634,14 @@ func (a *App) renderToolRailItem(c *ui.Context, pal components.Palette, item *To
 	})
 }
 
+func (a *App) renderUsage(c *ui.Context, pal components.Palette, usage *MessageUsage) {
+	if summary := a.formatUsageSummary(c, usage); summary != "" {
+		ui.Text(c, summary).Font(components.MonoFont).FontSize(11).TextColor(pal.TextMuted).SingleLine()
+	}
+}
+
 func (a *App) formatUsageSummary(c *ui.Context, u *MessageUsage) string {
-	if u == nil || u.TotalTokens <= 0 {
+	if u == nil || (u.TotalTokens <= 0 && u.CostUSD <= 0) {
 		return ""
 	}
 	var countStr string
@@ -1641,14 +1653,19 @@ func (a *App) formatUsageSummary(c *ui.Context, u *MessageUsage) string {
 	default:
 		countStr = fmt.Sprintf("%d", u.TotalTokens)
 	}
-	base := a.tf(c, "chat.tokensUsed", map[string]any{"count": countStr})
+	var parts []string
+	if u.TotalTokens > 0 {
+		parts = append(parts, a.tf(c, "chat.tokensUsed", map[string]any{"count": countStr}))
+	}
+	if u.ThinkingTokens > 0 {
+		parts = append(parts, a.tf(c, "chat.thinkingTokensUsed", map[string]any{"count": u.ThinkingTokens}))
+	}
 	if u.CostUSD >= 0.005 {
-		return fmt.Sprintf("%s · $%.2f", base, u.CostUSD)
+		parts = append(parts, fmt.Sprintf("$%.2f", u.CostUSD))
+	} else if u.CostUSD > 0 {
+		parts = append(parts, fmt.Sprintf("$%.4f", u.CostUSD))
 	}
-	if u.CostUSD > 0 {
-		return fmt.Sprintf("%s · $%.4f", base, u.CostUSD)
-	}
-	return base
+	return strings.Join(parts, " · ")
 }
 
 func (a *App) renderPlanCard(c *ui.Context, pal components.Palette, m *Message) {
@@ -1913,9 +1930,13 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 	if ap.State != ApprovalPending {
 		statusText := a.t(c, "chat.approvedBadge")
 		statusColor := pal.Success
-		if ap.State == ApprovalDenied {
+		switch ap.State {
+		case ApprovalDenied:
 			statusText = a.t(c, "chat.deniedBadge")
 			statusColor = pal.Danger
+		case ApprovalCancelled:
+			statusText = a.t(c, "chat.toolStopped")
+			statusColor = pal.TextMuted
 		}
 		components.Inset(c.Key(ap.ID), pal).Padding(9, 13).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
@@ -1938,8 +1959,10 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 
 	// Wire the visible "↵" keycap on pending ApprovalCards to real keyboard approval
 	// when no text input holds focus (preserving Cmd+Enter newline inside the composer).
-	if a.focusedPane() == pane && !a.CommandPalette.Open && !c.FocusTakesText() &&
-		(c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Cmd, ui.KeyEnter)) {
+	canAllowOnce := ap.Options == nil || slices.Contains(ap.Options, agent.ApprovalAllowOnce)
+	canAllowAlways := ap.Options == nil || slices.Contains(ap.Options, agent.ApprovalAllowAlways)
+	if canAllowOnce && a.focusedPane() == pane && t.pendingApproval() == ap && !a.CommandPalette.Open && !c.FocusTakesText() &&
+		(c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Cmd, ui.KeyEnter)) && !c.ShortcutRepeated() {
 		a.focusPane(pane)
 		a.approveToolCall(c, t, m, ap, false)
 		return
@@ -1979,11 +2002,11 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 			}
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if components.GhostButton(c, pal, a.t(c, "chat.alwaysAllow"), nil, pal.Text, false) {
+				if canAllowAlways && components.GhostButton(c, pal, a.t(c, "chat.alwaysAllow"), nil, pal.Text, false) {
 					a.focusPane(pane)
 					a.approveToolCall(c, t, m, ap, true)
 				}
-				if components.PrimaryKeycapButton(c, pal, a.t(c, "chat.approve"), "↵", a.t(c, "chat.approveToolLabel")) {
+				if canAllowOnce && components.PrimaryKeycapButton(c, pal, a.t(c, "chat.approve"), "↵", a.t(c, "chat.approveToolLabel")) {
 					a.focusPane(pane)
 					a.approveToolCall(c, t, m, ap, false)
 				}
@@ -1992,72 +2015,77 @@ func (a *App) renderApprovalCard(c *ui.Context, pal components.Palette, pane *Ch
 	})
 }
 
-func recordApprovalInWorkLog(m *Message, ap *ApprovalCard, outcome string) {
-	if m == nil || m.Tools == nil || ap == nil {
-		return
-	}
-	var target *ToolCallItem
-	for i := len(m.Tools.Items) - 1; i >= 0; i-- {
-		it := m.Tools.Items[i]
-		if ap.ToolID != "" && it.ID == ap.ToolID {
-			target = it
-			break
-		}
-		if target == nil && it.Kind != "reasoning" && it.Kind != "status" && it.Running {
-			target = it
+func (m *Message) pendingApproval() *ApprovalCard {
+	for _, ap := range m.Approvals {
+		if ap.State == ApprovalPending {
+			return ap
 		}
 	}
-	if target == nil {
-		for i := len(m.Tools.Items) - 1; i >= 0; i-- {
-			it := m.Tools.Items[i]
-			if it.Kind != "reasoning" && it.Kind != "status" {
-				target = it
-				break
+	return nil
+}
+
+func (t *Thread) pendingApproval() *ApprovalCard {
+	for _, m := range t.Messages {
+		if ap := m.pendingApproval(); ap != nil {
+			return ap
+		}
+	}
+	return nil
+}
+
+func approvalTool(m *Message, ap *ApprovalCard) *ToolCallItem {
+	if m.Tools != nil && ap.ToolID != "" {
+		for _, it := range m.Tools.Items {
+			if it.ID == ap.ToolID {
+				return it
 			}
 		}
 	}
-	if target != nil {
-		target.Approval = outcome
+	return nil
+}
+
+func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision agent.ApprovalDecision) bool {
+	if ap.State != ApprovalPending {
+		return false
 	}
+	approved := decision != agent.ApprovalDeny
+	if ap.HookApprovalID != "" && !t.RunHandle.ResolveApproval(ap.HookApprovalID, decision) {
+		if a.HookServer == nil || !a.HookServer.ResolveApproval(ap.HookApprovalID, approved) {
+			return false
+		}
+	}
+	outcome := "denied"
+	ap.State = ApprovalDenied
+	if approved {
+		outcome = "approved"
+		ap.State = ApprovalApproved
+	}
+	if tool := approvalTool(m, ap); tool != nil {
+		tool.Approval = outcome
+	}
+
+	switch {
+	case t.pendingApproval() != nil:
+		t.Status = StatusWaiting
+	case t.RunHandle != nil:
+		t.Status = StatusRunning
+	default:
+		t.Status = StatusReady
+	}
+	return true
 }
 
 func (a *App) denyToolCall(t *Thread, m *Message, ap *ApprovalCard) {
-	ap.State = ApprovalDenied
-	recordApprovalInWorkLog(m, ap, "denied")
-	if ap.HookApprovalID != "" {
-		if t.RunHandle != nil {
-			t.RunHandle.ResolveApproval(ap.HookApprovalID, agent.ApprovalDeny)
-		}
-		if a.HookServer != nil {
-			a.HookServer.ResolveApproval(ap.HookApprovalID, false)
-		}
-	}
-	if t.RunHandle != nil {
-		t.Status = StatusRunning
-	} else {
-		t.Status = StatusReady
-	}
+	a.resolveApproval(t, m, ap, agent.ApprovalDeny)
 }
 
 func (a *App) approveToolCall(c *ui.Context, t *Thread, m *Message, ap *ApprovalCard, always bool) {
-	ap.State = ApprovalApproved
-	recordApprovalInWorkLog(m, ap, "approved")
 	decision := agent.ApprovalAllowOnce
 	if always {
 		decision = agent.ApprovalAllowAlways
 	}
-	if ap.HookApprovalID != "" {
-		if t.RunHandle != nil {
-			t.RunHandle.ResolveApproval(ap.HookApprovalID, decision)
-		}
-		if a.HookServer != nil {
-			a.HookServer.ResolveApproval(ap.HookApprovalID, true)
-		}
-	}
-	if t.RunHandle != nil {
-		t.Status = StatusRunning
-	} else {
-		t.Status = StatusReady
+	if !a.resolveApproval(t, m, ap, decision) {
+		return
 	}
 	cmd := strings.TrimPrefix(ap.Headline, "Run ")
 	t.TerminalLogs = append(t.TerminalLogs, "$ "+cmd)
@@ -2329,8 +2357,8 @@ func threadContentSignature(t *Thread) int {
 		if m.InlineDiff != nil {
 			sig += 23
 		}
-		if m.Approval != nil {
-			sig += 29 + int(m.Approval.State)
+		for _, ap := range m.Approvals {
+			sig += 29 + int(ap.State)
 		}
 	}
 	return sig

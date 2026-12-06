@@ -91,6 +91,11 @@ func TestHelperACPServer(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 
 		case "session/prompt":
+			if scenario == "max-tokens" {
+				write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "max_tokens"}})
+				continue
+			}
+
 			var p struct {
 				Prompt []struct {
 					Type string `json:"type"`
@@ -351,7 +356,8 @@ func TestAntigravityACPInteractiveApproval(t *testing.T) {
 				gotThinking = true
 			}
 		case EventToolStart:
-			gotToolStart = ev.ToolID == "call_pr_1" && ev.ToolKind == "search"
+			gotToolStart = ev.ToolID == "call_pr_1" && ev.ToolKind == "search" &&
+				ev.ToolCommand == "gh pr create --repo demo/repo"
 		case EventToolEnd:
 			gotToolEnd = ev.ToolID == "call_pr_1" && ev.ToolExitCode != nil && *ev.ToolExitCode == 0
 		case EventText:
@@ -465,5 +471,35 @@ func TestAntigravityACPResumeAndCancel(t *testing.T) {
 	defer mu.Unlock()
 	if resumedID != "existing-sess-9" {
 		t.Fatalf("expected resumed session id existing-sess-9, got %q", resumedID)
+	}
+}
+
+func TestAntigravityStopsAtTokenLimit(t *testing.T) {
+	var last Event
+	h := startMockACP(t, "max-tokens", RunRequest{WorktreePath: t.TempDir()}, func(ev Event) {
+		last = ev
+	})
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		h.Cancel()
+		t.Fatal("ACP turn did not finish")
+	}
+	if last.Kind != EventDone || last.Outcome != TurnInterrupted || last.Text != "max_tokens" {
+		t.Fatalf("expected token limit to interrupt the turn, got %+v", last)
+	}
+}
+
+func TestACPPermissionDecisionDoesNotBroadenConsent(t *testing.T) {
+	always := acpPermissionOption{OptionID: "permanent", Kind: "allow_always"}
+	once := acpPermissionOption{OptionID: "single", Kind: "allow_once"}
+	if got := selectACPOptionID([]acpPermissionOption{always}, ApprovalAllowOnce); got != "" {
+		t.Errorf("allow once must not pick permanent permission, got %q", got)
+	}
+	if got := selectACPOptionID([]acpPermissionOption{once}, ApprovalDeny); got != "" {
+		t.Errorf("deny must not pick an allow option, got %q", got)
+	}
+	if got := selectACPOptionID([]acpPermissionOption{always, once}, ApprovalAllowOnce); got != "single" {
+		t.Errorf("expected explicit allow once, got %q", got)
 	}
 }
