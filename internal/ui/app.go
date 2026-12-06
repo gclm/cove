@@ -311,9 +311,30 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				}
 				seenMsgIDs[msgID] = true
 				msg := &Message{
-					ID:     msgID,
-					IsUser: sm.IsUser,
-					Text:   sm.Text,
+					ID:           msgID,
+					IsUser:       sm.IsUser,
+					Text:         sm.Text,
+					WorkDuration: sm.WorkDuration,
+					Usage:        (*MessageUsage)(sm.Usage),
+				}
+				for _, step := range sm.Plan {
+					msg.PlanSteps = append(msg.PlanSteps, PlanStep(step))
+				}
+				for _, saved := range sm.Approvals {
+					var state ApprovalState
+					switch saved.Decision {
+					case "approved":
+						state = ApprovalApproved
+					case "denied":
+						state = ApprovalDenied
+					case "cancelled":
+						state = ApprovalCancelled
+					default:
+						continue
+					}
+					msg.Approvals = append(msg.Approvals, &ApprovalCard{
+						ID: a.nextID("ap"), ToolID: saved.ToolID, Headline: saved.Headline, State: state,
+					})
 				}
 				if len(sm.ReasoningSteps) > 0 {
 					dur := sm.ReasoningDuration
@@ -336,7 +357,10 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 						}
 						items = append(items, &ToolCallItem{
 							ID:       tiID,
+							ParentID: ti.ParentID,
 							Kind:     ti.Kind,
+							Failed:   ti.Failed,
+							Approval: ti.Approval,
 							Label:    ti.Label,
 							Meta:     ti.Meta,
 							Detail:   ti.Detail,
@@ -450,9 +474,30 @@ func (a *App) savePreferences() {
 		}
 		for _, m := range th.Messages[start:] {
 			sm := config.SavedMessage{
-				ID:     m.ID,
-				IsUser: m.IsUser,
-				Text:   m.Text,
+				ID:           m.ID,
+				IsUser:       m.IsUser,
+				Text:         m.Text,
+				WorkDuration: m.WorkDuration,
+				Usage:        (*config.SavedUsage)(m.Usage),
+			}
+			for _, step := range m.PlanSteps {
+				sm.Plan = append(sm.Plan, config.SavedPlanStep(step))
+			}
+			for _, ap := range m.Approvals {
+				var decision string
+				switch ap.State {
+				case ApprovalApproved:
+					decision = "approved"
+				case ApprovalDenied:
+					decision = "denied"
+				case ApprovalCancelled:
+					decision = "cancelled"
+				default:
+					continue
+				}
+				sm.Approvals = append(sm.Approvals, config.SavedApproval{
+					ToolID: ap.ToolID, Headline: ap.Headline, Decision: decision,
+				})
 			}
 			if m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
 				sm.ReasoningDuration = m.Reasoning.Duration
@@ -462,10 +507,13 @@ func (a *App) savePreferences() {
 				for _, it := range m.Tools.Items {
 					sm.Tools = append(sm.Tools, config.SavedToolItem{
 						ID:       it.ID,
+						ParentID: it.ParentID,
 						Kind:     it.Kind,
+						Failed:   it.Failed,
+						Approval: it.Approval,
 						Label:    it.Label,
 						Meta:     it.Meta,
-						Detail:   truncateRunes(it.Detail, 4000),
+						Detail:   truncateRunes(it.Detail, 6000),
 						ExitCode: it.ExitCode,
 					})
 				}
@@ -733,10 +781,7 @@ func (a *App) Close() {
 		a.Update.cancel = nil
 	}
 	for _, t := range a.Threads {
-		if t.RunHandle != nil {
-			t.RunHandle.Cancel()
-			t.RunHandle = nil
-		}
+		t.cancelTurn()
 		if t.Term != nil {
 			t.Term.Close()
 			t.Term = nil
@@ -1454,7 +1499,7 @@ func (a *App) simulateBackgroundHook(c *ui.Context) {
 	target.Messages = append(target.Messages, &Message{
 		ID:   a.nextID("msg-hook"),
 		Text: a.t(c, "reply.hookPushPrompt"),
-		Approval: &ApprovalCard{
+		Approvals: []*ApprovalCard{{
 			ID:       a.nextID("ap"),
 			Risk:     "high",
 			Headline: headline,
@@ -1464,7 +1509,7 @@ func (a *App) simulateBackgroundHook(c *ui.Context) {
 				{Key: "Branch", Value: target.Branch},
 			},
 			State: ApprovalPending,
-		},
+		}},
 	})
 	tid := target.ID
 	c.ToastAction(
@@ -1719,10 +1764,7 @@ func (a *App) deleteSessionOnly(c *ui.Context, id string) {
 	if t == nil {
 		return
 	}
-	if t.RunHandle != nil {
-		t.RunHandle.Cancel()
-		t.RunHandle = nil
-	}
+	t.cancelTurn()
 	if t.Term != nil {
 		t.Term.Close()
 		t.Term = nil
@@ -1762,10 +1804,7 @@ func (a *App) deleteThreadByID(c *ui.Context, id string) {
 		if normalizeWorktreeKey(th.RepoID, th.WorktreePath, th.Branch) != targetKey {
 			continue
 		}
-		if th.RunHandle != nil {
-			th.RunHandle.Cancel()
-			th.RunHandle = nil
-		}
+		th.cancelTurn()
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil
@@ -1814,10 +1853,7 @@ func (a *App) removeRepo(c *ui.Context, repoID string) {
 		if th.RepoID != repoID {
 			continue
 		}
-		if th.RunHandle != nil {
-			th.RunHandle.Cancel()
-			th.RunHandle = nil
-		}
+		th.cancelTurn()
 		if th.Term != nil {
 			th.Term.Close()
 			th.Term = nil

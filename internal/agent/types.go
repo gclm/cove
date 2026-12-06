@@ -43,6 +43,15 @@ const (
 	EventError
 )
 
+// TurnOutcome describes a turn that ended without completing normally.
+type TurnOutcome string
+
+const (
+	TurnFailed      TurnOutcome = "failed"
+	TurnCancelled   TurnOutcome = "cancelled"
+	TurnInterrupted TurnOutcome = "interrupted"
+)
+
 // PlanStep is one step in an agent's live task / plan checklist.
 type PlanStep struct {
 	Title  string
@@ -86,6 +95,7 @@ type Event struct {
 	ToolLabel        string
 	ToolMeta         string // Optional duration or status label, e.g. "0.3s"
 	ToolDetail       string
+	ToolCommand      string // Command input from an execution tool, separate from its output.
 	ToolExitCode     *int
 	ToolError        bool
 	PlanSteps        []PlanStep
@@ -95,7 +105,9 @@ type Event struct {
 	ApprovalRisk     string // "high", "medium", "low"
 	ApprovalNote     string
 	ApprovalParams   []ApprovalParam
+	ApprovalOptions  []ApprovalDecision // nil means the caller provides the default controls
 	Err              string
+	Outcome          TurnOutcome
 }
 
 // RunRequest describes one prompt turn to execute inside a worktree.
@@ -316,6 +328,10 @@ func startSubprocess(
 				if onEvent != nil {
 					parseLine(line, onEvent)
 				}
+			}, func(err error) {
+				if onEvent != nil {
+					onEvent(Event{Kind: EventError, Err: err.Error(), Outcome: TurnInterrupted})
+				}
 			})
 		}()
 
@@ -334,6 +350,10 @@ func startSubprocess(
 				if onEvent != nil {
 					onEvent(Event{Kind: EventLog, Text: trimmed})
 				}
+			}, func(err error) {
+				if onEvent != nil {
+					onEvent(Event{Kind: EventLog, Text: err.Error()})
+				}
 			})
 		}()
 
@@ -350,7 +370,11 @@ func startSubprocess(
 				stderrMu.Unlock()
 				onEvent(Event{Kind: EventError, Err: msg})
 			}
-			onEvent(Event{Kind: EventDone})
+			done := Event{Kind: EventDone}
+			if runCtx.Err() != nil {
+				done.Outcome = TurnCancelled
+			}
+			onEvent(done)
 		}
 	}()
 
@@ -360,13 +384,37 @@ func startSubprocess(
 	}, nil
 }
 
-// scanLines reads arbitrarily long NDJSON lines (up to 4 MB per line) without
-// hitting bufio.Scanner's default 64 KB token ceiling on large tool outputs.
-func scanLines(r io.Reader, handle func(string)) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		handle(sc.Text())
+// scanLines discards oversized frames up to the next newline so the remaining
+// stream can still be drained and the CLI can finish writing to its pipe.
+func scanLines(r io.Reader, handle func(string), report func(error)) {
+	const maxLine = 4 * 1024 * 1024
+	reader := bufio.NewReaderSize(r, 64*1024)
+	var line []byte
+	skipping := false
+	for {
+		part, err := reader.ReadSlice('\n')
+		if !skipping {
+			if len(line)+len(part) > maxLine {
+				skipping = true
+				report(fmt.Errorf("agent output line exceeded %d bytes and was skipped", maxLine))
+			} else {
+				line = append(line, part...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if !skipping && len(line) > 0 {
+			handle(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r"))
+		}
+		line = line[:0]
+		skipping = false
+		if err != nil {
+			if err != io.EOF {
+				report(err)
+			}
+			return
+		}
 	}
 }
 

@@ -19,11 +19,34 @@ type SavedRepo struct {
 // SavedToolItem persists one completed tool execution row in a chat turn.
 type SavedToolItem struct {
 	ID       string `json:"id"`
+	ParentID string `json:"parent_id,omitempty"`
 	Kind     string `json:"kind"`
 	Label    string `json:"label"`
 	Meta     string `json:"meta,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 	ExitCode *int   `json:"exit_code,omitempty"`
+	Failed   bool   `json:"failed,omitempty"`
+	Approval string `json:"approval,omitempty"`
+}
+
+type SavedPlanStep struct {
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+type SavedUsage struct {
+	InputTokens    int     `json:"input_tokens,omitempty"`
+	OutputTokens   int     `json:"output_tokens,omitempty"`
+	CachedTokens   int     `json:"cached_tokens,omitempty"`
+	ThinkingTokens int     `json:"thinking_tokens,omitempty"`
+	TotalTokens    int     `json:"total_tokens,omitempty"`
+	CostUSD        float64 `json:"cost_usd,omitempty"`
+}
+
+type SavedApproval struct {
+	ToolID   string `json:"tool_id,omitempty"`
+	Headline string `json:"headline"`
+	Decision string `json:"decision"`
 }
 
 // SavedMessage persists a chat turn (user prompt or assistant reply with
@@ -35,6 +58,10 @@ type SavedMessage struct {
 	ReasoningDuration string          `json:"reasoning_duration,omitempty"`
 	ReasoningSteps    []string        `json:"reasoning_steps,omitempty"`
 	Tools             []SavedToolItem `json:"tools,omitempty"`
+	Plan              []SavedPlanStep `json:"plan,omitempty"`
+	Usage             *SavedUsage     `json:"usage,omitempty"`
+	Approvals         []SavedApproval `json:"approvals,omitempty"`
+	WorkDuration      string          `json:"work_duration,omitempty"`
 }
 
 // SavedThread persists a real Git worktree conversation and its CLI session ID.

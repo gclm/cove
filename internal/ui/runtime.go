@@ -499,10 +499,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	if a.Runner == nil {
 		return
 	}
-	if th.RunHandle != nil {
-		th.RunHandle.Cancel()
-		th.RunHandle = nil
-	}
+	th.cancelTurn()
 
 	th.Status = StatusRunning
 	th.StartedAt = time.Now()
@@ -563,6 +560,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		return false
 	})
 	th.RunHandle = wrapperHandle
+	th.runningMessage = msg
+	startedAt := th.StartedAt
 
 	go func() {
 		var beforeSnap map[string]string
@@ -587,16 +586,25 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				finishTurn()
 			}
 			a.runOnUI(func() {
-				a.applyAgentEvent(th, msg, ev, beforeSnap, hasBaseline)
+				// A cancelled process can still deliver frames after a new turn starts.
+				if th.RunHandle == wrapperHandle {
+					a.applyAgentEvent(th, msg, ev, beforeSnap, hasBaseline)
+				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
+					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
+					a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeSnap, hasBaseline, false)
+				}
 			})
 		})
 		if err != nil {
 			finishTurn()
 			a.runOnUI(func() {
-				if th.RunHandle == wrapperHandle {
-					th.RunHandle = nil
+				if th.RunHandle != wrapperHandle {
+					return
 				}
-				msg.ThinkingLive = false
+				th.RunHandle = nil
+				th.runningMessage = nil
+				msg.outcome = agent.TurnFailed
+				msg.finishStream()
 				msg.Text = i18n.Tf(a.currentLocaleTag(), "reply.agentFailed", map[string]any{"err": err.Error()})
 				th.Status = StatusReady
 				th.TerminalLogs = append(th.TerminalLogs, "✕ "+err.Error())
@@ -691,103 +699,71 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		}
 		msg.textNeedsBreak = false
 
-	case agent.EventToolStart:
-		if strings.TrimSpace(msg.Text) != "" {
-			msg.textNeedsBreak = true
-		}
-		if msg.Tools == nil {
-			msg.Tools = &ToolCallGroup{
-				ID:   a.nextID("tg"),
-				Open: true,
+	case agent.EventToolStart, agent.EventToolUpdate, agent.EventToolEnd:
+		var target *ToolCallItem
+		if msg.Tools != nil {
+			for i := len(msg.Tools.Items) - 1; i >= 0; i-- {
+				it := msg.Tools.Items[i]
+				if (ev.ToolID != "" && it.ID == ev.ToolID) ||
+					(ev.ToolID == "" && ev.Kind != agent.EventToolStart && it.Running) {
+					target = it
+					break
+				}
 			}
 		}
-		id := ev.ToolID
-		if id == "" {
-			id = a.nextID("tc")
+		if target == nil {
+			if ev.Kind == agent.EventToolUpdate {
+				return
+			}
+			// Some providers emit a file change only when it completes.
+			msg.textNeedsBreak = strings.TrimSpace(msg.Text) != ""
+			if msg.Tools == nil {
+				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
+			}
+			target = &ToolCallItem{
+				ID:       ev.ToolID,
+				ParentID: ev.ToolParentID,
+				Kind:     ev.ToolKind,
+				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
+				Meta:     "running",
+				Running:  true,
+			}
+			if target.ID == "" {
+				target.ID = a.nextID("tc")
+			}
+			if target.Kind == "" {
+				target.Kind = "file"
+			}
+			msg.Tools.Items = append(msg.Tools.Items, target)
 		}
-		kind := ev.ToolKind
-		if kind == "" {
-			kind = "file"
+		if ev.ToolCommand != "" {
+			target.command = ev.ToolCommand
 		}
-		lbl := ev.ToolLabel
-		if lbl == "" {
-			lbl = "Tool call"
+		if ev.ToolLabel != "" {
+			target.Label = ev.ToolLabel
 		}
-		msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
-			ID:       id,
-			ParentID: ev.ToolParentID,
-			Kind:     kind,
-			Label:    lbl,
-			Meta:     "running",
-			Running:  true,
-			Detail:   ev.ToolDetail,
-		})
+		if ev.ToolDetail != "" {
+			target.Detail = ev.ToolDetail
+		}
+		if ev.Kind == agent.EventToolUpdate && ev.ToolMeta != "" && target.Running {
+			target.Meta = ev.ToolMeta
+		}
+		if ev.Kind == agent.EventToolEnd {
+			target.Running = false
+			target.Failed = ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0)
+			target.Meta = ev.ToolMeta
+			if target.Meta == "" {
+				target.Meta = "done"
+			}
+			if ev.ToolExitCode != nil {
+				code := *ev.ToolExitCode
+				target.ExitCode = &code
+			}
+			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" && msg.CreatedPR == nil {
+				msg.CreatedPR = extractCreatedPR(target.command, ev.ToolDetail)
+			}
+		}
 		updateToolGroupLabel(msg.Tools)
-
-	case agent.EventToolUpdate:
-		if msg.Tools != nil {
-			var target *ToolCallItem
-			for i := len(msg.Tools.Items) - 1; i >= 0; i-- {
-				it := msg.Tools.Items[i]
-				if ev.ToolID != "" && it.ID == ev.ToolID {
-					target = it
-					break
-				}
-				if target == nil && it.Running {
-					target = it
-				}
-			}
-			if target != nil {
-				if ev.ToolLabel != "" {
-					target.Label = ev.ToolLabel
-				}
-				if ev.ToolDetail != "" {
-					target.Detail = ev.ToolDetail
-				}
-			}
-		}
-
-	case agent.EventToolEnd:
-		if msg.Tools != nil {
-			var target *ToolCallItem
-			for i := len(msg.Tools.Items) - 1; i >= 0; i-- {
-				it := msg.Tools.Items[i]
-				if ev.ToolID != "" && it.ID == ev.ToolID {
-					target = it
-					break
-				}
-				if target == nil && it.Running {
-					target = it
-				}
-			}
-			if target != nil {
-				target.Running = false
-				if ev.ToolError || (ev.ToolExitCode != nil && *ev.ToolExitCode != 0) {
-					target.Failed = true
-				}
-				if ev.ToolMeta != "" {
-					target.Meta = ev.ToolMeta
-				} else {
-					target.Meta = "done"
-				}
-				if ev.ToolLabel != "" {
-					target.Label = ev.ToolLabel
-				}
-				if ev.ToolDetail != "" {
-					target.Detail = ev.ToolDetail
-				}
-				if ev.ToolExitCode != nil {
-					code := *ev.ToolExitCode
-					target.ExitCode = &code
-				}
-				if !target.Failed && msg.CreatedPR == nil {
-					if pr := extractCreatedPR(target.Label, target.Detail); pr != nil {
-						msg.CreatedPR = pr
-					}
-				}
-			}
-			updateToolGroupLabel(msg.Tools)
-		}
 
 	case agent.EventPlan:
 		if len(ev.PlanSteps) > 0 {
@@ -814,20 +790,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		}
 
 	case agent.EventStatus:
-		if txt := strings.TrimSpace(ev.Text); txt != "" {
-			if msg.Tools == nil {
-				msg.Tools = &ToolCallGroup{
-					ID:   a.nextID("tg"),
-					Open: true,
-				}
-			}
-			msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
-				ID:    a.nextID("st"),
-				Kind:  "status",
-				Label: txt,
-			})
-			updateToolGroupLabel(msg.Tools)
-		}
+		a.appendAgentStatus(msg, ev.Text)
 
 	case agent.EventApproval:
 		th.Status = StatusWaiting
@@ -835,7 +798,7 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		for _, p := range ev.ApprovalParams {
 			params = append(params, ApprovalParam{Key: p.Key, Value: p.Value})
 		}
-		msg.Approval = &ApprovalCard{
+		msg.Approvals = append(msg.Approvals, &ApprovalCard{
 			ID:             a.nextID("ap"),
 			HookApprovalID: ev.ApprovalID,
 			ToolID:         ev.ToolID,
@@ -843,8 +806,9 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			Headline:       ev.ApprovalHeadline,
 			Note:           ev.ApprovalNote,
 			Params:         params,
+			Options:        ev.ApprovalOptions,
 			State:          ApprovalPending,
-		}
+		})
 		a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.hookWaiting", map[string]any{"title": th.Title})
 		if a.NotifyApproval {
 			a.notifyDesktop("Cove · Approval required", ev.ApprovalHeadline)
@@ -859,22 +823,27 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 		}
 
 	case agent.EventError:
+		if ev.Outcome == agent.TurnInterrupted {
+			if msg.outcome == "" {
+				msg.outcome = agent.TurnInterrupted
+			}
+		} else {
+			msg.outcome = agent.TurnFailed
+		}
 		if ev.Err != "" {
 			if msg.Text != "" {
 				msg.Text += "\n\n"
 			}
-			msg.Text += "**Error:** `" + ev.Err + "`"
+			msg.Text += i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
 			th.TerminalLogs = append(th.TerminalLogs, "✕ "+ev.Err)
 			a.pendingToast = i18n.Tf(a.currentLocaleTag(), "toast.agentError", map[string]any{"err": ev.Err})
 		}
 
 	case agent.EventDone:
-		msg.ThinkingLive = false
-		msg.WorkOpen = false
-		msg.WorkLiveCollapsed = false
-		if msg.Reasoning != nil {
-			msg.Reasoning.Open = false
+		if msg.outcome == "" {
+			msg.outcome = ev.Outcome
 		}
+		msg.finishStream()
 		if len(msg.PlanSteps) > 0 {
 			allDone := true
 			for _, st := range msg.PlanSteps {
@@ -896,37 +865,86 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 			}
 		}
 		th.RunHandle = nil
-		if msg.Tools != nil {
-			for _, it := range msg.Tools.Items {
-				if it.Running {
-					it.Running = false
-					it.Meta = "done"
-				}
-				if it.Kind == "reasoning" {
-					it.Open = false
-				}
+		th.runningMessage = nil
+		th.Status = StatusReady
+		if th.pendingApproval() != nil {
+			th.Status = StatusWaiting
+		}
+		locale := a.currentLocaleTag()
+		switch msg.outcome {
+		case agent.TurnFailed:
+			th.TerminalLogs = append(th.TerminalLogs, "✕ "+i18n.T(locale, "reply.turnFailed"))
+		case agent.TurnCancelled, agent.TurnInterrupted:
+			key := "reply.turnCancelled"
+			if msg.outcome == agent.TurnInterrupted {
+				key = "reply.turnInterrupted"
 			}
-			msg.Tools.Open = false
-			updateToolGroupLabel(msg.Tools)
+			switch ev.Text {
+			case "max_tokens":
+				key = "reply.turnTokenLimit"
+			case "max_turn_requests":
+				key = "reply.turnRequestLimit"
+			case "refusal":
+				key = "reply.turnRefused"
+			}
+			status := i18n.T(locale, key)
+			th.TerminalLogs = append(th.TerminalLogs, "■ "+status)
+			a.appendAgentStatus(msg, status)
+		default:
+			th.TerminalLogs = append(th.TerminalLogs, "✓ "+i18n.Tf(locale, "toast.agentFinished", map[string]any{
+				"model": th.ModelLabel, "title": th.Title,
+			}))
 		}
-		if msg.Approval != nil && msg.Approval.State == ApprovalPending {
-			msg.Approval.State = ApprovalDenied
-		}
-		if th.Status == StatusRunning || th.Status == StatusWaiting {
-			th.Status = StatusReady
-		}
-		th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("✓ %s turn finished (%s)", th.ModelLabel, th.Elapsed))
 		if !th.IsDemo {
 			a.savePreferences()
 			a.refreshThreadDiffsWithBaselineAsync(th, msg, beforeDiffSnap, hasDiffBaseline, false)
 		}
-		if a.NotifyComplete {
+		if a.NotifyComplete && msg.outcome == "" {
 			a.notifyDesktop("Cove · "+th.ModelLabel, i18n.Tf(a.currentLocaleTag(), "toast.agentFinished", map[string]any{
 				"model": th.ModelLabel,
 				"title": th.Title,
 			}))
 		}
 	}
+}
+
+func (a *App) appendAgentStatus(msg *Message, text string) {
+	if text = strings.TrimSpace(text); text == "" {
+		return
+	}
+	if msg.Tools == nil {
+		msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: msg.ThinkingLive}
+	}
+	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{ID: a.nextID("st"), Kind: "status", Label: text})
+	updateToolGroupLabel(msg.Tools)
+}
+
+func (m *Message) finishStream() {
+	m.ThinkingLive = false
+	m.WorkOpen = false
+	m.WorkLiveCollapsed = false
+	if m.Reasoning != nil {
+		m.Reasoning.Open = false
+	}
+	for _, ap := range m.Approvals {
+		if ap.State == ApprovalPending {
+			ap.State = ApprovalCancelled
+		}
+	}
+	if m.Tools == nil {
+		return
+	}
+	for _, it := range m.Tools.Items {
+		if it.Running {
+			it.Running = false
+			it.Meta = "stopped"
+		}
+		if it.Kind == "reasoning" {
+			it.Open = false
+		}
+	}
+	m.Tools.Open = false
+	updateToolGroupLabel(m.Tools)
 }
 
 func updateToolGroupLabel(g *ToolCallGroup) {
@@ -956,58 +974,64 @@ func updateToolGroupLabel(g *ToolCallGroup) {
 }
 
 var (
-	githubPRURLRe = regexp.MustCompile(`https://github\.com/[^/\s]+/([^/\s]+)/pull/(\d+)`)
-	prTitleFlagRe = regexp.MustCompile(`--title(?:=|\s+)(?:"([^"]+)"|'([^']+)')`)
+	// shortcut: matches direct gh invocations, including a standard shell wrapper, until a provider reports PR creation explicitly.
+	prCreateCommandRe = regexp.MustCompile(`^(?:(?:/[^\s'"]*/)?(?:sh|bash|zsh)[\t ]+-(?:l)?c[\t ]+['"])?(?:/[^\s'"]*/)?gh[\t ]+pr[\t ]+create(?:[\t ]|['"]?$)`)
+	prPreviewFlagRe   = regexp.MustCompile(`[\t ]--(?:dry-run|help)(?:[\t =]|['"]?$)`)
+	githubPRURLRe     = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9-]+/([a-zA-Z0-9_.-]+)/pull/([1-9][0-9]*)$`)
+	prTitleFlagRe     = regexp.MustCompile(`--title(?:=|\s+)(?:"([^"]+)"|'([^']+)')`)
 )
 
-func extractCreatedPR(label, detail string) *PRBadge {
-	low := strings.ToLower(label + " " + detail)
-	if !strings.Contains(low, "pr create") && !strings.Contains(low, "pull/") {
+func extractCreatedPR(command, output string) *PRBadge {
+	command = strings.TrimSpace(command)
+	if !prCreateCommandRe.MatchString(command) || prPreviewFlagRe.MatchString(command) {
 		return nil
 	}
-	// Only attach a PR badge when a PR creation command actually ran.
-	if !strings.Contains(strings.ToLower(label), "pr create") && !strings.Contains(strings.ToLower(detail), "pr create") {
-		return nil
-	}
-	m := githubPRURLRe.FindStringSubmatch(detail)
-	if len(m) < 3 {
-		return nil
-	}
-	title := ""
-	if tm := prTitleFlagRe.FindStringSubmatch(label + " " + detail); len(tm) >= 3 {
-		if tm[1] != "" {
-			title = tm[1]
-		} else {
-			title = tm[2]
+
+	// Command output can quote source code or mention an unrelated PR. Only
+	// accept the standalone URL returned by the creation command.
+	var match []string
+	for line := range strings.SplitSeq(output, "\n") {
+		if candidate := githubPRURLRe.FindStringSubmatch(strings.TrimSpace(line)); candidate != nil {
+			if match != nil && match[0] != candidate[0] {
+				return nil
+			}
+			match = candidate
 		}
 	}
-	return &PRBadge{
-		Repo:   m[1],
-		Number: m[2],
-		Title:  strings.TrimSpace(title),
-		URL:    m[0],
+	if match == nil {
+		return nil
 	}
+
+	var title string
+	if tm := prTitleFlagRe.FindStringSubmatch(command); tm != nil {
+		title = strings.TrimSpace(tm[1] + tm[2])
+	}
+	return &PRBadge{Repo: match[1], Number: match[2], Title: title, URL: match[0]}
+}
+
+func (th *Thread) cancelTurn() {
+	if th.RunHandle == nil {
+		return
+	}
+	th.RunHandle.Cancel()
+	th.RunHandle = nil
+	if msg := th.runningMessage; msg != nil {
+		msg.outcome = agent.TurnCancelled
+		msg.finishStream()
+		th.runningMessage = nil
+	}
+	th.Status = StatusReady
 }
 
 func (a *App) stopThreadRun(c *ui.Context, th *Thread, m *Message) {
-	if th.RunHandle != nil {
-		th.RunHandle.Cancel()
-		th.RunHandle = nil
+	if th.runningMessage != nil {
+		m = th.runningMessage
 	}
+	th.cancelTurn()
 	if m != nil {
-		m.ThinkingLive = false
-		if m.Approval != nil && m.Approval.State == ApprovalPending {
-			m.Approval.State = ApprovalDenied
-		}
-		if m.Tools != nil {
-			for _, it := range m.Tools.Items {
-				if it.Running {
-					it.Running = false
-					it.Meta = "stopped"
-				}
-			}
-			updateToolGroupLabel(m.Tools)
-		}
+		m.outcome = agent.TurnCancelled
+		m.finishStream()
+		a.appendAgentStatus(m, a.t(c, "reply.agentStopped"))
 	}
 	th.Status = StatusReady
 	th.TerminalLogs = append(th.TerminalLogs, "■ "+a.t(c, "reply.agentStopped"))
@@ -1153,7 +1177,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			th.Messages = append(th.Messages, &Message{
 				ID:   a.nextID("msg-hook"),
 				Text: i18n.T(locale, "reply.hookPushPrompt"),
-				Approval: &ApprovalCard{
+				Approvals: []*ApprovalCard{{
 					ID:             a.nextID("ap"),
 					HookApprovalID: ev.ApprovalID,
 					Risk:           "high",
@@ -1165,7 +1189,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 						{Key: "Hook", Value: ev.EventName + " · " + ev.ToolName},
 					},
 					State: ApprovalPending,
-				},
+				}},
 			})
 			a.pendingToast = i18n.Tf(locale, "toast.hookWaiting", map[string]any{"title": th.Title})
 			if a.NotifyApproval {
@@ -1173,6 +1197,10 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			}
 
 		case "stop":
+			// The stream runner owns completion while it still has a live turn.
+			if th.RunHandle != nil {
+				return
+			}
 			if th.Status == StatusRunning {
 				th.Status = StatusReady
 			}
@@ -1292,10 +1320,7 @@ func (a *App) ensureAgentTUI(c *ui.Context, th *Thread, restart bool) {
 
 	// Cancel any active headless stream turn before attaching interactive TUI to
 	// avoid two processes mutating the same session/worktree concurrently.
-	if th.RunHandle != nil {
-		th.RunHandle.Cancel()
-		th.RunHandle = nil
-	}
+	th.cancelTurn()
 
 	resolvedSpec, err := agent.BuildInteractiveCommand(req, true)
 	if err != nil {

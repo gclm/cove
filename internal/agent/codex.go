@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -62,6 +63,7 @@ type codexUsage struct {
 	InputTokens       int `json:"input_tokens"`
 	CachedInputTokens int `json:"cached_input_tokens"`
 	OutputTokens      int `json:"output_tokens"`
+	ThinkingTokens    int `json:"reasoning_output_tokens"`
 }
 
 type codexEvent struct {
@@ -75,6 +77,22 @@ type codexEvent struct {
 
 type codexErr struct {
 	Message string `json:"message"`
+}
+
+// Older streams used a string where current MCP items send a message object.
+func (e *codexErr) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, &e.Message)
+	}
+	type wireError codexErr
+	return json.Unmarshal(raw, (*wireError)(e))
+}
+
+func (e *codexErr) message() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
 }
 
 type codexTodoItem struct {
@@ -93,12 +111,65 @@ type codexItem struct {
 	Status           string          `json:"status"`
 	Tool             string          `json:"tool"`
 	Query            string          `json:"query"`
-	Error            string          `json:"error"`
-	Items            []codexTodoItem `json:"items"`
-	Changes          []struct {
+	Error            *codexErr       `json:"error"`
+	Message          string          `json:"message"`
+	Server           string          `json:"server"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Result           *struct {
+		Content    json.RawMessage `json:"content"`
+		Structured json.RawMessage `json:"structured_content"`
+	} `json:"result"`
+	Action       json.RawMessage `json:"action"`
+	Results      json.RawMessage `json:"results"`
+	Prompt       string          `json:"prompt"`
+	AgentsStates json.RawMessage `json:"agents_states"`
+	Items        []codexTodoItem `json:"items"`
+	Changes      []struct {
 		Path string `json:"path"`
 		Kind string `json:"kind"`
 	} `json:"changes"`
+}
+
+func codexRichTool(item *codexItem, kind EventKind) (Event, bool) {
+	ev := Event{Kind: kind, ToolID: item.ID}
+	var detail []string
+	switch item.Type {
+	case "mcp_tool_call":
+		ev.ToolKind = classifyToolKind(item.Tool)
+		ev.ToolLabel = "MCP " + item.Tool
+		if item.Server != "" {
+			ev.ToolLabel = "MCP " + item.Server + "/" + item.Tool
+		}
+		if item.Result != nil {
+			detail = append(detail, extractToolResultText(item.Result.Content), nonNullJSON(item.Result.Structured))
+		}
+		detail = append(detail, nonNullJSON(item.Arguments))
+	case "web_search":
+		ev.ToolKind = "search"
+		if item.Query != "" {
+			ev.ToolLabel = "Search " + truncateLine(item.Query, 48)
+		}
+		detail = append(detail, item.Query, nonNullJSON(item.Action), nonNullJSON(item.Results))
+	case "collab_tool_call":
+		ev.ToolKind = "subagent"
+		ev.ToolLabel = item.Tool
+		detail = append(detail, nonNullJSON(item.AgentsStates), item.Prompt)
+	default:
+		return Event{}, false
+	}
+	message := item.Error.message()
+	ev.ToolError = strings.EqualFold(item.Status, "failed") || strings.EqualFold(item.Status, "error") || message != ""
+	detail = append([]string{message}, detail...)
+	detail = slices.DeleteFunc(detail, func(part string) bool { return strings.TrimSpace(part) == "" })
+	ev.ToolDetail = truncateBlock(strings.Join(detail, "\n\n"), 6000)
+	return ev, true
+}
+
+func nonNullJSON(raw json.RawMessage) string {
+	if string(raw) == "null" {
+		return ""
+	}
+	return string(raw)
 }
 
 func newCodexParser() func(string, func(Event)) {
@@ -165,15 +236,20 @@ func newCodexParser() func(string, func(Event)) {
 			if ev.Item == nil {
 				return
 			}
+			if tool, ok := codexRichTool(ev.Item, EventToolStart); ok {
+				emit(tool)
+				return
+			}
 			switch ev.Item.Type {
 			case "command_execution":
 				lbl := "Run " + truncateLine(ev.Item.Command, 54)
 				emit(Event{
-					Kind:       EventToolStart,
-					ToolID:     ev.Item.ID,
-					ToolKind:   "search",
-					ToolLabel:  lbl,
-					ToolDetail: ev.Item.Command,
+					Kind:        EventToolStart,
+					ToolID:      ev.Item.ID,
+					ToolKind:    "search",
+					ToolLabel:   lbl,
+					ToolDetail:  ev.Item.Command,
+					ToolCommand: ev.Item.Command,
 				})
 				emit(Event{Kind: EventLog, Text: "$ " + ev.Item.Command})
 			case "file_change":
@@ -182,20 +258,6 @@ func newCodexParser() func(string, func(Event)) {
 					ToolID:    ev.Item.ID,
 					ToolKind:  "edit",
 					ToolLabel: "Applying patch",
-				})
-			case "mcp_tool_call":
-				emit(Event{
-					Kind:      EventToolStart,
-					ToolID:    ev.Item.ID,
-					ToolKind:  classifyToolKind(ev.Item.Tool),
-					ToolLabel: "MCP " + ev.Item.Tool,
-				})
-			case "web_search":
-				emit(Event{
-					Kind:      EventToolStart,
-					ToolID:    ev.Item.ID,
-					ToolKind:  "search",
-					ToolLabel: "Search " + truncateLine(ev.Item.Query, 48),
 				})
 			case "todo_list":
 				emitTodoPlan(ev.Item.Items, emit)
@@ -207,6 +269,10 @@ func newCodexParser() func(string, func(Event)) {
 
 		case "item.updated":
 			if ev.Item == nil {
+				return
+			}
+			if tool, ok := codexRichTool(ev.Item, EventToolUpdate); ok {
+				emit(tool)
 				return
 			}
 			switch ev.Item.Type {
@@ -231,9 +297,14 @@ func newCodexParser() func(string, func(Event)) {
 			if ev.Item == nil {
 				return
 			}
+			if tool, ok := codexRichTool(ev.Item, EventToolEnd); ok {
+				emit(tool)
+				return
+			}
+			toolError := ev.Item.Error.message()
 			failed := strings.EqualFold(ev.Item.Status, "failed") ||
 				strings.EqualFold(ev.Item.Status, "error") ||
-				strings.TrimSpace(ev.Item.Error) != "" ||
+				strings.TrimSpace(toolError) != "" ||
 				(ev.Item.ExitCode != nil && *ev.Item.ExitCode != 0)
 
 			switch ev.Item.Type {
@@ -244,12 +315,18 @@ func newCodexParser() func(string, func(Event)) {
 			case "todo_list":
 				emitTodoPlan(ev.Item.Items, emit)
 			case "command_execution":
-				detail := firstNonEmpty(truncateBlock(ev.Item.AggregatedOutput, 6000), ev.Item.Error)
+				detail := firstNonEmpty(truncateBlock(ev.Item.AggregatedOutput, 6000), toolError)
+				meta := ""
+				if ev.Item.Status == "declined" {
+					meta = "denied"
+				}
 				emit(Event{
 					Kind:         EventToolEnd,
 					ToolID:       ev.Item.ID,
 					ToolLabel:    "Run " + truncateLine(ev.Item.Command, 54),
+					ToolMeta:     meta,
 					ToolDetail:   detail,
+					ToolCommand:  ev.Item.Command,
 					ToolExitCode: ev.Item.ExitCode,
 					ToolError:    failed,
 				})
@@ -269,16 +346,11 @@ func newCodexParser() func(string, func(Event)) {
 					ToolID:     ev.Item.ID,
 					ToolKind:   "edit",
 					ToolLabel:  lbl,
-					ToolDetail: firstNonEmpty(strings.Join(paths, ", "), ev.Item.Error),
+					ToolDetail: firstNonEmpty(strings.Join(paths, ", "), toolError),
 					ToolError:  failed,
 				})
-			case "mcp_tool_call", "web_search":
-				emit(Event{
-					Kind:       EventToolEnd,
-					ToolID:     ev.Item.ID,
-					ToolDetail: ev.Item.Error,
-					ToolError:  failed,
-				})
+			case "error":
+				emit(Event{Kind: EventStatus, Text: ev.Item.Message})
 			}
 
 		case "turn.completed":
@@ -287,10 +359,11 @@ func newCodexParser() func(string, func(Event)) {
 				emit(Event{
 					Kind: EventUsage,
 					Usage: &UsageStats{
-						InputTokens:  ev.Usage.InputTokens,
-						OutputTokens: ev.Usage.OutputTokens,
-						CachedTokens: ev.Usage.CachedInputTokens,
-						TotalTokens:  total,
+						InputTokens:    ev.Usage.InputTokens,
+						OutputTokens:   ev.Usage.OutputTokens,
+						CachedTokens:   ev.Usage.CachedInputTokens,
+						ThinkingTokens: ev.Usage.ThinkingTokens,
+						TotalTokens:    total,
 					},
 				})
 			}

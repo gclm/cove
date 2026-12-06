@@ -124,6 +124,7 @@ type ToolCallItem struct {
 	Detail   string
 	ExitCode *int
 	Open     bool
+	command  string
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.
@@ -174,6 +175,7 @@ const (
 	ApprovalPending ApprovalState = iota
 	ApprovalApproved
 	ApprovalDenied
+	ApprovalCancelled
 )
 
 // ApprovalParam is a key-value entry in the muted inset block of an ApprovalCard.
@@ -191,6 +193,7 @@ type ApprovalCard struct {
 	Headline       string
 	Note           string
 	Params         []ApprovalParam
+	Options        []agent.ApprovalDecision
 	State          ApprovalState
 }
 
@@ -211,7 +214,8 @@ type Message struct {
 	Usage             *MessageUsage
 	InlineDiff        *InlineDiffBlock
 	CreatedPR         *PRBadge
-	Approval          *ApprovalCard
+	Approvals         []*ApprovalCard
+	outcome           agent.TurnOutcome
 	textNeedsBreak    bool // Inserts a single paragraph break only when tools/reasoning separate two text phases
 }
 
@@ -243,6 +247,7 @@ type Thread struct {
 	AgentTermCmd     string
 	AgentTermErr     string
 	RunHandle        *agent.RunHandle
+	runningMessage   *Message
 }
 
 func (t *Thread) diffStats() (added, deleted int) {
@@ -436,7 +441,7 @@ func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
 						},
 					},
 					InlineDiff: &InlineDiffBlock{},
-					Approval: &ApprovalCard{
+					Approvals: []*ApprovalCard{{
 						ID:       "ap-1",
 						Risk:     "high",
 						Headline: "Run go test ./internal/middleware/... -race",
@@ -447,7 +452,7 @@ func (m *TokenManager) Refresh(ctx context.Context, uid string) (Token, error) {
 							{Key: "Hook", Value: "PreToolUse · Bash"},
 						},
 						State: ApprovalPending,
-					},
+					}},
 				},
 			},
 			TerminalLogs: []string{

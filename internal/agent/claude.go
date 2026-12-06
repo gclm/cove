@@ -41,10 +41,25 @@ type claudeEnvelope struct {
 	SessionID       string          `json:"session_id"`
 	ParentToolUseID string          `json:"parent_tool_use_id"`
 	Result          string          `json:"result"`
+	Errors          []string        `json:"errors"`
 	IsError         bool            `json:"is_error"`
 	TotalCostUSD    float64         `json:"total_cost_usd"`
 	Usage           *claudeUsage    `json:"usage"`
 	HookName        string          `json:"hook_name"`
+	HookID          string          `json:"hook_id"`
+	Output          string          `json:"output"`
+	Stdout          string          `json:"stdout"`
+	Stderr          string          `json:"stderr"`
+	ExitCode        *int            `json:"exit_code"`
+	Outcome         string          `json:"outcome"`
+	ToolUseID       string          `json:"tool_use_id"`
+	ElapsedSeconds  float64         `json:"elapsed_time_seconds"`
+	TaskID          string          `json:"task_id"`
+	TaskType        string          `json:"task_type"`
+	Status          string          `json:"status"`
+	Description     string          `json:"description"`
+	Summary         string          `json:"summary"`
+	OutputFile      string          `json:"output_file"`
 	Message         *claudeMessage  `json:"message"`
 	Event           json.RawMessage `json:"event"`
 }
@@ -92,12 +107,46 @@ func newClaudeParser() func(string, func(Event)) {
 			switch env.Subtype {
 			case "compact_boundary", "compaction":
 				emit(Event{Kind: EventStatus, Text: "Context compacted"})
-			case "hook_started":
-				lbl := "Running hook"
-				if strings.TrimSpace(env.HookName) != "" {
-					lbl = "Running hook · " + strings.TrimSpace(env.HookName)
+			case "hook_started", "hook_progress", "hook_response":
+				ev := Event{Kind: EventToolStart, ToolID: env.HookID, ToolKind: "status", ToolLabel: env.HookName}
+				switch env.Subtype {
+				case "hook_progress":
+					ev.Kind = EventToolUpdate
+				case "hook_response":
+					ev.Kind = EventToolEnd
+					ev.ToolError = env.Outcome == "error" || (env.ExitCode != nil && *env.ExitCode != 0)
+					ev.ToolExitCode = env.ExitCode
+					if env.Outcome == "cancelled" {
+						ev.ToolMeta = "stopped"
+					}
 				}
-				emit(Event{Kind: EventStatus, Text: lbl})
+				ev.ToolDetail = truncateBlock(firstNonEmpty(env.Output, strings.TrimSpace(env.Stdout+"\n"+env.Stderr)), 6000)
+				emit(ev)
+			case "task_started", "task_progress", "task_notification":
+				if env.TaskID == "" {
+					return
+				}
+				ev := Event{
+					Kind: EventToolStart, ToolID: "task-" + env.TaskID,
+					ToolKind: classifyToolKind(env.TaskType), ToolLabel: env.Description,
+				}
+				ev.ToolDetail = truncateBlock(strings.TrimSpace(env.Summary+"\n"+env.OutputFile), 6000)
+				switch env.Subtype {
+				case "task_progress":
+					ev.Kind = EventToolUpdate
+				case "task_notification":
+					ev.Kind = EventToolEnd
+					ev.ToolError = env.Status == "failed"
+					if env.Status == "stopped" {
+						ev.ToolMeta = "stopped"
+					}
+				}
+				emit(ev)
+			}
+
+		case "tool_progress":
+			if env.ToolUseID != "" && env.ElapsedSeconds > 0 {
+				emit(Event{Kind: EventToolUpdate, ToolID: env.ToolUseID, ToolMeta: fmt.Sprintf("%.0fs", env.ElapsedSeconds)})
 			}
 
 		case "assistant":
@@ -122,6 +171,10 @@ func newClaudeParser() func(string, func(Event)) {
 						emit(Event{Kind: EventPlan, PlanSteps: steps})
 					}
 					label, detail := formatClaudeToolCall(blk.Name, blk.Input)
+					var command string
+					if strings.EqualFold(blk.Name, "Bash") {
+						command = toolCommand(blk.Input)
+					}
 					emit(Event{
 						Kind:         EventToolStart,
 						ToolID:       blk.ID,
@@ -129,6 +182,7 @@ func newClaudeParser() func(string, func(Event)) {
 						ToolKind:     classifyToolKind(blk.Name),
 						ToolLabel:    label,
 						ToolDetail:   detail,
+						ToolCommand:  command,
 					})
 					emit(Event{Kind: EventLog, Text: "$ " + label})
 				}
@@ -196,8 +250,8 @@ func newClaudeParser() func(string, func(Event)) {
 				u.CostUSD = env.TotalCostUSD
 				emit(Event{Kind: EventUsage, Usage: &u})
 			}
-			if env.IsError {
-				msg := env.Result
+			if env.IsError || strings.HasPrefix(env.Subtype, "error_") {
+				msg := firstNonEmpty(strings.Join(env.Errors, "\n"), env.Result)
 				if msg == "" {
 					msg = "Claude returned an error result"
 				}
@@ -319,6 +373,18 @@ func formatToolCall(name string, rawInput json.RawMessage) (string, string) {
 		}
 	}
 	return name, truncateLine(string(rawInput), 260)
+}
+
+func toolCommand(raw json.RawMessage) string {
+	var input map[string]any
+	if json.Unmarshal(raw, &input) == nil {
+		for _, key := range []string{"CommandLine", "command", "cmd"} {
+			if command, ok := input[key].(string); ok && strings.TrimSpace(command) != "" {
+				return strings.TrimSpace(command)
+			}
+		}
+	}
+	return ""
 }
 
 func extractToolResultText(raw json.RawMessage) string {

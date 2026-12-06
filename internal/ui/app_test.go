@@ -2033,8 +2033,8 @@ func TestArcUIInteractionsCommandPaletteCopyConfirmAndApprovalKey(t *testing.T) 
 	// 4. Pending ApprovalCard approves immediately on Cmd+Enter when no text input is focused.
 	var pending *ApprovalCard
 	for _, m := range app.activeThread().Messages {
-		if m.Approval != nil && m.Approval.State == ApprovalPending {
-			pending = m.Approval
+		if ap := m.pendingApproval(); ap != nil {
+			pending = ap
 			break
 		}
 	}
@@ -2360,7 +2360,7 @@ func TestInteractiveRunnerApprovalCardResolvesRunHandle(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		app.testMu.Lock()
-		pending := msg.Approval != nil && msg.Approval.State == ApprovalPending && th.Status == StatusWaiting
+		pending := msg.pendingApproval() != nil && th.Status == StatusWaiting
 		app.testMu.Unlock()
 		if pending {
 			break
@@ -2595,17 +2595,18 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 		ToolDetail: "PermissionError: file is read-only",
 	}, nil, false)
 	app.applyAgentEvent(th, msg, agent.Event{
-		Kind:      agent.EventToolStart,
-		ToolID:    "pr-1",
-		ToolKind:  "search",
-		ToolLabel: `run_command gh pr create --title "fix: caret"`,
+		Kind:        agent.EventToolStart,
+		ToolID:      "pr-1",
+		ToolKind:    "search",
+		ToolLabel:   "Run gh pr create",
+		ToolCommand: `/bin/zsh -lc 'gh pr create --title "Synthetic update"'`,
 	}, nil, false)
 	zero := 0
 	app.applyAgentEvent(th, msg, agent.Event{
 		Kind:         agent.EventToolEnd,
 		ToolID:       "pr-1",
 		ToolExitCode: &zero,
-		ToolDetail:   "https://github.com/markrahq/markra/pull/42\nCommand exited with code 0.",
+		ToolDetail:   "https://github.com/example-owner/example-project/pull/42\nCommand exited with code 0.",
 	}, nil, false)
 	app.applyAgentEvent(th, msg, agent.Event{
 		Kind: agent.EventStatus,
@@ -2644,14 +2645,14 @@ func TestStreamRichFeaturesPlanUsageErrorSubagentAndCreatedPR(t *testing.T) {
 	if !tester.HasText("14.2k tokens · $0.04") {
 		t.Fatalf("expected formatted token & cost summary in footer")
 	}
-	if !tester.HasText("已创建 markra#42 · fix: caret") {
+	if !tester.HasText("已创建 example-project#42 · Synthetic update") {
 		t.Fatalf("expected Created PR summary row to render")
 	}
 
-	if err := tester.Click("已创建 markra#42 · fix: caret"); err != nil {
+	if err := tester.Click("已创建 example-project#42 · Synthetic update"); err != nil {
 		t.Fatalf("click Created PR row: %v", err)
 	}
-	if openedURL != "https://github.com/markrahq/markra/pull/42" {
+	if openedURL != "https://github.com/example-owner/example-project/pull/42" {
 		t.Fatalf("expected clicking Created PR row to open PR URL, got %q", openedURL)
 	}
 }
