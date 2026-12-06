@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/i18n"
 	coveui "cove/internal/ui"
@@ -132,6 +133,11 @@ func main() {
 		fmt.Printf("cove %s\n", version)
 		return
 	}
+
+	// Hydrate PATH from the user's login shell before probing CLIs or running
+	// git/gh, because macOS GUI apps launched from Finder only receive launchd's
+	// minimal /usr/bin:/bin:/usr/sbin:/sbin.
+	agent.HydrateShellPATH()
 
 	app := coveui.NewApp()
 	app.AppVersion = version

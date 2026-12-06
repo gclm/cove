@@ -227,7 +227,20 @@ func (a *App) refreshModelsForProviderAsync(p Provider) {
 }
 
 // RefreshCLIStatus scans PATH for claude, codex, and agy binaries.
+// When running live in a desktop window, it re-hydrates PATH off the UI thread
+// so clicking "Re-detect" picks up CLIs installed after app launch without
+// stalling a frame.
 func (a *App) RefreshCLIStatus() {
+	if a.Win != nil {
+		go func() {
+			agent.HydrateShellPATH()
+			status := agent.DetectCLIs()
+			a.runOnUI(func() {
+				a.CLIStatus = status
+			})
+		}()
+		return
+	}
 	a.CLIStatus = agent.DetectCLIs()
 }
 
