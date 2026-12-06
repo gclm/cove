@@ -161,3 +161,48 @@ func TestChatRendersLinkedImagePreviewAndLightbox(t *testing.T) {
 		t.Fatalf("expected Esc to close lightbox, got %q", app.LightboxImagePath)
 	}
 }
+
+func TestParseLocalFileRefCodeLinkAndEditorLineJump(t *testing.T) {
+	tmp := t.TempDir()
+	codeFile := filepath.Join(tmp, "internal", "chat.go")
+	if err := os.MkdirAll(filepath.Dir(codeFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codeFile, []byte("package internal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p1, l1, c1 := parseLocalFileRef("file://"+filepath.ToSlash(codeFile)+"#L42-L58", tmp)
+	if p1 != codeFile || l1 != 42 || c1 != 0 {
+		t.Fatalf("parseLocalFileRef(#L42-L58) = (%q, %d, %d), want (%q, 42, 0)", p1, l1, c1, codeFile)
+	}
+	p2, l2, c2 := parseLocalFileRef("internal/chat.go:120:8", tmp)
+	if p2 != codeFile || l2 != 120 || c2 != 8 {
+		t.Fatalf("parseLocalFileRef(:120:8) = (%q, %d, %d), want (%q, 120, 8)", p2, l2, c2, codeFile)
+	}
+
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ExternalEditor = 1 // Cursor
+	app.Threads[0].WorktreePath = tmp
+	app.ActiveThreadID = app.Threads[0].ID
+
+	dest, ok := app.resolveCodeLink("internal/chat.go:15:3")
+	if !ok || dest == "" {
+		t.Fatalf("expected resolveCodeLink to match existing code file, got (%q, %v)", dest, ok)
+	}
+	if _, ok := app.resolveCodeLink("sync.Mutex"); ok {
+		t.Fatalf("expected non-file identifier sync.Mutex not to become a CodeLink")
+	}
+
+	var gotEditor int
+	var gotPath string
+	var gotLine, gotCol int
+	app.openEditorFileFunc = func(editorIdx int, path string, line, col int) {
+		gotEditor, gotPath, gotLine, gotCol = editorIdx, path, line, col
+	}
+	app.openMarkdownLink(dest)
+	if gotEditor != 1 || gotPath != codeFile || gotLine != 15 || gotCol != 3 {
+		t.Fatalf("openMarkdownLink called editor with (%d, %q, %d, %d), want (1, %q, 15, 3)", gotEditor, gotPath, gotLine, gotCol, codeFile)
+	}
+}

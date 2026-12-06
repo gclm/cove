@@ -20,6 +20,21 @@ func buildCodexArgs(req RunRequest) []string {
 		if eff := strings.TrimSpace(req.Effort); eff != "" {
 			args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", eff))
 		}
+		for _, img := range req.Images {
+			if strings.TrimSpace(img) != "" {
+				args = append(args, "-i", strings.TrimSpace(img))
+			}
+		}
+		// `codex exec resume` accepts --dangerously-bypass-approvals-and-sandbox
+		// and `-c sandbox_mode=...`, but does NOT accept `-s` or `--approve-for-me`.
+		switch NormalizePermissionMode(ProviderCodex, req.Mode) {
+		case ModeCodexBypass:
+			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+		case ModeCodexReadOnly:
+			args = append(args, "-c", `sandbox_mode="read-only"`)
+		case ModeCodexWorkspaceWrite:
+			args = append(args, "-c", `sandbox_mode="workspace-write"`)
+		}
 		args = append(args, req.SessionID, req.Prompt)
 		return args
 	}
@@ -175,6 +190,7 @@ func nonNullJSON(raw json.RawMessage) string {
 func newCodexParser() func(string, func(Event)) {
 	textFilters := map[string]*codexTextFilter{}
 	emittedThink := map[string]int{}
+	emittedImages := map[string]bool{}
 
 	emitDelta := func(itemID, full string, seen map[string]int, kind EventKind, emit func(Event)) {
 		if full == "" {
@@ -319,6 +335,14 @@ func newCodexParser() func(string, func(Event)) {
 			}
 			if tool, ok := codexRichTool(ev.Item, EventToolEnd); ok {
 				emit(tool)
+				if ev.Item.Result != nil {
+					for _, imgPath := range extractContentImages(ev.Item.Result.Content) {
+						if !emittedImages[imgPath] {
+							emittedImages[imgPath] = true
+							emit(Event{Kind: EventText, Text: markdownImageBlock(imgPath)})
+						}
+					}
+				}
 				return
 			}
 			toolError := ev.Item.Error.message()

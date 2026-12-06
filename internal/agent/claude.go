@@ -86,6 +86,7 @@ func newClaudeParser() func(string, func(Event)) {
 		streamedTextInMsg  bool
 		streamedThinkInMsg bool
 		claudeTasks        []PlanStep
+		emittedImages      = map[string]bool{}
 	)
 
 	return func(line string, emit func(Event)) {
@@ -208,6 +209,12 @@ func newClaudeParser() func(string, func(Event)) {
 						ToolExitCode: extractExitCode(detail),
 						ToolError:    blk.IsError,
 					})
+					for _, imgPath := range extractContentImages(blk.Content) {
+						if !emittedImages[imgPath] {
+							emittedImages[imgPath] = true
+							emit(Event{Kind: EventText, Text: markdownImageBlock(imgPath)})
+						}
+					}
 				}
 			}
 

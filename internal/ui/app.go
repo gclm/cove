@@ -121,11 +121,12 @@ type App struct {
 	WorktreeCardCollapsed map[string]bool // Collapses a worktree node and its nested agent sessions
 
 	// Diff panel selection, image lightbox/cache, and Markdown options.
-	ActiveFileIdx     int
-	LightboxImagePath string
-	imageCache        sync.Map
-	MarkdownOpts      markdown.Options
-	ReasoningMDOpts   markdown.Options
+	ActiveFileIdx      int
+	LightboxImagePath  string
+	imageCache         sync.Map
+	openEditorFileFunc func(editorIdx int, path string, line, col int)
+	MarkdownOpts       markdown.Options
+	ReasoningMDOpts    markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
 	Runner     agent.Runner
@@ -1045,6 +1046,9 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	if a.MarkdownOpts.OnLink == nil {
 		a.MarkdownOpts.OnLink = a.openMarkdownLink
 	}
+	if a.MarkdownOpts.CodeLink == nil {
+		a.MarkdownOpts.CodeLink = a.resolveCodeLink
+	}
 
 	rsTheme := markdown.DefaultTheme(uiTheme)
 	rsTheme.Font = components.UIFont
@@ -1059,6 +1063,9 @@ func (a *App) resolvePalette(c *ui.Context) components.Palette {
 	}
 	if a.ReasoningMDOpts.OnLink == nil {
 		a.ReasoningMDOpts.OnLink = a.openMarkdownLink
+	}
+	if a.ReasoningMDOpts.CodeLink == nil {
+		a.ReasoningMDOpts.CodeLink = a.resolveCodeLink
 	}
 	return pal
 }

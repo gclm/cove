@@ -7,8 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
+
+	"cove/internal/process"
 )
 
 const (
@@ -16,17 +19,32 @@ const (
 	pathMarkerEnd   = "__COVE_PATH_END__"
 )
 
-// HydrateShellPATH enriches the current process PATH with the user's login
-// shell PATH plus common CLI installation directories on macOS/Linux.
+// HydrateShellPATH enriches the current process PATH with the user's shell /
+// registry PATH plus common CLI installation directories on macOS, Linux, and
+// Windows.
 //
-// GUI apps launched from Finder/Spotlight inherit only launchd's minimal
-// `/usr/bin:/bin:/usr/sbin:/sbin`, which causes exec.LookPath to miss claude,
-// codex, agy, gh, node, and Homebrew tools unless we hydrate PATH at startup.
+// GUI apps launched from Finder/Spotlight on macOS inherit only launchd's
+// minimal `/usr/bin:/bin:/usr/sbin:/sbin`, while Explorer-launched apps on
+// Windows can inherit a stale PATH or miss user-level npm/pnpm/scoop/local
+// shims unless we hydrate PATH (and PATHEXT on Windows) at startup.
 func HydrateShellPATH() {
+	home, _ := os.UserHomeDir()
 	if runtime.GOOS == "windows" {
+		if pathext := mergeWindowsPATHEXT(os.Getenv("PATHEXT")); pathext != "" && pathext != os.Getenv("PATHEXT") {
+			_ = os.Setenv("PATHEXT", pathext)
+		}
+		merged := mergePATHList(
+			probeWindowsPATH(),
+			os.Getenv("PATH"),
+			commonWindowsCLIDirs(home, os.Getenv),
+			os.PathListSeparator,
+			true,
+		)
+		if merged != "" && merged != os.Getenv("PATH") {
+			_ = os.Setenv("PATH", merged)
+		}
 		return
 	}
-	home, _ := os.UserHomeDir()
 	merged := hydratePATHWithProbe(home, probeLoginShellPATH)
 	if merged != "" && merged != os.Getenv("PATH") {
 		_ = os.Setenv("PATH", merged)
@@ -52,34 +70,212 @@ func commonCLIDirs(home string) []string {
 			filepath.Join(home, ".volta", "bin"),
 			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".npm-packages", "bin"),
+			filepath.Join(home, ".npm", "bin"),
+			filepath.Join(home, ".yarn", "bin"),
+			filepath.Join(home, ".config", "yarn", "global", "node_modules", ".bin"),
 			filepath.Join(home, "Library", "pnpm"),
 			filepath.Join(home, ".local", "share", "pnpm"),
+			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".nvm", "current", "bin"),
+			filepath.Join(home, ".nix-profile", "bin"),
 			filepath.Join(home, ".cargo", "bin"),
 			filepath.Join(home, "go", "bin"),
 			filepath.Join(home, ".asdf", "shims"),
 			filepath.Join(home, ".mise", "shims"),
 		)
+		dirs = append(dirs, nvmNodeBinDirs(home)...)
 	}
 	dirs = append(dirs,
 		"/opt/homebrew/bin",
 		"/opt/homebrew/sbin",
+		"/home/linuxbrew/.linuxbrew/bin",
+		"/home/linuxbrew/.linuxbrew/sbin",
 		"/usr/local/bin",
 		"/usr/local/sbin",
+		"/snap/bin",
+		"/nix/var/nix/profiles/default/bin",
 	)
 	if runtime.GOOS == "darwin" {
 		dirs = append(dirs, "/Applications/Antigravity.app/Contents/Resources/app/bin")
+	} else if runtime.GOOS == "linux" {
+		dirs = append(dirs, "/opt/antigravity/resources/app/bin")
 	}
 	return dirs
+}
+
+// nvmNodeBinDirs discovers installed ~/.nvm/versions/node/<ver>/bin folders
+// newest-first so npm-installed CLIs (claude, codex) are still detected when a
+// GUI launcher on Linux/macOS doesn't run nvm's shell init hook.
+func nvmNodeBinDirs(home string) []string {
+	root := filepath.Join(home, ".nvm", "versions", "node")
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() {
+			names = append(names, ent.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, filepath.Join(root, name, "bin"))
+	}
+	return out
+}
+
+func commonWindowsCLIDirs(home string, getenv func(string) string) []string {
+	var dirs []string
+	addJoin := func(base string, elems ...string) {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			return
+		}
+		parts := append([]string{base}, elems...)
+		dirs = append(dirs, strings.Join(parts, `\`))
+	}
+	if home != "" {
+		addJoin(home, ".local", "bin")
+		addJoin(home, ".antigravity", "antigravity", "bin")
+		addJoin(home, ".codex", "packages", "standalone", "current", "bin")
+		addJoin(home, "bin")
+		addJoin(home, ".bun", "bin")
+		addJoin(home, ".volta", "bin")
+		addJoin(home, ".pnpm")
+		addJoin(home, "scoop", "shims")
+		addJoin(home, ".cargo", "bin")
+		addJoin(home, "go", "bin")
+		addJoin(home, ".mise", "shims")
+	}
+	if getenv != nil {
+		if appData := getenv("APPDATA"); appData != "" {
+			addJoin(appData, "npm")
+			addJoin(appData, "pnpm")
+		}
+		if localAppData := getenv("LOCALAPPDATA"); localAppData != "" {
+			addJoin(localAppData, "npm")
+			addJoin(localAppData, "pnpm")
+			addJoin(localAppData, "Yarn", "bin")
+			addJoin(localAppData, "Volta", "bin")
+			addJoin(localAppData, "Programs", "Antigravity", "bin")
+			addJoin(localAppData, "Programs", "Antigravity", "resources", "app", "bin")
+			addJoin(localAppData, "Programs", "claude")
+			addJoin(localAppData, "AnthropicClaude")
+		}
+		if nvmSymlink := strings.TrimSpace(getenv("NVM_SYMLINK")); nvmSymlink != "" {
+			dirs = append(dirs, nvmSymlink)
+		}
+		if nvmHome := strings.TrimSpace(getenv("NVM_HOME")); nvmHome != "" {
+			dirs = append(dirs, nvmHome)
+		}
+		if progData := getenv("ProgramData"); progData != "" {
+			addJoin(progData, "chocolatey", "bin")
+		}
+		if progFiles := getenv("ProgramFiles"); progFiles != "" {
+			addJoin(progFiles, "nodejs")
+			addJoin(progFiles, "Git", "cmd")
+			addJoin(progFiles, "Git", "usr", "bin")
+		}
+	}
+	return dirs
+}
+
+func mergeWindowsPATHEXT(current string) string {
+	required := []string{".COM", ".EXE", ".BAT", ".CMD"}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(ext string) {
+		ext = strings.TrimSpace(ext)
+		if ext == "" {
+			return
+		}
+		if !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		key := strings.ToUpper(ext)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	for _, ext := range strings.Split(current, ";") {
+		add(ext)
+	}
+	for _, ext := range required {
+		add(ext)
+	}
+	return strings.Join(out, ";")
+}
+
+func probeWindowsPATH() string {
+	// Read fresh User + Machine registry PATH combined with the PowerShell
+	// session PATH (which also captures profile-managed toolchains like fnm/mise).
+	script := `$u = [Environment]::GetEnvironmentVariable('Path','User'); ` +
+		`$m = [Environment]::GetEnvironmentVariable('Path','Machine'); ` +
+		`$p = ($env:Path, $u, $m | Where-Object { $_ }) -join ';'; ` +
+		`[Console]::Out.Write('` + pathMarkerBegin + `' + $p + '` + pathMarkerEnd + `')`
+
+	shells := []string{"pwsh.exe", "powershell.exe"}
+	for _, sh := range shells {
+		bin, err := exec.LookPath(sh)
+		if err != nil {
+			continue
+		}
+		// Try with profile first to pick up fnm/nvm/custom profile PATH additions,
+		// then fall back to -NoProfile in case a user profile is slow or broken.
+		if p := runWindowsPSProbe(bin, false, script, 2500*time.Millisecond); p != "" {
+			return p
+		}
+		if p := runWindowsPSProbe(bin, true, script, 1500*time.Millisecond); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func runWindowsPSProbe(shellBin string, noProfile bool, script string, timeout time.Duration) string {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args := []string{"-NoLogo", "-NonInteractive"}
+	if noProfile {
+		args = append(args, "-NoProfile")
+	}
+	args = append(args, "-Command", script)
+	cmd := exec.CommandContext(ctx, shellBin, args...)
+	cmd.Stdin = bytes.NewReader(nil)
+	process.HideConsoleWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil && len(out) == 0 {
+		return ""
+	}
+	return extractMarkedPATH(string(out))
+}
+
+func defaultPOSIXShell(goos string, exists func(string) bool) string {
+	if goos == "darwin" {
+		return "/bin/zsh"
+	}
+	// On Linux (.desktop / Wayland / systemd user sessions), $SHELL can be empty
+	// and /bin/sh is often dash (which does not read ~/.bashrc or ~/.zshrc).
+	for _, candidate := range []string{"/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh"} {
+		if exists != nil && exists(candidate) {
+			return candidate
+		}
+	}
+	return "/bin/sh"
 }
 
 func probeLoginShellPATH() string {
 	shell := strings.TrimSpace(os.Getenv("SHELL"))
 	if shell == "" {
-		if runtime.GOOS == "darwin" {
-			shell = "/bin/zsh"
-		} else {
-			shell = "/bin/sh"
-		}
+		shell = defaultPOSIXShell(runtime.GOOS, func(p string) bool {
+			fi, err := os.Stat(p)
+			return err == nil && !fi.IsDir()
+		})
 	}
 	// Try interactive login shell first because macOS users commonly export
 	// PATH additions (nvm, brew shellenv, ~/.local/bin) in ~/.zshrc or ~/.bashrc.
@@ -110,6 +306,7 @@ func runShellPATHProbe(shell string, interactive bool, timeout time.Duration) st
 	cmd := exec.CommandContext(ctx, shell, shellProbeArgs(shell, interactive)...)
 	// Detached EOF stdin prevents interactive prompts in user rc files from hanging.
 	cmd.Stdin = bytes.NewReader(nil)
+	process.HideConsoleWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
 		return ""
@@ -131,11 +328,23 @@ func extractMarkedPATH(out string) string {
 }
 
 func mergePATH(shellPATH, currentPATH string, fallbackDirs []string) string {
+	return mergePATHList(shellPATH, currentPATH, fallbackDirs, os.PathListSeparator, runtime.GOOS == "windows")
+}
+
+func mergePATHList(shellPATH, currentPATH string, fallbackDirs []string, sep rune, caseInsensitive bool) string {
+	sepStr := string(sep)
 	seen := make(map[string]bool)
 	var out []string
 	addEntry := func(dir string, mustExist bool) {
 		dir = strings.TrimSpace(dir)
-		if dir == "" || seen[dir] {
+		if dir == "" {
+			return
+		}
+		key := dir
+		if caseInsensitive {
+			key = strings.ToLower(strings.TrimRight(dir, `\/`))
+		}
+		if seen[key] {
 			return
 		}
 		if mustExist {
@@ -144,19 +353,19 @@ func mergePATH(shellPATH, currentPATH string, fallbackDirs []string) string {
 				return
 			}
 		}
-		seen[dir] = true
+		seen[key] = true
 		out = append(out, dir)
 	}
-	// Login shell entries come first so user-installed toolchains (nvm, Homebrew,
-	// ~/.local/bin) take precedence over Apple's /usr/bin shims.
-	for _, dir := range filepath.SplitList(shellPATH) {
+	// Login shell / registry entries come first so user-installed toolchains
+	// (nvm, Homebrew, ~/.local/bin, %APPDATA%\npm) win over system shims.
+	for _, dir := range strings.Split(shellPATH, sepStr) {
 		addEntry(dir, false)
 	}
-	for _, dir := range filepath.SplitList(currentPATH) {
+	for _, dir := range strings.Split(currentPATH, sepStr) {
 		addEntry(dir, false)
 	}
 	for _, dir := range fallbackDirs {
 		addEntry(dir, true)
 	}
-	return strings.Join(out, string(os.PathListSeparator))
+	return strings.Join(out, sepStr)
 }

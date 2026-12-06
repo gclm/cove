@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -21,9 +20,9 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	bin := BinaryName(req.Provider)
 	execBin := bin
 	if resolvePath {
-		p, err := exec.LookPath(bin)
+		p, err := ResolveCLI(bin)
 		if err != nil {
-			return InteractiveSpec{}, fmt.Errorf("%s CLI not found in PATH", bin)
+			return InteractiveSpec{}, err
 		}
 		execBin = p
 	}

@@ -437,6 +437,43 @@ func TestBuildCodexArgsAutoHasNoConflictingSandbox(t *testing.T) {
 	}
 }
 
+func TestBuildCodexArgsResumePreservesImagesAndPermissionMode(t *testing.T) {
+	args := buildCodexArgs(RunRequest{
+		Provider:  ProviderCodex,
+		SessionID: "sess-123",
+		Model:     "gpt-5.4",
+		Effort:    "high",
+		Mode:      ModeCodexReadOnly,
+		Images:    []string{"/tmp/screen1.png", "/tmp/screen2.jpg"},
+		Prompt:    "check screenshots",
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"exec resume",
+		"-i /tmp/screen1.png",
+		"-i /tmp/screen2.jpg",
+		`-c sandbox_mode="read-only"`,
+		"sess-123 check screenshots",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in resume args %v", want, args)
+		}
+	}
+	if strings.Contains(joined, " -s ") || strings.Contains(joined, "--approve-for-me") {
+		t.Fatalf("codex exec resume must not emit unsupported -s or --approve-for-me flags: %v", args)
+	}
+
+	bypassArgs := buildCodexArgs(RunRequest{
+		Provider:  ProviderCodex,
+		SessionID: "sess-456",
+		Mode:      ModeCodexBypass,
+		Prompt:    "deploy",
+	})
+	if !strings.Contains(strings.Join(bypassArgs, " "), "--dangerously-bypass-approvals-and-sandbox") {
+		t.Fatalf("expected bypass flag in resume args: %v", bypassArgs)
+	}
+}
+
 func TestBuildAntigravityArgsAttachesPromptToPrintFlag(t *testing.T) {
 	args := buildAntigravityArgs(RunRequest{
 		Provider:  ProviderAntigravity,

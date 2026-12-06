@@ -103,3 +103,95 @@ func TestShellProbeArgsSupportsPOSIXAndFish(t *testing.T) {
 		t.Fatalf("expected fish PATH join command, got %q", argsFish[2])
 	}
 }
+
+func TestCommonWindowsCLIDirsIncludesStandardToolchains(t *testing.T) {
+	envMap := map[string]string{
+		"APPDATA":      `C:\Users\demo\AppData\Roaming`,
+		"LOCALAPPDATA": `C:\Users\demo\AppData\Local`,
+		"ProgramFiles": `C:\Program Files`,
+		"ProgramData":  `C:\ProgramData`,
+		"NVM_SYMLINK":  `C:\nvm4w\nodejs`,
+	}
+	dirs := commonWindowsCLIDirs(`C:\Users\demo`, func(k string) string { return envMap[k] })
+	joined := strings.Join(dirs, "|")
+	for _, want := range []string{
+		`.local`,
+		`AppData\Roaming`,
+		`npm`,
+		`pnpm`,
+		`scoop`,
+		`Antigravity`,
+		`C:\nvm4w\nodejs`,
+		`nodejs`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected Windows fallback dirs to include %q, got %v", want, dirs)
+		}
+	}
+}
+
+func TestMergePATHListCaseInsensitiveDedup(t *testing.T) {
+	tmp := t.TempDir()
+	extra := filepath.Join(tmp, "extra-bin")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	merged := mergePATHList(
+		`C:\Users\Demo\AppData\Roaming\npm;C:\Windows\System32`,
+		`c:\windows\system32;C:\Program Files\nodejs`,
+		[]string{extra, `c:\users\demo\appdata\roaming\npm`},
+		';',
+		true,
+	)
+	parts := strings.Split(merged, ";")
+	want := []string{
+		`C:\Users\Demo\AppData\Roaming\npm`,
+		`C:\Windows\System32`,
+		`C:\Program Files\nodejs`,
+		extra,
+	}
+	if len(parts) != len(want) {
+		t.Fatalf("mergePATHList() = %v, want %v", parts, want)
+	}
+	for i := range want {
+		if parts[i] != want[i] {
+			t.Fatalf("part[%d] = %q, want %q", i, parts[i], want[i])
+		}
+	}
+}
+
+func TestEnsureWindowsPATHEXTAddsMissingExecutableExts(t *testing.T) {
+	got := mergeWindowsPATHEXT(".EXE;.JS")
+	for _, ext := range []string{".EXE", ".JS", ".CMD", ".BAT", ".COM"} {
+		if !strings.Contains(strings.ToUpper(got), ext) {
+			t.Fatalf("expected %q in PATHEXT %q", ext, got)
+		}
+	}
+	if mergeWindowsPATHEXT("") == "" {
+		t.Fatalf("expected default PATHEXT when empty")
+	}
+}
+
+func TestLinuxDefaultShellAndNVMFallbackDiscovery(t *testing.T) {
+	got := defaultPOSIXShell("linux", func(p string) bool { return p == "/usr/bin/bash" })
+	if got != "/usr/bin/bash" {
+		t.Fatalf("defaultPOSIXShell(linux) = %q, want /usr/bin/bash", got)
+	}
+	gotFallback := defaultPOSIXShell("linux", func(string) bool { return false })
+	if gotFallback != "/bin/sh" {
+		t.Fatalf("defaultPOSIXShell(linux fallback) = %q, want /bin/sh", gotFallback)
+	}
+
+	fakeHome := t.TempDir()
+	nvmBin := filepath.Join(fakeHome, ".nvm", "versions", "node", "v22.14.0", "bin")
+	if err := os.MkdirAll(nvmBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirs := commonCLIDirs(fakeHome)
+	joined := strings.Join(dirs, "|")
+	for _, want := range []string{nvmBin, "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected commonCLIDirs to include %q, got %v", want, dirs)
+		}
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -204,13 +206,30 @@ func BinaryName(p Provider) string {
 	}
 }
 
+// ResolveCLI locates a local CLI binary on PATH. On Windows, if exec.LookPath
+// misses due to a customized PATHEXT, it also checks explicit .exe/.cmd/.bat
+// suffixes so npm/pnpm shims and standalone binaries are consistently found.
+func ResolveCLI(bin string) (string, error) {
+	if p, err := exec.LookPath(bin); err == nil && p != "" {
+		return p, nil
+	}
+	if runtime.GOOS == "windows" && filepath.Ext(bin) == "" {
+		for _, ext := range []string{".exe", ".cmd", ".bat"} {
+			if p, err := exec.LookPath(bin + ext); err == nil && p != "" {
+				return p, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%s CLI not found in PATH", bin)
+}
+
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
 	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
-		path, err := exec.LookPath(bin)
+		path, err := ResolveCLI(bin)
 		out[p] = CLIStatus{
 			Provider:  p,
 			Binary:    bin,
@@ -234,9 +253,9 @@ func NewExecRunner() *ExecRunner {
 // the process exits or handle.Cancel() is invoked.
 func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Event)) (*RunHandle, error) {
 	bin := BinaryName(req.Provider)
-	binPath, err := exec.LookPath(bin)
+	binPath, err := ResolveCLI(bin)
 	if err != nil {
-		return nil, fmt.Errorf("%s CLI not found in PATH", bin)
+		return nil, err
 	}
 
 	if req.Provider == ProviderAntigravity {

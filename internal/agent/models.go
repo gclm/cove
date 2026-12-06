@@ -227,7 +227,7 @@ func ParseCodexModelsCache(raw []byte) ([]ModelChoice, error) {
 // FetchAntigravityModels queries `agy models` to discover live models and
 // groups effort variants into clean families with Thinking effort submenus.
 func FetchAntigravityModels(ctx context.Context) ([]ModelChoice, error) {
-	bin, err := exec.LookPath("agy")
+	bin, err := ResolveCLI("agy")
 	if err != nil {
 		return nil, err
 	}

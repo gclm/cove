@@ -304,16 +304,26 @@ func startAntigravityACPWithArgs(
 		defer stopWatch()
 
 		var (
-			stderrLines []string
-			stderrMu    sync.Mutex
-			toolsMu     sync.Mutex
-			tools       = map[string]*acpToolTracker{}
-			ioWG        sync.WaitGroup
+			stderrLines   []string
+			stderrMu      sync.Mutex
+			toolsMu       sync.Mutex
+			tools         = map[string]*acpToolTracker{}
+			emittedImages = map[string]bool{}
+			ioWG          sync.WaitGroup
 		)
 
 		emit := func(ev Event) {
 			if onEvent != nil {
 				onEvent(ev)
+			}
+		}
+		emitImages := func(paths []string) {
+			for _, p := range paths {
+				if p == "" || emittedImages[p] {
+					continue
+				}
+				emittedImages[p] = true
+				emit(Event{Kind: EventText, Text: markdownImageBlock(p)})
 			}
 		}
 
@@ -341,6 +351,7 @@ func startAntigravityACPWithArgs(
 				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
 					emit(Event{Kind: EventText, Text: txt})
 				}
+				emitImages(extractContentImages(upd.Content))
 
 			case "plan":
 				if len(upd.Entries) > 0 {
@@ -488,6 +499,8 @@ func startAntigravityACPWithArgs(
 						ToolExitCode: exitCode,
 						ToolError:    failed,
 					})
+					emitImages(extractContentImages(upd.Content))
+					emitImages(extractContentImages(upd.RawOutput))
 				} else if partial := extractACPToolOutput(upd.Content, upd.RawOutput); partial != "" {
 					emit(Event{
 						Kind:        EventToolUpdate,

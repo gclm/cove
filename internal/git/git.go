@@ -522,6 +522,12 @@ func CommitAndPush(ctx context.Context, worktreePath, branch, message string) (s
 
 // OpenInEditor opens path in VS Code (0), Cursor (1), or Zed (2).
 func OpenInEditor(editorIdx int, path string) error {
+	return OpenFileInEditor(editorIdx, path, 0, 0)
+}
+
+// OpenFileInEditor opens path in VS Code (0), Cursor (1), or Zed (2), jumping
+// directly to line/col when line > 0.
+func OpenFileInEditor(editorIdx int, path string, line, col int) error {
 	target := expandHome(path)
 	var cli, appName string
 	switch editorIdx {
@@ -532,10 +538,33 @@ func OpenInEditor(editorIdx int, path string) error {
 	default:
 		cli, appName = "code", "Visual Studio Code"
 	}
+	var args []string
+	if line > 0 {
+		loc := fmt.Sprintf("%s:%d", target, line)
+		if col > 0 {
+			loc = fmt.Sprintf("%s:%d:%d", target, line, col)
+		}
+		if editorIdx == 2 {
+			args = []string{loc}
+		} else {
+			args = []string{"--goto", loc}
+		}
+	} else {
+		args = []string{target}
+	}
 	if bin, err := exec.LookPath(cli); err == nil {
-		cmd := exec.Command(bin, target)
+		cmd := exec.Command(bin, args...)
 		process.HideConsoleWindow(cmd)
 		return cmd.Start()
+	}
+	if runtime.GOOS == "windows" {
+		for _, ext := range []string{".cmd", ".exe"} {
+			if bin, err := exec.LookPath(cli + ext); err == nil {
+				cmd := exec.Command(bin, args...)
+				process.HideConsoleWindow(cmd)
+				return cmd.Start()
+			}
+		}
 	}
 	if runtime.GOOS == "darwin" {
 		return exec.Command("open", "-a", appName, target).Start()

@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"cove/internal/components"
+	"cove/internal/git"
 	"cove/internal/process"
 
 	"github.com/egoist/mygo/ui"
@@ -35,6 +37,10 @@ var (
 	reBacktickSpan = regexp.MustCompile("`([^`\n]+)`")
 	// Matches bare file:// URLs outside Markdown link parens.
 	reBareFileURL = regexp.MustCompile(`file://[^\s)>"'` + "`" + `]+`)
+	// Matches #L12, #L12-L34, or #L12:5 line/column fragments.
+	reHashLineFrag = regexp.MustCompile(`^L?(\d+)(?::(\d+))?(?:-L?\d+(?::\d+)?)?$`)
+	// Matches trailing :12 or :12:5 line/column suffixes on file paths.
+	reColonLineSuffix = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+))?$`)
 )
 
 type cachedImage struct {
@@ -80,19 +86,30 @@ func cleanMarkdownDest(raw string) string {
 // worktree-relative path into a clean OS filesystem path. Returns "" for web
 // URLs, data URIs, anchors, or empty inputs.
 func resolveLocalFilePath(rawURL, worktreePath string) string {
+	p, _, _ := parseLocalFileRef(rawURL, worktreePath)
+	return p
+}
+
+// parseLocalFileRef resolves a local file reference and extracts optional line
+// and column numbers from either `#L10-L20` fragments or `:10:5` suffixes.
+func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 	s := cleanMarkdownDest(rawURL)
 	if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "data:") {
-		return ""
+		return "", 0, 0
 	}
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
-		return ""
+		return "", 0, 0
 	}
-	var path string
+
+	var (
+		path      string
+		line, col int
+	)
 	if strings.HasPrefix(lower, "file://") {
 		u, err := url.Parse(s)
 		if err != nil {
-			return ""
+			return "", 0, 0
 		}
 		unescaped, err := url.PathUnescape(u.Path)
 		if err != nil {
@@ -106,17 +123,111 @@ func resolveLocalFilePath(rawURL, worktreePath string) string {
 			unescaped = unescaped[1:]
 		}
 		path = filepath.FromSlash(unescaped)
+		if u.Fragment != "" {
+			line, col = parseLineFragment(u.Fragment)
+		}
 	} else {
-		path = expandHome(s)
-		// Strip optional :line or :line:col suffix on plain file references.
-		if !filepath.IsAbs(path) && worktreePath != "" {
-			path = filepath.Join(expandHome(worktreePath), filepath.FromSlash(path))
+		raw := s
+		if hashIdx := strings.IndexByte(raw, '#'); hashIdx > 0 {
+			line, col = parseLineFragment(raw[hashIdx+1:])
+			raw = raw[:hashIdx]
+		}
+		path = expandHome(raw)
+	}
+
+	if line == 0 {
+		if stripped, l, c := splitColonLineSuffix(path); stripped != "" && l > 0 {
+			path, line, col = stripped, l, c
 		}
 	}
 	if path == "" {
-		return ""
+		return "", 0, 0
 	}
-	return filepath.Clean(path)
+	if !filepath.IsAbs(path) && worktreePath != "" {
+		path = filepath.Join(expandHome(worktreePath), filepath.FromSlash(path))
+	}
+	return filepath.Clean(path), line, col
+}
+
+func parseLineFragment(frag string) (int, int) {
+	m := reHashLineFrag.FindStringSubmatch(strings.TrimSpace(frag))
+	if m == nil {
+		return 0, 0
+	}
+	line, _ := strconv.Atoi(m[1])
+	var col int
+	if m[2] != "" {
+		col, _ = strconv.Atoi(m[2])
+	}
+	return line, col
+}
+
+func splitColonLineSuffix(p string) (string, int, int) {
+	m := reColonLineSuffix.FindStringSubmatch(p)
+	if m == nil || m[1] == "" {
+		return "", 0, 0
+	}
+	// Avoid misinterpreting a bare Windows drive prefix like "C:" as a line suffix.
+	if len(m[1]) == 1 && ((m[1][0] >= 'A' && m[1][0] <= 'Z') || (m[1][0] >= 'a' && m[1][0] <= 'z')) {
+		return "", 0, 0
+	}
+	line, _ := strconv.Atoi(m[2])
+	var col int
+	if m[3] != "" {
+		col, _ = strconv.Atoi(m[3])
+	}
+	return m[1], line, col
+}
+
+func isEditableCodeExt(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".java", ".kt", ".swift",
+		".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".sh", ".bash", ".zsh", ".fish", ".ps1",
+		".md", ".mdx", ".txt", ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".env", ".xml",
+		".css", ".scss", ".less", ".html", ".htm", ".sql", ".graphql", ".proto", ".dockerfile", ".vue", ".svelte":
+		return true
+	}
+	base := strings.ToLower(filepath.Base(p))
+	switch base {
+	case "makefile", "dockerfile", "justfile", "gemfile", "rakefile", "procfile":
+		return true
+	}
+	return false
+}
+
+// resolveCodeLink implements markdown.Options.CodeLink so inline code spans
+// like `internal/ui/chat.go:120` become clickable links that jump to the
+// user's configured IDE (or open the Lightbox for local images).
+func (a *App) resolveCodeLink(code string) (string, bool) {
+	s := strings.TrimSpace(code)
+	if s == "" || len(s) > 260 || strings.ContainsAny(s, " \t\r\n") {
+		return "", false
+	}
+	var worktree string
+	if th := a.activeThread(); th != nil {
+		worktree = th.WorktreePath
+	}
+	path, line, col := parseLocalFileRef(s, worktree)
+	if path == "" {
+		return "", false
+	}
+	hasSep := strings.ContainsAny(s, `/\`)
+	if !hasSep && !isEditableCodeExt(path) && !isSupportedImageExt(path) {
+		return "", false
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return "", false
+	}
+	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	if line > 0 {
+		if col > 0 {
+			u += fmt.Sprintf("#L%d:%d", line, col)
+		} else {
+			u += fmt.Sprintf("#L%d", line)
+		}
+	}
+	return u, true
 }
 
 func existingLocalImagePath(rawURL, worktreePath string) string {
@@ -262,8 +373,9 @@ func decodeLocalImageFile(path string) (ui.ImageSource, error) {
 }
 
 // openMarkdownLink handles clicks on Markdown links inside assistant messages.
-// Local image links open in Cove's in-app Lightbox; other local files open in
-// the OS default application; web links open in the default browser.
+// Local image links open in Cove's in-app Lightbox; code files (and links with
+// line numbers) open in the user's configured IDE at the target line; other
+// local files open in the OS default application; web links open in the browser.
 func (a *App) openMarkdownLink(rawURL string) {
 	s := cleanMarkdownDest(rawURL)
 	if s == "" {
@@ -273,12 +385,22 @@ func (a *App) openMarkdownLink(rawURL string) {
 	if th := a.activeThread(); th != nil {
 		worktree = th.WorktreePath
 	}
-	if imgPath := existingLocalImagePath(s, worktree); imgPath != "" {
-		a.LightboxImagePath = imgPath
-		return
-	}
-	if localPath := resolveLocalFilePath(s, worktree); localPath != "" {
-		if _, err := os.Stat(localPath); err == nil {
+	localPath, line, col := parseLocalFileRef(s, worktree)
+	if localPath != "" {
+		if st, err := os.Stat(localPath); err == nil {
+			if !st.IsDir() && isSupportedImageExt(localPath) && st.Size() > 0 && st.Size() <= maxLocalImageBytes {
+				a.LightboxImagePath = localPath
+				return
+			}
+			if !st.IsDir() && (line > 0 || isEditableCodeExt(localPath)) {
+				if a.openEditorFileFunc != nil {
+					a.openEditorFileFunc(a.ExternalEditor, localPath, line, col)
+					return
+				}
+				if err := git.OpenFileInEditor(a.ExternalEditor, localPath, line, col); err == nil {
+					return
+				}
+			}
 			a.openExternalURL(localPath)
 			return
 		}
