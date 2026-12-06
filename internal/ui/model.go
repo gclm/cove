@@ -259,6 +259,7 @@ type Thread struct {
 	AgentTermErr     string
 	RunHandle        *agent.RunHandle
 	runningMessage   *Message
+	savedMsgFP       string // Last persisted message fingerprint to skip unchanged per-thread disk writes
 }
 
 func (t *Thread) diffStats() (added, deleted int) {

@@ -1,6 +1,8 @@
 package coveui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"slices"
@@ -137,6 +139,10 @@ type App struct {
 	copiedUntil    map[string]time.Time // Key -> expiry for Arc UI inline Copy -> ✓ Copied morph
 	confirmUntil   map[string]time.Time // Key -> expiry for Arc UI 2-step Confirm morph
 	testMu         sync.Mutex
+	persistOnce    sync.Once
+	persistMu      sync.Mutex
+	persistWG      sync.WaitGroup
+	persistCh      chan func()
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
@@ -405,7 +411,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				repairedIDs = true
 			}
 			seenThreadIDs[thID] = true
-			a.Threads = append(a.Threads, &Thread{
+			th := &Thread{
 				ID:           thID,
 				RepoID:       st.RepoID,
 				Title:        st.Title,
@@ -421,7 +427,17 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Status:       StatusReady,
 				IsDemo:       false,
 				Messages:     restoredMsgs,
-			})
+			}
+			if len(restoredMsgs) > 0 {
+				if config.HasThreadMessagesFile(path, thID) {
+					th.savedMsgFP = threadMessagesFingerprint(th)
+				} else {
+					// Legacy monolithic preferences.json still held inline messages;
+					// trigger a one-time split migration into threads/<id>.json.
+					repairedIDs = true
+				}
+			}
+			a.Threads = append(a.Threads, th)
 		}
 		if repairedIDs {
 			a.savePreferences()
@@ -458,7 +474,172 @@ func modelLabelFor(p Provider) string {
 	return "Claude Code"
 }
 
+func (a *App) enqueuePersist(fn func()) {
+	if a.Win == nil {
+		fn()
+		return
+	}
+	a.persistOnce.Do(func() {
+		a.persistCh = make(chan func(), 64)
+		go func() {
+			for job := range a.persistCh {
+				job()
+			}
+		}()
+	})
+	a.persistWG.Add(1)
+	wrapped := func() {
+		defer a.persistWG.Done()
+		// Serialize disk writes even if the fallback goroutine runs when the
+		// channel is temporarily full, so an older snapshot cannot overwrite a newer one.
+		a.persistMu.Lock()
+		defer a.persistMu.Unlock()
+		fn()
+	}
+	select {
+	case a.persistCh <- wrapped:
+	default:
+		go wrapped()
+	}
+}
+
+func buildSavedMessages(th *Thread) []config.SavedMessage {
+	if th == nil || len(th.Messages) == 0 {
+		return nil
+	}
+	// Keep up to the most recent 60 messages per thread to bound per-thread file size.
+	start := 0
+	if len(th.Messages) > 60 {
+		start = len(th.Messages) - 60
+	}
+	savedMsgs := make([]config.SavedMessage, 0, len(th.Messages)-start)
+	for _, m := range th.Messages[start:] {
+		sm := config.SavedMessage{
+			ID:           m.ID,
+			IsUser:       m.IsUser,
+			Text:         m.Text,
+			WorkDuration: m.WorkDuration,
+			Usage:        (*config.SavedUsage)(m.Usage),
+			CreatedPR:    (*config.SavedPRBadge)(m.CreatedPR),
+		}
+		if m.InlineDiff != nil {
+			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
+				sm.ChangedFiles = append(sm.ChangedFiles, config.SavedChangedFile{
+					Name:       f.Name,
+					Path:       f.Path,
+					ChangeKind: f.ChangeKind,
+					Added:      f.Added,
+					Deleted:    f.Deleted,
+				})
+			}
+		}
+		for _, step := range m.PlanSteps {
+			sm.Plan = append(sm.Plan, config.SavedPlanStep(step))
+		}
+		for _, ap := range m.Approvals {
+			var decision string
+			switch ap.State {
+			case ApprovalApproved:
+				decision = "approved"
+			case ApprovalDenied:
+				decision = "denied"
+			case ApprovalCancelled:
+				decision = "cancelled"
+			default:
+				continue
+			}
+			sm.Approvals = append(sm.Approvals, config.SavedApproval{
+				ToolID: ap.ToolID, Headline: ap.Headline, Decision: decision,
+			})
+		}
+		if m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
+			sm.ReasoningDuration = m.Reasoning.Duration
+			sm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
+		}
+		if m.Tools != nil && len(m.Tools.Items) > 0 {
+			for _, it := range m.Tools.Items {
+				sm.Tools = append(sm.Tools, config.SavedToolItem{
+					ID:       it.ID,
+					ParentID: it.ParentID,
+					Kind:     it.Kind,
+					Failed:   it.Failed,
+					Approval: it.Approval,
+					Label:    it.Label,
+					Meta:     it.Meta,
+					Detail:   truncateRunes(it.Detail, 6000),
+					ExitCode: it.ExitCode,
+				})
+			}
+		}
+		savedMsgs = append(savedMsgs, sm)
+	}
+	return savedMsgs
+}
+
+func threadMessagesFingerprint(th *Thread) string {
+	if th == nil || len(th.Messages) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	writeSep := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	start := 0
+	if len(th.Messages) > 60 {
+		start = len(th.Messages) - 60
+	}
+	for _, m := range th.Messages[start:] {
+		writeSep(m.ID)
+		if m.IsUser {
+			writeSep("u")
+		} else {
+			writeSep("a")
+		}
+		writeSep(m.Text)
+		writeSep(m.WorkDuration)
+		if m.Usage != nil {
+			writeSep(fmt.Sprintf("%d:%d:%d:%d:%d:%.6f",
+				m.Usage.InputTokens, m.Usage.OutputTokens, m.Usage.CachedTokens, m.Usage.ThinkingTokens, m.Usage.TotalTokens, m.Usage.CostUSD))
+		}
+		if m.CreatedPR != nil {
+			writeSep(m.CreatedPR.Repo + "#" + m.CreatedPR.Number + ":" + m.CreatedPR.Title + ":" + m.CreatedPR.URL)
+		}
+		if m.InlineDiff != nil {
+			for _, f := range inlineDiffFiles(th, m.InlineDiff) {
+				writeSep(fmt.Sprintf("cf:%s:%s:%d:%d", f.Path, f.ChangeKind, f.Added, f.Deleted))
+			}
+		}
+		for _, step := range m.PlanSteps {
+			writeSep("pl:" + step.Title + ":" + step.Status)
+		}
+		for _, ap := range m.Approvals {
+			writeSep(fmt.Sprintf("ap:%s:%s:%d", ap.ToolID, ap.Headline, ap.State))
+		}
+		if m.Reasoning != nil {
+			writeSep(m.Reasoning.Duration)
+			for _, st := range m.Reasoning.Steps {
+				writeSep(st)
+			}
+		}
+		if m.Tools != nil {
+			for _, it := range m.Tools.Items {
+				code := ""
+				if it.ExitCode != nil {
+					code = strconv.Itoa(*it.ExitCode)
+				}
+				writeSep(fmt.Sprintf("tc:%s:%s:%s:%t:%s:%s:%s:%s:%s",
+					it.ID, it.ParentID, it.Kind, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (a *App) savePreferences() {
+	if a.PrefsPath == "" {
+		return
+	}
 	var enabled []string
 	for _, m := range availableModels {
 		if a.EnabledAgents[m.Provider] {
@@ -477,76 +658,28 @@ func (a *App) savePreferences() {
 			BaseBranch: r.BaseBranch,
 		})
 	}
-	var savedThreads []config.SavedThread
+
+	type dirtyThreadWrite struct {
+		id   string
+		msgs []config.SavedMessage
+	}
+	var (
+		savedThreads []config.SavedThread
+		dirtyWrites  []dirtyThreadWrite
+		activeIDs    = make(map[string]bool, len(a.Threads))
+	)
 	for _, th := range a.Threads {
 		if th.IsDemo {
 			continue
 		}
-		var savedMsgs []config.SavedMessage
-		// Keep up to the most recent 60 messages per thread to bound preferences.json size.
-		start := 0
-		if len(th.Messages) > 60 {
-			start = len(th.Messages) - 60
-		}
-		for _, m := range th.Messages[start:] {
-			sm := config.SavedMessage{
-				ID:           m.ID,
-				IsUser:       m.IsUser,
-				Text:         m.Text,
-				WorkDuration: m.WorkDuration,
-				Usage:        (*config.SavedUsage)(m.Usage),
-				CreatedPR:    (*config.SavedPRBadge)(m.CreatedPR),
-			}
-			if m.InlineDiff != nil {
-				for _, f := range inlineDiffFiles(th, m.InlineDiff) {
-					sm.ChangedFiles = append(sm.ChangedFiles, config.SavedChangedFile{
-						Name:       f.Name,
-						Path:       f.Path,
-						ChangeKind: f.ChangeKind,
-						Added:      f.Added,
-						Deleted:    f.Deleted,
-					})
-				}
-			}
-			for _, step := range m.PlanSteps {
-				sm.Plan = append(sm.Plan, config.SavedPlanStep(step))
-			}
-			for _, ap := range m.Approvals {
-				var decision string
-				switch ap.State {
-				case ApprovalApproved:
-					decision = "approved"
-				case ApprovalDenied:
-					decision = "denied"
-				case ApprovalCancelled:
-					decision = "cancelled"
-				default:
-					continue
-				}
-				sm.Approvals = append(sm.Approvals, config.SavedApproval{
-					ToolID: ap.ToolID, Headline: ap.Headline, Decision: decision,
-				})
-			}
-			if m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
-				sm.ReasoningDuration = m.Reasoning.Duration
-				sm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
-			}
-			if m.Tools != nil && len(m.Tools.Items) > 0 {
-				for _, it := range m.Tools.Items {
-					sm.Tools = append(sm.Tools, config.SavedToolItem{
-						ID:       it.ID,
-						ParentID: it.ParentID,
-						Kind:     it.Kind,
-						Failed:   it.Failed,
-						Approval: it.Approval,
-						Label:    it.Label,
-						Meta:     it.Meta,
-						Detail:   truncateRunes(it.Detail, 6000),
-						ExitCode: it.ExitCode,
-					})
-				}
-			}
-			savedMsgs = append(savedMsgs, sm)
+		activeIDs[th.ID] = true
+		fp := threadMessagesFingerprint(th)
+		if fp != th.savedMsgFP {
+			th.savedMsgFP = fp
+			dirtyWrites = append(dirtyWrites, dirtyThreadWrite{
+				id:   th.ID,
+				msgs: buildSavedMessages(th),
+			})
 		}
 		savedThreads = append(savedThreads, config.SavedThread{
 			ID:           th.ID,
@@ -561,7 +694,6 @@ func (a *App) savePreferences() {
 			ModelLabel:   th.ModelLabel,
 			SessionID:    th.SessionID,
 			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
-			Messages:     savedMsgs,
 		})
 	}
 	var defaultModels map[string]string
@@ -591,7 +723,8 @@ func (a *App) savePreferences() {
 			}
 		}
 	}
-	_ = config.Save(a.PrefsPath, config.Preferences{
+	prefsPath := a.PrefsPath
+	indexPrefs := config.Preferences{
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
 		EnabledAgents:     enabled,
@@ -615,6 +748,17 @@ func (a *App) savePreferences() {
 		HookPort:          a.HookPort,
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
+	}
+
+	a.enqueuePersist(func() {
+		// Crash-safe ordering: write dirty thread files first so legacy migration
+		// never strips inline messages from preferences.json before threads/<id>.json
+		// exists, then update the lightweight index, and prune orphans last.
+		for _, dw := range dirtyWrites {
+			_ = config.SaveThreadMessages(prefsPath, dw.id, dw.msgs)
+		}
+		_ = config.SaveIndex(prefsPath, indexPrefs)
+		_ = config.PruneOrphanThreadFiles(prefsPath, activeIDs)
 	})
 }
 
@@ -823,6 +967,8 @@ func (a *App) Close() {
 		_ = a.HookServer.Close()
 		a.HookServer = nil
 	}
+	// Drain any in-flight background persistence jobs before exit.
+	a.persistWG.Wait()
 }
 
 func (a *App) activeThread() *Thread {

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -3021,6 +3022,81 @@ func TestMessageSteerInterruptsTurnAndStopPreservesQueue(t *testing.T) {
 	}
 	close(turn3.release)
 	<-turn3.done
+}
+
+func TestSplitStorageMigratesLegacyPrefsAndCleansDeletedThreads(t *testing.T) {
+	baseDir := t.TempDir()
+	prefsPath := filepath.Join(baseDir, "cove", "preferences.json")
+	repoDir := filepath.Join(baseDir, "demo")
+	wt1 := filepath.Join(baseDir, "demo-1")
+	wt2 := filepath.Join(baseDir, "demo-2")
+	for _, d := range []string{filepath.Dir(prefsPath), repoDir, wt1, wt2} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Write a legacy monolithic preferences.json with inline messages and no threads/ directory.
+	legacyJSON := fmt.Sprintf(`{
+  "onboarded": true,
+  "enabled_agents": ["claude"],
+  "repos": [{"id":"repo-1","name":"demo/repo","path":%q,"base_branch":"main"}],
+  "threads": [
+    {"id":"th-10","repo_id":"repo-1","title":"One","branch":"feat/one","worktree_path":%q,"provider":"claude","messages":[{"id":"m-1","is_user":true,"text":"FIRST_THREAD_BODY"}]},
+    {"id":"th-20","repo_id":"repo-1","title":"Two","branch":"feat/two","worktree_path":%q,"provider":"claude","messages":[{"id":"m-2","is_user":true,"text":"SECOND_THREAD_BODY"}]}
+  ]
+}`, repoDir, wt1, wt2)
+	if err := os.WriteFile(prefsPath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("config.Load legacy: %v", err)
+	}
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.ApplyPreferences(prefsPath, loaded)
+
+	// ApplyPreferences must automatically split legacy inline messages out into threads/<id>.json.
+	if !config.HasThreadMessagesFile(prefsPath, "th-10") || !config.HasThreadMessagesFile(prefsPath, "th-20") {
+		t.Fatalf("expected legacy inline messages migrated to per-thread files")
+	}
+	indexBytes, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(indexBytes), "FIRST_THREAD_BODY") || strings.Contains(string(indexBytes), "SECOND_THREAD_BODY") {
+		t.Fatalf("expected migrated preferences.json to strip inline messages")
+	}
+
+	// Changing a global setting must not rewrite untouched thread message files.
+	th10Path := config.ThreadFilePath(prefsPath, "th-10")
+	past := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(th10Path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(th10Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.ThemeMode = 1
+	app.savePreferences()
+	afterInfo, err := os.Stat(th10Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatalf("expected untouched threads/th-10.json not rewritten on unrelated preference save")
+	}
+
+	// Deleting th-20 removes threads/th-20.json automatically while keeping threads/th-10.json intact.
+	app.deleteSessionOnly(nil, "th-20")
+	if config.HasThreadMessagesFile(prefsPath, "th-20") {
+		t.Fatalf("expected deleted session file threads/th-20.json to be removed")
+	}
+	if !config.HasThreadMessagesFile(prefsPath, "th-10") {
+		t.Fatalf("expected remaining session file threads/th-10.json preserved")
+	}
 }
 
 func savePNG(t *testing.T, path string, img image.Image) {

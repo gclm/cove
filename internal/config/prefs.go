@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // SavedRepo persists a user-registered local Git repository across launches.
@@ -154,7 +155,9 @@ func DefaultPath() (string, error) {
 }
 
 // Load reads preferences from path, falling back to DefaultPreferences when
-// the file does not exist yet.
+// the file does not exist yet. For threads whose messages are stored in
+// split per-thread files (`threads/<id>.json`), Load hydrates them transparently
+// while preserving full compatibility with legacy monolithic preference files.
 func Load(path string) (Preferences, error) {
 	def := DefaultPreferences()
 	if path == "" {
@@ -186,25 +189,211 @@ func Load(path string) (Preferences, error) {
 	if p.HookPort == "" {
 		p.HookPort = def.HookPort
 	}
+	for i := range p.Threads {
+		if len(p.Threads[i].Messages) == 0 && p.Threads[i].ID != "" {
+			if msgs, loadErr := LoadThreadMessages(path, p.Threads[i].ID); loadErr == nil && len(msgs) > 0 {
+				p.Threads[i].Messages = msgs
+			}
+		}
+	}
 	return p, nil
 }
 
-// Save writes preferences atomically via a temporary file and rename.
+// ThreadsDir returns the directory holding per-thread conversation JSON files
+// alongside prefsPath (e.g. `<configDir>/cove/threads`).
+func ThreadsDir(prefsPath string) string {
+	if strings.TrimSpace(prefsPath) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(prefsPath), "threads")
+}
+
+// ThreadFilePath returns the isolated message log path for threadID, or "" if
+// prefsPath is empty or threadID contains path separators / traversal tokens.
+func ThreadFilePath(prefsPath, threadID string) string {
+	dir := ThreadsDir(prefsPath)
+	id := strings.TrimSpace(threadID)
+	if dir == "" || id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return ""
+	}
+	return filepath.Join(dir, id+".json")
+}
+
+// HasThreadMessagesFile reports whether a split per-thread message file already
+// exists on disk for threadID.
+func HasThreadMessagesFile(prefsPath, threadID string) bool {
+	fp := ThreadFilePath(prefsPath, threadID)
+	if fp == "" {
+		return false
+	}
+	st, err := os.Stat(fp)
+	return err == nil && !st.IsDir()
+}
+
+type threadMessagesFile struct {
+	ThreadID string         `json:"thread_id"`
+	Messages []SavedMessage `json:"messages,omitempty"`
+}
+
+// LoadThreadMessages reads persisted messages for threadID from its isolated
+// file under `threads/<threadID>.json`. Missing files return (nil, nil).
+func LoadThreadMessages(prefsPath, threadID string) ([]SavedMessage, error) {
+	fp := ThreadFilePath(prefsPath, threadID)
+	if fp == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var doc threadMessagesFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Messages, nil
+}
+
+// SaveThreadMessages atomically writes one thread's message history to
+// `threads/<threadID>.json` using compact JSON so updates never rewrite
+// unrelated threads or bloat preferences.json.
+func SaveThreadMessages(prefsPath, threadID string, msgs []SavedMessage) error {
+	fp := ThreadFilePath(prefsPath, threadID)
+	if fp == "" {
+		return nil
+	}
+	if len(msgs) == 0 {
+		return DeleteThreadMessages(prefsPath, threadID)
+	}
+	data, err := json.Marshal(threadMessagesFile{
+		ThreadID: threadID,
+		Messages: msgs,
+	})
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(fp, data)
+}
+
+// DeleteThreadMessages removes the isolated message file for a deleted thread.
+func DeleteThreadMessages(prefsPath, threadID string) error {
+	fp := ThreadFilePath(prefsPath, threadID)
+	if fp == "" {
+		return nil
+	}
+	if err := os.Remove(fp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// PruneOrphanThreadFiles removes any `threads/*.json` files whose thread ID is
+// no longer present in activeIDs.
+func PruneOrphanThreadFiles(prefsPath string, activeIDs map[string]bool) error {
+	dir := ThreadsDir(prefsPath)
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if !activeIDs[id] {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+	return nil
+}
+
+// SaveIndex writes ONLY the lightweight preferences & thread metadata index to
+// path (stripping per-thread Messages so preferences.json stays a few KB).
+func SaveIndex(path string, p Preferences) error {
+	if path == "" {
+		return nil
+	}
+	idx := p
+	if len(p.Threads) > 0 {
+		idx.Threads = make([]SavedThread, len(p.Threads))
+		for i, th := range p.Threads {
+			th.Messages = nil
+			idx.Threads[i] = th
+		}
+	}
+	data, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data)
+}
+
+// Save persists preferences with split per-thread conversation files: each
+// thread's Messages are written atomically to `threads/<id>.json`, orphan
+// thread files are pruned, and `preferences.json` stores only lightweight
+// settings and thread metadata.
 func Save(path string, p Preferences) error {
 	if path == "" {
 		return nil
 	}
+	activeIDs := make(map[string]bool, len(p.Threads))
+	for _, th := range p.Threads {
+		if th.ID == "" {
+			continue
+		}
+		activeIDs[th.ID] = true
+		if len(th.Messages) > 0 {
+			if err := SaveThreadMessages(path, th.ID, th.Messages); err != nil {
+				return err
+			}
+		} else {
+			_ = DeleteThreadMessages(path, th.ID)
+		}
+	}
+	// Order matters for crash safety: persist per-thread files BEFORE rewriting
+	// preferences.json without inline messages, and prune orphans only AFTER the
+	// updated index is safely on disk.
+	if err := SaveIndex(path, p); err != nil {
+		return err
+	}
+	_ = PruneOrphanThreadFiles(path, activeIDs)
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(p, "", "  ")
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmpName := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

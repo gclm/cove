@@ -1,8 +1,11 @@
 package config
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +60,78 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	}
 	if len(loaded.Threads) != 1 || len(loaded.Threads[0].Messages) != 2 || len(loaded.Threads[0].Messages[1].Tools) != 1 {
 		t.Fatalf("expected persisted thread messages and tools, got %+v", loaded.Threads)
+	}
+}
+
+func TestSplitThreadStorageLegacyLoadAndOrphanPruning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cove", "preferences.json")
+
+	// 1. Save writes thread messages into threads/<id>.json and keeps preferences.json tiny.
+	p := Preferences{
+		Onboarded: true,
+		Threads: []SavedThread{
+			{
+				ID:       "th-a",
+				Title:    "Alpha",
+				Messages: []SavedMessage{{ID: "m-1", Text: "UNIQUE_BODY_ALPHA"}},
+			},
+			{
+				ID:       "th-b",
+				Title:    "Beta",
+				Messages: []SavedMessage{{ID: "m-2", Text: "UNIQUE_BODY_BETA"}},
+			},
+		},
+	}
+	if err := Save(path, p); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	rawIndex, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read preferences.json: %v", err)
+	}
+	if strings.Contains(string(rawIndex), "UNIQUE_BODY_ALPHA") || strings.Contains(string(rawIndex), "UNIQUE_BODY_BETA") {
+		t.Fatalf("expected preferences.json index to omit inline message bodies, got:\n%s", string(rawIndex))
+	}
+	if !HasThreadMessagesFile(path, "th-a") || !HasThreadMessagesFile(path, "th-b") {
+		t.Fatalf("expected split thread files under %s", ThreadsDir(path))
+	}
+
+	// 2. Removing th-b prunes threads/th-b.json automatically.
+	p.Threads = p.Threads[:1]
+	if err := Save(path, p); err != nil {
+		t.Fatalf("Save after delete: %v", err)
+	}
+	if HasThreadMessagesFile(path, "th-b") {
+		t.Fatalf("expected orphan threads/th-b.json to be pruned")
+	}
+
+	// 3. Legacy monolithic preferences.json (inline messages, no threads/ dir) still loads cleanly.
+	legacyPath := filepath.Join(t.TempDir(), "legacy", "preferences.json")
+	legacyDoc := Preferences{
+		Onboarded: true,
+		Threads: []SavedThread{{
+			ID:       "th-legacy",
+			Title:    "Legacy",
+			Messages: []SavedMessage{{ID: "m-leg", Text: "LEGACY_INLINE_TEXT"}},
+		}},
+	}
+	rawLegacy, _ := json.MarshalIndent(legacyDoc, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, rawLegacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedLegacy, err := Load(legacyPath)
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if len(loadedLegacy.Threads) != 1 || len(loadedLegacy.Threads[0].Messages) != 1 || loadedLegacy.Threads[0].Messages[0].Text != "LEGACY_INLINE_TEXT" {
+		t.Fatalf("expected legacy inline messages loaded cleanly, got %+v", loadedLegacy.Threads)
+	}
+
+	// 4. Reject path traversal thread IDs.
+	if fp := ThreadFilePath(path, "../escape"); fp != "" {
+		t.Fatalf("expected path traversal thread ID rejected, got %q", fp)
 	}
 }
