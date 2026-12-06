@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"cove/internal/process"
 )
 
 // EffortOption represents one selectable thinking-effort tier (or variant)
@@ -231,7 +233,9 @@ func FetchAntigravityModels(ctx context.Context) ([]ModelChoice, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(runCtx, bin, "models").Output()
+	cmd := exec.CommandContext(runCtx, bin, "models")
+	process.HideConsoleWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}

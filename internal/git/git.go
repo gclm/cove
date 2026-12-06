@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"cove/internal/process"
 )
 
 // RepoInfo describes a validated local Git repository.
@@ -531,7 +533,9 @@ func OpenInEditor(editorIdx int, path string) error {
 		cli, appName = "code", "Visual Studio Code"
 	}
 	if bin, err := exec.LookPath(cli); err == nil {
-		return exec.Command(bin, target).Start()
+		cmd := exec.Command(bin, target)
+		process.HideConsoleWindow(cmd)
+		return cmd.Start()
 	}
 	if runtime.GOOS == "darwin" {
 		return exec.Command("open", "-a", appName, target).Start()

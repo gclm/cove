@@ -18,6 +18,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/git"
 	"cove/internal/i18n"
+	"cove/internal/process"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -1304,6 +1305,7 @@ func (a *App) runFallbackShellCommand(th *Thread, cmdLine string) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", cmdLine)
 		cmd.Dir = wt
+		process.HideConsoleWindow(cmd)
 		out, err := cmd.CombinedOutput()
 		a.runOnUI(func() {
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
