@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/components"
 	"cove/internal/config"
+	"cove/internal/i18n"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -747,6 +749,66 @@ func TestLiveRuntimeStripsMockDataAndShowsEmptyState(t *testing.T) {
 	// Sim Hook button must not be shown in live desktop runtime.
 	if err := tester.Click("模拟 Hook"); err == nil {
 		t.Fatalf("expected 模拟 Hook button to be hidden in live runtime")
+	}
+}
+
+func TestEmptyWorkspaceSubtitleCentersWrappedText(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locale string
+		dark   bool
+	}{
+		{name: "light-en", locale: "en"},
+		{name: "dark-en", locale: "en", dark: true},
+		{name: "light-zh", locale: "zh-Hans"},
+		{name: "dark-zh", locale: "zh-Hans", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			app.clearDemoData()
+			tester.Frame()
+			frame := tester.Image()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-empty-"+tc.name+".png"), frame)
+			}
+			subtitle := i18n.T(tc.locale, "blank.noRepoSubtitle")
+			bounds, ok := tester.Find(subtitle)
+			if !ok {
+				t.Fatal("empty workspace subtitle was not rendered")
+			}
+
+			// Use the same fonts and geometry so fallback glyphs cannot skew an estimated center.
+			pal := components.NewPalette(tc.dark)
+			reference := func(align ui.Align) *image.RGBA {
+				ref := ui.NewTester(func(c *ui.Context) {
+					c.SetTheme(components.UITheme(pal))
+					ui.Box(c).Fill().Background(pal.Background).Font(components.UIFont).FontWeight(300).Children(func() {
+						ui.Text(c, subtitle).Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.W).
+							FontSize(12).TextColor(pal.TextMuted).TextAlign(align)
+					})
+				}, frame.Bounds().Dx(), frame.Bounds().Dy())
+				ref.SetLocale(tc.locale)
+				return ref.Image()
+			}
+			region := image.Rect(int(bounds.X), int(bounds.Y), int(bounds.X+bounds.W), int(bounds.Y+bounds.H))
+			centered, start := reference(ui.Center), reference(ui.Start)
+			matches := func(a, b *image.RGBA) bool {
+				for y := region.Min.Y; y < region.Max.Y; y++ {
+					for x := region.Min.X; x < region.Max.X; x++ {
+						if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+							return false
+						}
+					}
+				}
+				return true
+			}
+			if matches(centered, start) {
+				t.Fatal("expected visibly different centered and start-aligned subtitles")
+			}
+			if !matches(frame, centered) {
+				t.Error("subtitle does not match the centered render")
+			}
+		})
 	}
 }
 
