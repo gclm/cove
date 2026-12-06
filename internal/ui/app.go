@@ -397,6 +397,27 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 					updateToolGroupLabel(tg)
 					msg.Tools = tg
 				}
+				// Migrate persisted Codex messages that still contain raw ::browser-complete
+				// directives in their saved text into work-log status rows.
+				if !msg.IsUser && prov == ProviderCodex && strings.Contains(msg.Text, "::") {
+					if clean, dirs := agent.ExtractCodexDirectives(msg.Text); len(dirs) > 0 {
+						msg.Text = clean
+						for _, d := range dirs {
+							if d.Title == "" {
+								continue
+							}
+							if msg.Tools == nil {
+								msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: false}
+							}
+							msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+								ID:    a.nextID("st"),
+								Kind:  "status",
+								Label: d.Title,
+							})
+						}
+						updateToolGroupLabel(msg.Tools)
+					}
+				}
 				restoredMsgs = append(restoredMsgs, msg)
 			}
 			mode := agent.PermissionMode(st.ModeKey)

@@ -173,7 +173,7 @@ func nonNullJSON(raw json.RawMessage) string {
 }
 
 func newCodexParser() func(string, func(Event)) {
-	emittedText := map[string]int{}
+	textFilters := map[string]*codexTextFilter{}
 	emittedThink := map[string]int{}
 
 	emitDelta := func(itemID, full string, seen map[string]int, kind EventKind, emit func(Event)) {
@@ -190,6 +190,26 @@ func newCodexParser() func(string, func(Event)) {
 			return
 		}
 		emit(Event{Kind: kind, Text: delta})
+	}
+
+	emitAgentMessage := func(itemID, full string, final bool, emit func(Event)) {
+		if full == "" && !final {
+			return
+		}
+		f := textFilters[itemID]
+		if f == nil {
+			f = &codexTextFilter{}
+			textFilters[itemID] = f
+		}
+		f.feed(full, final, func(chunk string) {
+			if chunk != "" {
+				emit(Event{Kind: EventText, Text: chunk})
+			}
+		}, func(dir CodexDirective) {
+			if dir.Title != "" {
+				emit(Event{Kind: EventStatus, Text: dir.Title})
+			}
+		})
 	}
 
 	emitTodoPlan := func(items []codexTodoItem, emit func(Event)) {
@@ -264,7 +284,7 @@ func newCodexParser() func(string, func(Event)) {
 			case "reasoning":
 				emitDelta(ev.Item.ID, ev.Item.Text, emittedThink, EventThinking, emit)
 			case "agent_message":
-				emitDelta(ev.Item.ID, ev.Item.Text, emittedText, EventText, emit)
+				emitAgentMessage(ev.Item.ID, ev.Item.Text, false, emit)
 			}
 
 		case "item.updated":
@@ -279,7 +299,7 @@ func newCodexParser() func(string, func(Event)) {
 			case "reasoning":
 				emitDelta(ev.Item.ID, ev.Item.Text, emittedThink, EventThinking, emit)
 			case "agent_message":
-				emitDelta(ev.Item.ID, ev.Item.Text, emittedText, EventText, emit)
+				emitAgentMessage(ev.Item.ID, ev.Item.Text, false, emit)
 			case "command_execution":
 				if detail := truncateBlock(ev.Item.AggregatedOutput, 6000); detail != "" {
 					emit(Event{
@@ -311,7 +331,7 @@ func newCodexParser() func(string, func(Event)) {
 			case "reasoning":
 				emitDelta(ev.Item.ID, ev.Item.Text, emittedThink, EventThinking, emit)
 			case "agent_message":
-				emitDelta(ev.Item.ID, ev.Item.Text, emittedText, EventText, emit)
+				emitAgentMessage(ev.Item.ID, ev.Item.Text, true, emit)
 			case "todo_list":
 				emitTodoPlan(ev.Item.Items, emit)
 			case "command_execution":
@@ -387,4 +407,305 @@ func newCodexParser() func(string, func(Event)) {
 			emit(Event{Kind: EventError, Err: msg})
 		}
 	}
+}
+
+// CodexDirective represents a recognized Codex Markdown leaf directive
+// extracted from assistant prose (such as ::browser-complete{title="..."}).
+type CodexDirective struct {
+	Name  string
+	Title string
+}
+
+// ExtractCodexDirectives removes recognized Codex leaf directives outside
+// fenced code blocks from text and returns the cleaned Markdown alongside
+// the extracted directives in original order.
+func ExtractCodexDirectives(text string) (string, []CodexDirective) {
+	if !strings.Contains(text, "::") {
+		return text, nil
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	var dirs []CodexDirective
+	var filter codexTextFilter
+	filter.feed(text, true, func(chunk string) {
+		out.WriteString(chunk)
+	}, func(dir CodexDirective) {
+		dirs = append(dirs, dir)
+	})
+	if len(dirs) == 0 {
+		return text, nil
+	}
+	return out.String(), dirs
+}
+
+// codexTextFilter incrementally filters recognized Codex directives from
+// cumulative agent_message updates. Lines starting with ":", "`", or "~" are
+// buffered until a newline or item completion so partial "::browser-..." tokens
+// never flash in the UI, while ordinary prose still streams without delay.
+type codexTextFilter struct {
+	pos               int
+	midLine           bool
+	fenceChar         byte
+	fenceLen          int
+	emittedAny        bool
+	pendingSep        string
+	strippedSinceEmit bool
+}
+
+func (f *codexTextFilter) flushSep(onText func(string)) {
+	if f.pendingSep == "" {
+		f.strippedSinceEmit = false
+		return
+	}
+	if !f.strippedSinceEmit {
+		onText(f.pendingSep)
+	} else if f.emittedAny {
+		if strings.Count(f.pendingSep, "\n") >= 2 {
+			onText("\n\n")
+		} else if strings.Contains(f.pendingSep, "\n") {
+			onText("\n")
+		}
+	}
+	f.pendingSep = ""
+	f.strippedSinceEmit = false
+}
+
+func (f *codexTextFilter) feed(full string, final bool, onText func(string), onDir func(CodexDirective)) {
+	if len(full) < f.pos {
+		return
+	}
+	for f.pos < len(full) {
+		if f.midLine {
+			nl := strings.IndexByte(full[f.pos:], '\n')
+			if nl < 0 {
+				end := len(full)
+				if !final && end > f.pos && full[end-1] == '\r' {
+					end--
+				}
+				if end > f.pos {
+					onText(full[f.pos:end])
+					f.pos = end
+				}
+				break
+			}
+			endText := f.pos + nl
+			if endText > f.pos && full[endText-1] == '\r' {
+				endText--
+			}
+			if endText > f.pos {
+				onText(full[f.pos:endText])
+			}
+			f.pendingSep += full[endText : f.pos+nl+1]
+			f.pos += nl + 1
+			f.midLine = false
+			continue
+		}
+
+		nl := strings.IndexByte(full[f.pos:], '\n')
+		if nl >= 0 {
+			rawLine := full[f.pos : f.pos+nl+1]
+			content := strings.TrimRight(rawLine, "\r\n")
+			eol := rawLine[len(content):]
+			f.pos += nl + 1
+
+			if f.fenceLen == 0 && strings.TrimSpace(content) == "" {
+				f.pendingSep += rawLine
+				continue
+			}
+			if f.fenceLen == 0 {
+				if dir, ok := parseCodexDirective(content); ok {
+					f.strippedSinceEmit = true
+					onDir(dir)
+					continue
+				}
+			}
+			updateFenceState(content, &f.fenceChar, &f.fenceLen)
+			f.flushSep(onText)
+			if content != "" {
+				onText(content)
+				f.emittedAny = true
+			}
+			f.pendingSep += eol
+			continue
+		}
+
+		rem := full[f.pos:]
+		if !final {
+			trimmed := strings.TrimLeft(rem, " \t")
+			if trimmed == "" {
+				break
+			}
+			if f.fenceLen == 0 {
+				if trimmed[0] == ':' || trimmed[0] == '`' || trimmed[0] == '~' {
+					break
+				}
+			} else if trimmed[0] == f.fenceChar {
+				break
+			}
+			end := len(full)
+			if end > f.pos && full[end-1] == '\r' {
+				end--
+			}
+			if end > f.pos {
+				f.flushSep(onText)
+				onText(full[f.pos:end])
+				f.emittedAny = true
+				f.pos = end
+				f.midLine = true
+			}
+			break
+		}
+
+		f.pos = len(full)
+		content := strings.TrimRight(rem, "\r")
+		if f.fenceLen == 0 && strings.TrimSpace(content) == "" {
+			f.pendingSep += rem
+			break
+		}
+		if f.fenceLen == 0 {
+			if dir, ok := parseCodexDirective(content); ok {
+				f.strippedSinceEmit = true
+				onDir(dir)
+				break
+			}
+		}
+		f.flushSep(onText)
+		onText(rem)
+		f.emittedAny = true
+		break
+	}
+
+	if final {
+		if f.pendingSep != "" && !f.strippedSinceEmit {
+			onText(f.pendingSep)
+		}
+		f.pendingSep = ""
+	}
+}
+
+func updateFenceState(line string, fenceChar *byte, fenceLen *int) {
+	spaces := 0
+	for spaces < len(line) && spaces < 4 && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces >= 4 || spaces >= len(line) {
+		return
+	}
+	rest := line[spaces:]
+	ch := rest[0]
+	if ch != '`' && ch != '~' {
+		return
+	}
+	n := 0
+	for n < len(rest) && rest[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return
+	}
+	tail := rest[n:]
+	if *fenceLen == 0 {
+		// CommonMark forbids backticks in a backtick fence's info string.
+		if ch == '`' && strings.ContainsRune(tail, '`') {
+			return
+		}
+		*fenceChar = ch
+		*fenceLen = n
+		return
+	}
+	if ch == *fenceChar && n >= *fenceLen && strings.Trim(tail, " \t") == "" {
+		*fenceChar = 0
+		*fenceLen = 0
+	}
+}
+
+func parseCodexDirective(line string) (CodexDirective, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "::") || !strings.HasSuffix(trimmed, "}") {
+		return CodexDirective{}, false
+	}
+	open := strings.IndexByte(trimmed, '{')
+	if open <= 2 {
+		return CodexDirective{}, false
+	}
+	name := strings.TrimSpace(trimmed[2:open])
+	// Keep the directive allowlist explicit so ordinary Markdown directives in
+	// user docs (e.g. VitePress/MyST containers) are never silently stripped.
+	if name != "browser-complete" {
+		return CodexDirective{}, false
+	}
+	attrs, ok := parseDirectiveAttrs(trimmed[open+1 : len(trimmed)-1])
+	if !ok {
+		return CodexDirective{}, false
+	}
+	return CodexDirective{
+		Name:  name,
+		Title: strings.TrimSpace(attrs["title"]),
+	}, true
+}
+
+func parseDirectiveAttrs(raw string) (map[string]string, bool) {
+	attrs := map[string]string{}
+	i := 0
+	for i < len(raw) {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == ',') {
+			i++
+		}
+		if i >= len(raw) {
+			break
+		}
+		keyStart := i
+		for i < len(raw) && ((raw[i] >= 'a' && raw[i] <= 'z') || (raw[i] >= 'A' && raw[i] <= 'Z') || (raw[i] >= '0' && raw[i] <= '9') || raw[i] == '_' || raw[i] == '-') {
+			i++
+		}
+		if i == keyStart {
+			return nil, false
+		}
+		key := raw[keyStart:i]
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= len(raw) || raw[i] != '=' {
+			return nil, false
+		}
+		i++
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= len(raw) {
+			return nil, false
+		}
+		if raw[i] == '"' || raw[i] == '\'' {
+			quote := raw[i]
+			i++
+			var val strings.Builder
+			closed := false
+			for i < len(raw) {
+				if raw[i] == '\\' && i+1 < len(raw) {
+					i++
+					val.WriteByte(raw[i])
+					i++
+					continue
+				}
+				if raw[i] == quote {
+					closed = true
+					i++
+					break
+				}
+				val.WriteByte(raw[i])
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			attrs[key] = val.String()
+			continue
+		}
+		valStart := i
+		for i < len(raw) && raw[i] != ' ' && raw[i] != '\t' && raw[i] != ',' {
+			i++
+		}
+		attrs[key] = raw[valStart:i]
+	}
+	return attrs, true
 }

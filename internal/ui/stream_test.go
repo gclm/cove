@@ -279,3 +279,98 @@ func TestCreatedPRRequiresCreationResult(t *testing.T) {
 		t.Fatalf("valid PR result was not recognized: %+v", badge)
 	}
 }
+
+func TestCodexStatusInsertsParagraphBreakBetweenTextItems(t *testing.T) {
+	a := &App{}
+	a.DisableLiveTerminal()
+	th := &Thread{IsDemo: true, Provider: ProviderCodex}
+	msg := &Message{ThinkingLive: true}
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "First paragraph."}, nil, false)
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventStatus, Text: "Located sample app"}, nil, false)
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventText, Text: "Second paragraph."}, nil, false)
+
+	if msg.Text != "First paragraph.\n\nSecond paragraph." {
+		t.Fatalf("expected paragraph break across status event, got %q", msg.Text)
+	}
+	if msg.Tools == nil || len(msg.Tools.Items) != 1 || msg.Tools.Items[0].Kind != "status" || msg.Tools.Items[0].Label != "Located sample app" {
+		t.Fatalf("expected status item in work-log, got %+v", msg.Tools)
+	}
+}
+
+func TestPersistedCodexDirectivesCleanedOnRestoreAndRender(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "prefs.json")
+
+	rawText := strings.Join([]string{
+		"Step one finished.",
+		"",
+		`::browser-complete{title="Located sample app"}`,
+		"",
+		`::browser-complete{title="Checked preview window"}`,
+		"",
+		"All checks passed.",
+	}, "\n")
+
+	prefs := config.Preferences{
+		Onboarded: true,
+		Locale:    "en",
+		Repos:     []config.SavedRepo{{ID: "repo-1", Name: "example", Path: dir, BaseBranch: "main"}},
+		Threads: []config.SavedThread{{
+			ID: "th-1", RepoID: "repo-1", Title: "Codex check", Branch: "feat/check",
+			WorktreePath: dir, Provider: string(ProviderCodex), ModelLabel: "Codex",
+			Messages: []config.SavedMessage{{
+				ID: "m-1", IsUser: false, Text: rawText, WorkDuration: "12s",
+			}},
+		}},
+	}
+
+	a, tester := newHeadlessApp(false, "en")
+	a.ApplyPreferences(path, prefs)
+	if len(a.Threads) != 1 || len(a.Threads[0].Messages) != 1 {
+		t.Fatalf("expected restored Codex thread and message, got %d threads", len(a.Threads))
+	}
+	msg := a.Threads[0].Messages[0]
+	if msg.Text != "Step one finished.\n\nAll checks passed." {
+		t.Fatalf("expected cleaned restored message text, got %q", msg.Text)
+	}
+	if msg.Tools == nil || len(msg.Tools.Items) != 2 {
+		t.Fatalf("expected 2 migrated status items in work-log, got %+v", msg.Tools)
+	}
+	if msg.Tools.Items[0].Label != "Located sample app" || msg.Tools.Items[1].Label != "Checked preview window" {
+		t.Fatalf("unexpected migrated status labels: %+v, %+v", msg.Tools.Items[0], msg.Tools.Items[1])
+	}
+
+	a.selectThread(a.Threads[0].ID)
+	tester.Frame()
+	if tester.HasText("::browser-complete") {
+		t.Fatal("raw ::browser-complete directive leaked into rendered chat")
+	}
+	if !tester.HasText("Step one finished.") || !tester.HasText("All checks passed.") {
+		t.Fatal("expected clean prose to render")
+	}
+
+	// Expand the work-log to verify the migrated status entries appear inside it.
+	if err := tester.Click("Worked for 12s"); err != nil {
+		t.Fatalf("failed to expand work-log: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	if !tester.HasText("Located sample app") || !tester.HasText("Checked preview window") {
+		t.Fatal("expected migrated browser-complete entries inside expanded work-log")
+	}
+
+	// Verify displayMessageText also strips unmigrated in-memory Codex directives
+	// (protecting both rendering and Copy response).
+	inMem := &Message{Text: "Before.\n\n::browser-complete{title=\"Sample step\"}\n\nAfter."}
+	if got := displayMessageText(a.Threads[0], inMem); got != "Before.\n\nAfter." {
+		t.Fatalf("displayMessageText = %q, want %q", got, "Before.\n\nAfter.")
+	}
+
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-codex-directive-light.png"), tester.Image())
+		a.ThemeMode = 2
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-codex-directive-dark.png"), tester.Image())
+	}
+}
