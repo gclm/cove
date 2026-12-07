@@ -32,6 +32,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 					app.Win.Update(func() {
 						app.SetLocale("")
 						app.SavePreferences()
+						app.Sync()
 					})
 				} else {
 					app.SetLocale("")
@@ -49,6 +50,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 					app.Win.Update(func() {
 						app.SetLocale(tag)
 						app.SavePreferences()
+						app.Sync()
 					})
 				} else {
 					app.SetLocale(tag)
@@ -65,7 +67,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+T",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.NewTab() })
+						app.Win.Update(func() {
+							app.NewTab()
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -74,7 +79,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+\\",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.ToggleSplit() })
+						app.Win.Update(func() {
+							app.ToggleSplit()
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -83,7 +91,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+B",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.SidebarHidden = !app.SidebarHidden })
+						app.Win.Update(func() {
+							app.SidebarHidden = !app.SidebarHidden
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -92,7 +103,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+D",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.ShowDiff = !app.ShowDiff })
+						app.Win.Update(func() {
+							app.ShowDiff = !app.ShowDiff
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -102,7 +116,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+=",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.AdjustFontSize(1) })
+						app.Win.Update(func() {
+							app.AdjustFontSize(1)
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -111,7 +128,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+-",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.AdjustFontSize(-1) })
+						app.Win.Update(func() {
+							app.AdjustFontSize(-1)
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -120,7 +140,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+0",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.ResetFontSize() })
+						app.Win.Update(func() {
+							app.ResetFontSize()
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -130,7 +153,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Label: t("app.menu.checkUpdates"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.CheckForUpdates(true) })
+						app.Win.Update(func() {
+							app.CheckForUpdates(true)
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -140,6 +166,7 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 					if app.Win != nil {
 						app.Win.Update(func() {
 							app.OpenAgentSettingsAndCheckUpdates()
+							app.Sync()
 						})
 					}
 				},
@@ -149,7 +176,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.OpenSettings() })
+						app.Win.Update(func() {
+							app.OpenSettings()
+							app.Sync()
+						})
 					}
 				},
 			},
@@ -157,7 +187,10 @@ func buildMenu(app *coveui.App, locale string) *mygo.Menu {
 				Label: t("app.menu.setupGuide"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if app.Win != nil {
-						app.Win.Update(func() { app.OpenOnboarding() })
+						app.Win.Update(func() {
+							app.OpenOnboarding()
+							app.Sync()
+						})
 					}
 				},
 			},

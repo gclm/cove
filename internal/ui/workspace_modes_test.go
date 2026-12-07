@@ -270,6 +270,7 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 	tab := app.openBlankTab(app.focusedPane())
 	tab.NewSessionMode = NewSessionMainRepo
 	tab.NewPrompt = "Update README in main dir"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("Start in main dir"); err != nil {
 		t.Fatalf("click Start in main dir: %v", err)
@@ -307,7 +308,7 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 	}
 
 	// Handoff from a Main Repo session must preserve WorkspaceMainRepo.
-	app.handoffWorktreeToAgent(nil, app.focusedPane(), th, ProviderCodex)
+	app.handoffWorktreeToAgent(app.focusedPane(), th, ProviderCodex)
 	handed := app.activeThread()
 	if handed == nil || !handed.isMainRepo() || handed.ID == th.ID {
 		t.Fatalf("expected handoff thread to stay WorkspaceMainRepo, got %+v", handed)
@@ -321,7 +322,7 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 
 	// Safety guard: deleteThreadByID on main-repo thread deletes ONLY that single session
 	// (leaving the sibling handoff session AND the repo directory intact on disk).
-	app.deleteThreadByID(nil, th.ID)
+	app.deleteThreadByID(th.ID)
 	if app.threadByID(th.ID) != nil {
 		t.Fatalf("expected deleted main-repo session removed")
 	}
@@ -334,6 +335,7 @@ func TestMainRepoSessionLiveGitDiffAndSafeDeletion(t *testing.T) {
 
 	// Also verify NewWorktreeModal Main Directory mode creates a main-repo thread without WorktreeCreating.
 	app.openNewWorktreeModal(*repo)
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("Main Directory"); err != nil {
 		t.Fatalf("click Main Directory in NewWorktreeModal: %v", err)

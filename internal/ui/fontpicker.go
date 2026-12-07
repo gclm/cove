@@ -6,6 +6,7 @@ import (
 
 	"cove/internal/components"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -51,12 +52,14 @@ func (a *App) openFontPicker(monospaced bool, anchor ui.Rect) {
 		JustOpened:     true,
 	}
 	a.ensureFontFamiliesAsync()
+	a.markOverlays()
 }
 
 func (a *App) closeFontPicker() {
 	a.FontPicker.Open = false
 	a.FontPicker.Query = ""
 	a.FontPicker.JustOpened = false
+	a.markOverlays()
 }
 
 // ensureFontFamiliesAsync loads system font families off the UI thread so the
@@ -85,9 +88,9 @@ func (a *App) ensureFontFamiliesAsync() {
 		a.fontFamiliesLoaded = true
 		a.fontFamiliesLoading = false
 		a.fontFamiliesMu.Unlock()
-		if a.Win != nil {
-			a.Win.Update(func() {})
-		}
+		a.runOnUI(func() {
+			a.markOverlays()
+		})
 	}()
 }
 
@@ -148,160 +151,155 @@ func normalizeFontFamilies(raw []ui.FontFamily) []ui.FontFamily {
 	return out
 }
 
-func (a *App) renderFontPickerPopover(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
-	if !a.FontPicker.Open {
-		return
-	}
-	if c.Shortcut(0, ui.KeyEscape) {
-		a.closeFontPicker()
-		return
-	}
-
-	const cardW float32 = 276
-	const estH float32 = 344
-	anchor := a.FontPicker.Anchor
-	// Right-align to the trigger so the popover stays flush with the right edge
-	// of the Settings column instead of jutting out into the margin.
-	rawX := anchor.X
-	if anchor.W > 0 {
-		rawX = anchor.X + anchor.W - cardW
-	}
-	rawY := anchor.Y + anchor.H + 6
-	if rawY < 12 {
-		rawY = 46
-	}
-	px, py := components.ClampPosition(rawX, rawY, cardW, estH, 12, winBounds)
-
-	monoOnly := a.FontPicker.MonospacedOnly
-	current := a.UIFont
-	fallbackStack := components.UIFont
-	if monoOnly {
-		current = a.MonoFont
-		fallbackStack = components.MonoFont
-	}
-
-	ui.Overlay(c, func() {
-		if components.MenuBackdrop(c, "font-picker-backdrop", 115) {
-			a.closeFontPicker()
-			return
+func (a *App) renderFontPickerPopover(pal components.Palette) {
+	ui.Show(func() bool { return a.sig.fontPickerOpen.Get() }, func() {
+		winBounds := a.currentWinBounds()
+		const cardW float32 = 276
+		const estH float32 = 344
+		anchor := a.FontPicker.Anchor
+		// Right-align to the trigger so the popover stays flush with the right edge
+		// of the Settings column instead of jutting out into the margin.
+		rawX := anchor.X
+		if anchor.W > 0 {
+			rawX = anchor.X + anchor.W - cardW
 		}
+		rawY := anchor.Y + anchor.H + 6
+		if rawY < 12 {
+			rawY = 46
+		}
+		px, py := components.ClampPosition(rawX, rawY, cardW, estH, 12, winBounds)
 
-		components.MenuCard(c, pal, "font-picker-card", px, py, cardW, 116).Gap(4).Children(func() {
-			// Search input at top of popover.
-			ui.Box(c).FillWidth().Padding(2, 2, 2, 2).Children(func() {
-				searchIn := components.SearchInput(c.Key("font-picker-search-wrap"), pal, &a.FontPicker.Query, a.t(c, "settings.appearance.fontSearchPlaceholder"), icons.search)
-				if a.FontPicker.JustOpened {
-					searchIn.Focus()
-					a.FontPicker.JustOpened = false
-				}
+		ui.Overlay(func() {
+			components.MenuBackdrop("font-picker-backdrop", 115, func() {
+				a.closeFontPicker()
 			})
 
-			q := strings.ToLower(strings.TrimSpace(a.FontPicker.Query))
-			defaultLabel := a.t(c, "settings.appearance.fontDefault")
-			showDefault := q == "" || strings.Contains(strings.ToLower(defaultLabel), q) || strings.Contains("default system", q)
-
-			if showDefault {
-				isDefault := strings.TrimSpace(current) == ""
-				defRow := ui.ButtonBase(c.Key("font-opt-default")).
-					FillWidth().
-					Padding(7, 10).
-					Radius(9).
-					Justify(ui.SpaceBetween).
-					AlignItems(ui.Center).
-					Gap(8).
-					Cursor(ui.CursorPointer).
-					Label(defaultLabel)
-				if isDefault {
-					defRow.Background(pal.SurfaceMuted)
-				} else if defRow.Hovered() {
-					defRow.Background(pal.SurfaceHover)
-				}
-				defRow.Transition(components.HoverTransition)
-				defRow.Children(func() {
-					weight := 400
-					if isDefault {
-						weight = 600
-					}
-					ui.Text(c, defaultLabel).Font(fallbackStack).FontSize(13).FontWeight(weight).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
-					if isDefault {
-						ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
-					}
+			components.MenuCard(pal, "font-picker-card", px, py, cardW, 116).Style(s.Gap(4)).Children(func() {
+				// Search input at top of popover (retained while popover stays open so typing keeps focus).
+				ui.Box().Style(s.Width(s.Fill), s.Padding(2, 2, 2, 2)).Children(func() {
+					searchIn := components.SearchInput(pal, a.sig.fontPickerSearch, a.t("settings.appearance.fontSearchPlaceholder"), icons.search)
+					searchIn.Key("font-picker-search-wrap").AutoFocus()
+					a.FontPicker.JustOpened = false
 				})
-				if defRow.Clicked() {
+
+				ui.Dynamic(func() {
+					q := strings.ToLower(strings.TrimSpace(a.sig.fontPickerSearch.Get()))
+					a.sig.overlayRev.Get()
+
+					monoOnly := a.FontPicker.MonospacedOnly
+					current := a.UIFont
+					fallbackStack := components.UIFont
 					if monoOnly {
-						a.SetMonoFont("")
-					} else {
-						a.SetUIFont("")
+						current = a.MonoFont
+						fallbackStack = components.MonoFont
 					}
-					a.closeFontPicker()
-					return
-				}
-				components.MenuDivider(c, pal)
-			}
 
-			families := a.availableFontFamilies(monoOnly)
-			var filtered []ui.FontFamily
-			for _, f := range families {
-				if q == "" || strings.Contains(strings.ToLower(f.Name), q) {
-					filtered = append(filtered, f)
-				}
-			}
+					defaultLabel := a.t("settings.appearance.fontDefault")
+					showDefault := q == "" || strings.Contains(strings.ToLower(defaultLabel), q) || strings.Contains("default system", q)
 
-			if len(filtered) == 0 {
-				ui.Box(c).FillWidth().Padding(18, 10).Center().Children(func() {
-					ui.Text(c, a.t(c, "settings.appearance.fontNoMatches")).FontSize(12).TextColor(pal.TextMuted)
-				})
-				return
-			}
-
-			ui.Scroll(c.Key("font-picker-scroll")).FillWidth().MaxHeight(248).Children(func() {
-				ui.Column(c).FillWidth().Gap(1).Children(func() {
-					for _, fam := range filtered {
-						name := fam.Name
-						selected := strings.EqualFold(strings.TrimSpace(current), name)
-						row := ui.ButtonBase(c.Key("font-opt-"+name)).
-							FillWidth().
-							Padding(7, 10).
-							Radius(9).
-							Justify(ui.SpaceBetween).
-							AlignItems(ui.Center).
-							Gap(8).
-							Cursor(ui.CursorPointer).
-							Label(name)
-						if selected {
-							row.Background(pal.SurfaceMuted)
-						} else if row.Hovered() {
-							row.Background(pal.SurfaceHover)
+					if showDefault {
+						isDefault := strings.TrimSpace(current) == ""
+						defAttrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Padding(7, 10),
+							s.Radius(9),
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Cursor(s.CursorPointer),
+							components.HoverTransition,
 						}
-						row.Transition(components.HoverTransition)
-						row.Children(func() {
-							weight := 400
-							if selected {
-								weight = 600
-							}
-							previewStack := components.ComposeFontStack(name, fallbackStack)
-							ui.Text(c, name).
-								Font(previewStack).
-								FontSize(13).
-								FontWeight(weight).
-								TextColor(pal.Text).
-								SingleLine().
-								Grow(1).
-								MinWidth(0)
-							if selected {
-								ui.Icon(c, icons.check).FontSize(12).TextColor(pal.Text)
-							}
-						})
-						if row.Clicked() {
+						if isDefault {
+							defAttrs = append(defAttrs, s.Background(pal.SurfaceMuted))
+						} else {
+							defAttrs = append(defAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+						}
+						defRow := ui.ButtonBase().Key("font-opt-default").Label(defaultLabel).Style(defAttrs...).OnClick(func() {
 							if monoOnly {
-								a.SetMonoFont(name)
+								a.SetMonoFont("")
 							} else {
-								a.SetUIFont(name)
+								a.SetUIFont("")
 							}
 							a.closeFontPicker()
-							return
+						})
+						defRow.Children(func() {
+							weight := s.Regular
+							if isDefault {
+								weight = s.Semibold
+							}
+							ui.Text(defaultLabel).Style(s.Font(fallbackStack), s.FontSize(13), s.FontWeight(weight), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							if isDefault {
+								ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
+							}
+						})
+						components.MenuDivider(pal)
+					}
+
+					families := a.availableFontFamilies(monoOnly)
+					var filtered []ui.FontFamily
+					for _, f := range families {
+						if q == "" || strings.Contains(strings.ToLower(f.Name), q) {
+							filtered = append(filtered, f)
 						}
 					}
+
+					if len(filtered) == 0 {
+						ui.Box().Style(s.Width(s.Fill), s.Padding(18, 10), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							ui.Text(a.t("settings.appearance.fontNoMatches")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+						return
+					}
+
+					ui.ScrollView().Key("font-picker-scroll").Style(s.Width(s.Fill), s.MaxHeight(248)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+							for _, fam := range filtered {
+								name := fam.Name
+								selected := strings.EqualFold(strings.TrimSpace(current), name)
+								rowAttrs := []s.Attr{
+									s.Width(s.Fill),
+									s.Padding(7, 10),
+									s.Radius(9),
+									s.Justify(s.SpaceBetween),
+									s.Align(s.Center),
+									s.Gap(8),
+									s.Cursor(s.CursorPointer),
+									components.HoverTransition,
+								}
+								if selected {
+									rowAttrs = append(rowAttrs, s.Background(pal.SurfaceMuted))
+								} else {
+									rowAttrs = append(rowAttrs, s.Hover(s.Background(pal.SurfaceHover)))
+								}
+								row := ui.ButtonBase().Key("font-opt-" + name).Label(name).Style(rowAttrs...).OnClick(func() {
+									if monoOnly {
+										a.SetMonoFont(name)
+									} else {
+										a.SetUIFont(name)
+									}
+									a.closeFontPicker()
+								})
+								row.Children(func() {
+									weight := s.Regular
+									if selected {
+										weight = s.Semibold
+									}
+									previewStack := components.ComposeFontStack(name, fallbackStack)
+									ui.Text(name).Style(
+										s.Font(previewStack),
+										s.FontSize(13),
+										s.FontWeight(weight),
+										s.TextColor(pal.Text),
+										s.SingleLine(true),
+										s.Grow(1),
+										s.MinWidth(0),
+									)
+									if selected {
+										ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))
+									}
+								})
+							}
+						})
+					})
 				})
 			})
 		})

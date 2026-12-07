@@ -141,6 +141,7 @@ func TestChatRendersLinkedImagePreviewAndLightbox(t *testing.T) {
 		},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if _, ok := tester.Find("portrait_demo.jpg"); !ok {
 		t.Fatalf("expected linked image preview caption portrait_demo.jpg to render")
@@ -260,6 +261,7 @@ func TestInlineMarkdownImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 		{ID: "m-a1", Text: "![ShotV1](" + filepath.ToSlash(imgPath) + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	el1, ok := tester.Find("ShotV1")
 	if !ok {
@@ -277,6 +279,7 @@ func TestInlineMarkdownImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 		&Message{ID: "m-a2", Text: "![ShotV2](" + filepath.ToSlash(imgPath) + ")"},
 	)
 
+	app.Sync()
 	tester.Frame()
 	el2, ok := tester.Find("ShotV2")
 	if !ok {
@@ -359,6 +362,7 @@ func TestLoadCachedImageRecoversAfterMissingFileAppears(t *testing.T) {
 	}
 
 	// First frame: file does not exist yet.
+	app.Sync()
 	tester.Frame()
 	v, ok := app.imageCache.Load(imgPath)
 	if !ok {
@@ -374,6 +378,7 @@ func TestLoadCachedImageRecoversAfterMissingFileAppears(t *testing.T) {
 
 	// Write the image file and render again.
 	writeSolidPNG(t, imgPath, 160, 100, color.RGBA{R: 40, G: 190, B: 90, A: 255}, time.Now())
+	app.Sync()
 	tester.Frame()
 	el, ok := tester.Find("LateShot")
 	if !ok {
@@ -401,6 +406,7 @@ func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 		{ID: "m-a1", Text: "文件：[查看预览](file://" + filepath.ToSlash(imgPath) + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	el1, ok := tester.Find("gallery-shot.png")
 	if !ok {
@@ -426,6 +432,7 @@ func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 	}
 	entry.mu.Unlock()
 
+	app.Sync()
 	tester.Frame()
 	el2, ok := tester.Find("gallery-shot.png")
 	if !ok {
@@ -448,6 +455,7 @@ func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
 		{ID: "m-a1", Text: "![InlineDataShot](" + dataURI + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("InlineDataShot"); err != nil {
 		t.Fatalf("click inline data URI image: %v", err)
@@ -474,17 +482,20 @@ func TestInlineDataImageAndLightboxZoomControls(t *testing.T) {
 
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-lightbox-light.png"), tester.Image())
 
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-lightbox-dark.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 	}
 
@@ -530,6 +541,7 @@ func TestUserAttachmentChipClickOpensLightbox(t *testing.T) {
 		},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("user-shot.png"); err != nil {
 		t.Fatalf("click user attachment chip: %v", err)
@@ -568,6 +580,7 @@ func TestLightboxLeftRightNavigatesConversationImages(t *testing.T) {
 	}
 
 	// Open the middle image (index 1 of 3).
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("InlineMid"); err != nil {
 		t.Fatalf("click InlineMid: %v", err)
@@ -588,17 +601,20 @@ func TestLightboxLeftRightNavigatesConversationImages(t *testing.T) {
 
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-lightbox-nav-light.png"), tester.Image())
 
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
 		savePNG(t, filepath.Join(dir, "cove-lightbox-nav-dark.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 	}
 
@@ -672,6 +688,7 @@ func TestLightboxPinchAndWheelZoom(t *testing.T) {
 		{ID: "m-a1", Text: "![GestureShot](" + filepath.ToSlash(imgPath) + ")"},
 	}
 
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("GestureShot"); err != nil {
 		t.Fatalf("click GestureShot: %v", err)
@@ -681,23 +698,23 @@ func TestLightboxPinchAndWheelZoom(t *testing.T) {
 		t.Fatalf("expected lightbox open at fit zoom, got path=%q zoom=%v", app.LightboxImagePath, app.LightboxZoom)
 	}
 
-	cx, cy := float32(640), float32(430)
+	pt := ui.Point{X: 640, Y: 430}
 
 	// Trackpad pinch-out zooms in smoothly and compounds across rapid events.
-	tester.Pinch(cx, cy, 1.5)
-	tester.Pinch(cx, cy, 1.2)
+	tester.Pinch(pt, 1.5)
+	tester.Pinch(pt, 1.2)
 	tester.Frame()
 	if app.LightboxZoom < 1.75 || app.LightboxZoom > 1.85 {
 		t.Fatalf("expected compounded pinch zoom around 1.80, got %v", app.LightboxZoom)
 	}
 
 	// Pinch clamps at max zoom (4.0) and min zoom (0.25).
-	tester.Pinch(cx, cy, 10)
+	tester.Pinch(pt, 10)
 	tester.Frame()
 	if app.LightboxZoom != lightboxMaxZoom {
 		t.Fatalf("expected pinch zoom clamped to %v, got %v", lightboxMaxZoom, app.LightboxZoom)
 	}
-	tester.Pinch(cx, cy, 0.01)
+	tester.Pinch(pt, 0.01)
 	tester.Frame()
 	if app.LightboxZoom != lightboxMinZoom {
 		t.Fatalf("expected pinch zoom clamped to %v, got %v", lightboxMinZoom, app.LightboxZoom)
@@ -710,14 +727,14 @@ func TestLightboxPinchAndWheelZoom(t *testing.T) {
 		t.Fatalf("expected Key0 to reset zoom to 0 (fit), got %v", app.LightboxZoom)
 	}
 
-	tester.Wheel(cx, cy, 0, -60)
+	tester.Wheel(pt, 0, -60, false, 0)
 	tester.Frame()
 	if app.LightboxZoom <= 1.0 {
 		t.Fatalf("expected mouse wheel up (DY < 0) to zoom in > 1.0, got %v", app.LightboxZoom)
 	}
 	afterWheelUp := app.LightboxZoom
 
-	tester.Wheel(cx, cy, 0, 120)
+	tester.Wheel(pt, 0, 120, false, 0)
 	tester.Frame()
 	if app.LightboxZoom >= afterWheelUp {
 		t.Fatalf("expected mouse wheel down (DY > 0) to zoom out below %v, got %v", afterWheelUp, app.LightboxZoom)
@@ -725,7 +742,7 @@ func TestLightboxPinchAndWheelZoom(t *testing.T) {
 	afterWheelDown := app.LightboxZoom
 
 	// Plain trackpad two-finger scroll must not alter zoom (reserved for 2D panning).
-	tester.Scroll(cx, cy, 25, 30)
+	tester.Scroll(pt, 25, 30)
 	tester.Frame()
 	if app.LightboxZoom != afterWheelDown {
 		t.Fatalf("expected plain trackpad two-finger scroll to preserve zoom %v, got %v", afterWheelDown, app.LightboxZoom)

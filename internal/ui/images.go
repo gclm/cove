@@ -21,6 +21,7 @@ import (
 	"cove/internal/git"
 	"cove/internal/process"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -489,7 +490,8 @@ func (a *App) invalidateLocalImageChecks() {
 // run on background goroutines so the UI frame never blocks on disk I/O. In
 // headless tests (a.Win == nil), stat + decoding run synchronously so snapshots
 // stay deterministic on the first frame.
-func (a *App) loadCachedImage(c *ui.Context, path string) *cachedImage {
+func (a *App) loadCachedImage(path string) *cachedImage {
+	c := ui.Current()
 	v, loaded := a.imageCache.LoadOrStore(path, &cachedImage{})
 	entry := v.(*cachedImage)
 
@@ -544,8 +546,16 @@ func (a *App) loadCachedImage(c *ui.Context, path string) *cachedImage {
 	entry.mu.Unlock()
 
 	if shouldRun {
-		services := c.Services()
+		ctx := c
 		go func() {
+			notifyImage := func() {
+				if ctx != nil {
+					ctx.Post(func() {
+						a.markChat()
+						a.markOverlays()
+					})
+				}
+			}
 			if !isInitial {
 				mod, size, statErr := statLocalImageFile(path)
 				if statErr == nil && prevErr == nil && mod.Equal(prevMod) && size == prevSize {
@@ -564,7 +574,7 @@ func (a *App) loadCachedImage(c *ui.Context, path string) *cachedImage {
 					entry.loading = false
 					entry.mu.Unlock()
 					if changed {
-						services.Invalidate()
+						notifyImage()
 					}
 					return
 				}
@@ -576,13 +586,14 @@ func (a *App) loadCachedImage(c *ui.Context, path string) *cachedImage {
 			entry.modTime, entry.size, entry.err, entry.done = mod, size, err, true
 			entry.loading = false
 			entry.mu.Unlock()
-			services.Invalidate()
+			notifyImage()
 		}()
 	}
 	return entry
 }
 
-func (a *App) loadCachedRemoteImage(c *ui.Context, rawURL string) *cachedImage {
+func (a *App) loadCachedRemoteImage(rawURL string) *cachedImage {
+	c := ui.Current()
 	v, loaded := a.remoteImageCache.LoadOrStore(rawURL, &cachedImage{})
 	entry := v.(*cachedImage)
 	if !loaded {
@@ -599,10 +610,15 @@ func (a *App) loadCachedRemoteImage(c *ui.Context, rawURL string) *cachedImage {
 		if a.Win == nil {
 			loadFn()
 		} else {
-			services := c.Services()
+			ctx := c
 			go func() {
 				loadFn()
-				services.Invalidate()
+				if ctx != nil {
+					ctx.Post(func() {
+						a.markChat()
+						a.markOverlays()
+					})
+				}
 			}()
 		}
 	}
@@ -636,7 +652,7 @@ func markdownImagesOnly(in []parser.Inline) bool {
 // or split panes. Rendering local image blocks directly through Cove's
 // mtime/size-validated imageCache resolves relative paths against the message's
 // own worktree on the UI thread and lets clicking open Cove's Lightbox.
-func (a *App) renderMarkdownImageBlock(c *ui.Context, d *parser.Document, i int) bool {
+func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 	if d.Block(i).Kind != parser.Paragraph {
 		return false
 	}
@@ -647,84 +663,90 @@ func (a *App) renderMarkdownImageBlock(c *ui.Context, d *parser.Document, i int)
 
 	worktree := a.currentRenderWorktreePath()
 
-	phBg := ui.RGBA(0, 0, 0, 0.06)
-	phFg := ui.RGBA(128, 128, 128, 1)
+	phBg := style.RGBA(0, 0, 0, 0.06)
+	phFg := style.RGBA(128, 128, 128, 1)
 	if a.MarkdownOpts.Theme != nil {
 		phBg = a.MarkdownOpts.Theme.CodeBackground
 		phFg = a.MarkdownOpts.Theme.Muted
 	}
 
-	row := ui.Row(c.Key(fmt.Sprintf("md-img-row-%d", i))).Wrap().Gap(6.5).AlignSelf(ui.Stretch)
+	row := ui.Row().Key(fmt.Sprintf("md-img-row-%d", i)).Style(style.Wrap(true), style.Gap(6.5), style.AlignSelf(style.Stretch))
 	row.Children(func() {
-		for k := 0; k < len(in); k = in[k].Next {
-			n := &in[k]
-			if n.Kind != parser.Image {
-				continue
-			}
-			alt := parser.PlainText(in[k+1 : n.Next])
-			localPath := resolveLocalFilePath(n.Dest, worktree)
-			cleanedDest := cleanMarkdownDest(n.Dest)
-			lightboxTarget := localPath
-			if lightboxTarget == "" {
-				lightboxTarget = cleanedDest
-			}
-
-			var (
-				src        ui.ImageSource
-				natW, natH float32
-			)
-			if !n.Pending {
-				var entry *cachedImage
-				if localPath != "" {
-					entry = a.loadCachedImage(c, localPath)
-				} else if cleanedDest != "" {
-					entry = a.loadCachedRemoteImage(c, cleanedDest)
+		ui.Dynamic(func() {
+			_ = a.sig.chatRev.Get()
+			for k := 0; k < len(in); k = in[k].Next {
+				n := &in[k]
+				if n.Kind != parser.Image {
+					continue
 				}
-				if entry != nil {
-					entry.mu.Lock()
-					src, natW, natH = entry.src, entry.w, entry.h
-					entry.mu.Unlock()
+				alt := parser.PlainText(in[k+1 : n.Next])
+				localPath := resolveLocalFilePath(n.Dest, worktree)
+				cleanedDest := cleanMarkdownDest(n.Dest)
+				lightboxTarget := localPath
+				if lightboxTarget == "" {
+					lightboxTarget = cleanedDest
 				}
-			}
 
-			if src == nil || n.Pending {
-				label := alt
-				if label == "" {
+				var (
+					src        ui.ImageSource
+					natW, natH float32
+				)
+				if !n.Pending {
+					var entry *cachedImage
 					if localPath != "" {
-						label = filepath.Base(localPath)
-					} else {
-						label = "Image"
+						entry = a.loadCachedImage(localPath)
+					} else if cleanedDest != "" {
+						entry = a.loadCachedRemoteImage(cleanedDest)
+					}
+					if entry != nil {
+						entry.mu.Lock()
+						src, natW, natH = entry.src, entry.w, entry.h
+						entry.mu.Unlock()
 					}
 				}
-				ph := ui.Row(c.Key(fmt.Sprintf("md-img-ph-%d-%d", i, k))).
-					Padding(6.5, 10).
-					Radius(4).
-					Background(phBg).
-					Role(ui.RoleImage).
-					Label(alt)
-				ph.Children(func() {
-					ui.Text(c, label).TextColor(phFg).FontSize(12)
-				})
-				continue
-			}
 
-			img := ui.Image(c.Key(fmt.Sprintf("md-img-%d-%d", i, k)), src).
-				Radius(4).
-				MaxWidthPercent(100).
-				Label(alt)
-			if natW > 0 && natH > 0 {
-				img.AspectRatio(natW / natH)
-			}
-			if n.Title != "" {
-				img.Tooltip(n.Title)
-			}
-			if lightboxTarget != "" {
-				img.Cursor(ui.CursorPointer)
-				if img.Clicked() {
-					a.openImageLightbox(lightboxTarget)
+				if src == nil || n.Pending {
+					label := alt
+					if label == "" {
+						if localPath != "" {
+							label = filepath.Base(localPath)
+						} else {
+							label = "Image"
+						}
+					}
+					ph := ui.Row().Key(fmt.Sprintf("md-img-ph-%d-%d", i, k)).
+						Style(style.Padding(6.5, 10), style.Radius(4), style.Background(phBg)).
+						Role(ui.RoleImage).
+						Label(alt)
+					ph.Children(func() {
+						ui.Text(label).Style(style.TextColor(phFg), style.FontSize(12))
+					})
+					continue
+				}
+
+				imgSrc := src
+				imgAttrs := []style.Attr{style.Radius(4), style.MaxWidth(style.Percent(100))}
+				if natW > 0 && natH > 0 {
+					imgAttrs = append(imgAttrs, style.AspectRatio(natW/natH))
+				}
+				if lightboxTarget != "" {
+					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))
+				}
+				img := ui.Image(func() ui.ImageSource { return imgSrc }).Key(fmt.Sprintf("md-img-%d-%d", i, k)).
+					Label(alt).
+					Style(imgAttrs...)
+				if n.Title != "" {
+					img.Tooltip(n.Title)
+				}
+				if lightboxTarget != "" {
+					target := lightboxTarget
+					img.OnClick(func() {
+						a.openImageLightbox(target)
+						a.markOverlays()
+					})
 				}
 			}
-		}
+		})
 	})
 	return true
 }
@@ -755,7 +777,7 @@ func fitImageSize(natW, natH, maxW, maxH float32) (float32, float32) {
 	return w, h
 }
 
-func (a *App) renderMessageImageGallery(c *ui.Context, pal components.Palette, t *Thread, m *Message, displayText string) {
+func (a *App) renderMessageImageGallery(pal components.Palette, t *Thread, m *Message, displayText string) {
 	if t == nil || m == nil || displayText == "" {
 		return
 	}
@@ -763,92 +785,79 @@ func (a *App) renderMessageImageGallery(c *ui.Context, pal components.Palette, t
 	if len(paths) == 0 {
 		return
 	}
-	ui.Row(c.Key("msg-imgs-" + m.ID)).FillWidth().Wrap().Gap(10).AlignItems(ui.Start).Children(func() {
+	ui.Row().Key("msg-imgs-"+m.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10), style.Align(style.Start)).Children(func() {
 		for idx, p := range paths {
 			imgPath := p
-			entry := a.loadCachedImage(c, imgPath)
+			entry := a.loadCachedImage(imgPath)
 			entry.mu.Lock()
 			src, natW, natH, done := entry.src, entry.w, entry.h, entry.done
 			entry.mu.Unlock()
 
 			baseName := filepath.Base(imgPath)
-			card := ui.Column(c.Key(fmt.Sprintf("msg-img-%s-%d", m.ID, idx))).
-				Radius(12).
-				Background(pal.Surface).
-				Border(1, pal.BorderSubtle).
-				Clip().
-				MaxWidth(360)
+			card := ui.Column().Key(fmt.Sprintf("msg-img-%s-%d", m.ID, idx)).
+				Style(style.Radius(12), style.Background(pal.Surface), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip), style.MaxWidth(360))
 
 			card.Children(func() {
 				if src != nil {
+					imgSrc := src
 					dispW, dispH := fitImageSize(natW, natH, 340, 380)
-					previewBtn := ui.ButtonBase(c.Key(fmt.Sprintf("msg-img-open-%s-%d", m.ID, idx))).
-						Cursor(ui.CursorPointer).
+					previewBtn := ui.ButtonBase().Key(fmt.Sprintf("msg-img-open-%s-%d", m.ID, idx)).
 						Label(baseName).
-						Background(pal.SurfaceMuted)
+						Style(style.Cursor(style.CursorPointer), style.Background(pal.SurfaceMuted)).
+						OnClick(func() {
+							a.openImageLightbox(imgPath)
+							a.markOverlays()
+						})
+
 					previewBtn.Children(func() {
-						ui.Image(c, src).Size(dispW, dispH)
+						ui.Image(func() ui.ImageSource { return imgSrc }).Style(style.Width(dispW), style.Height(dispH))
 					})
-					if previewBtn.Clicked() {
-						a.openImageLightbox(imgPath)
-					}
 				} else if !done {
-					ui.Box(c).Size(220, 140).Background(pal.SurfaceMuted).Center().Children(func() {
-						ui.Text(c, baseName).FontSize(11.5).TextColor(pal.TextMuted)
+					ui.Box().Style(style.Width(220), style.Height(140), style.Background(pal.SurfaceMuted), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Text(baseName).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
 					})
 				}
 
 				// Compact caption bar with filename, dimensions, and external open button.
-				ui.Row(c.Key(fmt.Sprintf("msg-img-bar-%s-%d", m.ID, idx))).
-					FillWidth().
-					Padding(7, 10).
-					Gap(8).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					BorderWidth(1, 0, 0, 0).
-					BorderColor(pal.BorderSubtle).
+				ui.Row().Key(fmt.Sprintf("msg-img-bar-%s-%d", m.ID, idx)).
+					Style(style.Width(style.Fill), style.Padding(7, 10), style.Gap(8), style.Align(style.Center), style.Justify(style.SpaceBetween), style.BorderColor(pal.BorderSubtle), style.BorderWidth(1, 0, 0, 0)).
 					Children(func() {
-						labelBtn := ui.ButtonBase(c.Key(fmt.Sprintf("msg-img-cap-%s-%d", m.ID, idx))).
-							Grow(1).
-							MinWidth(0).
-							Cursor(ui.CursorPointer).
-							Label(baseName)
+						labelBtn := ui.ButtonBase().Key(fmt.Sprintf("msg-img-cap-%s-%d", m.ID, idx)).
+							Label(baseName).
+							Style(style.Grow(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).
+							OnClick(func() {
+								a.openImageLightbox(imgPath)
+								a.markOverlays()
+							})
 						labelBtn.Children(func() {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, truncateRunes(baseName, 30)).
-									FontSize(11.5).
-									FontWeight(500).
-									TextColor(pal.Text).
-									SingleLine()
+							ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Text(truncateRunes(baseName, 30)).
+									Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
 								if natW > 0 && natH > 0 {
-									ui.Text(c, fmt.Sprintf("%.0f×%.0f", natW, natH)).
-										Font(pal.EffectiveMonoFont()).
-										FontSize(10.5).
-										TextColor(pal.TextMuted).
-										SingleLine()
+									ui.Textf("%.0f×%.0f", natW, natH).
+										Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(10.5), style.TextColor(pal.TextMuted), style.SingleLine(true))
 								}
 							})
 						})
-						if labelBtn.Clicked() {
-							a.openImageLightbox(imgPath)
-						}
 
-						extBtn := ui.ButtonBase(c.Key(fmt.Sprintf("msg-img-ext-%s-%d", m.ID, idx))).
-							Size(22, 22).
-							Radius(6).
-							Center().
-							Cursor(ui.CursorPointer).
-							Label("Open " + baseName).
-							Transition(components.HoverTransition)
-						if extBtn.Hovered() {
-							extBtn.Background(pal.SurfaceHover)
-						}
+						extBtn := ui.ButtonBase().Key(fmt.Sprintf("msg-img-ext-%s-%d", m.ID, idx)).
+							Label("Open "+baseName).
+							Style(
+								style.Width(22),
+								style.Height(22),
+								style.Radius(6),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(pal.SurfaceHover)),
+								components.HoverTransition,
+							).
+							OnClick(func() {
+								a.openExternalURL(imgPath)
+							})
 						extBtn.Children(func() {
-							ui.Icon(c, icons.external).FontSize(12).TextColor(pal.TextMuted)
+							ui.Icon(icons.external).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 						})
-						if extBtn.Clicked() {
-							a.openExternalURL(imgPath)
-						}
 					})
 			})
 		}
@@ -1063,355 +1072,382 @@ func (a *App) applyLightboxZoomFactor(fitScale, factor float32) {
 	a.LightboxZoom = next
 }
 
-func (a *App) renderImageLightbox(c *ui.Context, pal components.Palette, winBounds ui.Rect) {
-	if a.LightboxImagePath == "" {
-		return
-	}
-
-	imgTarget := a.LightboxImagePath
-	isRemoteOrData := isRemoteOrDataImageURL(imgTarget)
-	isDataURI := strings.HasPrefix(strings.ToLower(strings.TrimSpace(imgTarget)), "data:")
-	baseName := lightboxDisplayTitle(imgTarget)
-
-	var entry *cachedImage
-	if isRemoteOrData {
-		entry = a.loadCachedRemoteImage(c, imgTarget)
-	} else {
-		entry = a.loadCachedImage(c, imgTarget)
-	}
-	entry.mu.Lock()
-	src, natW, natH := entry.src, entry.w, entry.h
-	entry.mu.Unlock()
-
-	maxW := float32(840)
-	maxH := float32(620)
-	if winBounds.W > 240 {
-		maxW = winBounds.W * 0.88
-	}
-	if winBounds.H > 240 {
-		maxH = winBounds.H*0.86 - 56
-	}
-	if maxW < 280 {
-		maxW = 280
-	}
-	if maxH < 220 {
-		maxH = 220
-	}
-
-	fitW, fitH := fitImageSize(natW, natH, maxW, maxH)
-	fitScale := float32(1)
-	if natW > 0 {
-		fitScale = fitW / natW
-	}
-	effectiveScale := fitScale
-	if a.LightboxZoom > 0 {
-		effectiveScale = a.LightboxZoom
-	}
-	dispW, dispH := fitW, fitH
-	if natW > 0 && natH > 0 {
-		dispW = max(1, natW*effectiveScale)
-		dispH = max(1, natH*effectiveScale)
-	}
-	toggleZoom := func() {
-		if a.LightboxZoom > 0 {
-			a.LightboxZoom = 0
-		} else if fitScale < 0.99 {
-			a.LightboxZoom = 1.0
-		} else {
-			a.LightboxZoom = 2.0
+func (a *App) renderImageLightbox(pal components.Palette) {
+	ui.DialogBase(a.sig.lightboxOpen, func(backdrop, panel ui.Element) {
+		var curFitScale float32 = 1
+		var curEffectiveScale float32 = 1
+		var hasImage bool
+		zoomIn := func() {
+			if !hasImage {
+				return
+			}
+			a.LightboxZoom = stepLightboxZoom(curEffectiveScale, +1)
+			a.markOverlays()
 		}
-	}
-
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.72)).Center().Transition(components.ModalBackdropTransition)
-		if src != nil {
-			// Handle trackpad pinch-to-zoom, mouse scroll wheel zoom, and
-			// Cmd/Ctrl + trackpad scroll zoom across the whole Lightbox overlay.
+		backdrop.
+			// Register Lightbox keyboard controls as OverlayShortcuts on the modal
+			// backdrop so DialogBase's modal focus trap delivers arrow and zoom keys.
+			OverlayShortcut(0, ui.KeyLeft, func() {
+				if len(a.LightboxImages) > 1 {
+					a.stepLightboxImage(-1)
+					a.markOverlays()
+				}
+			}).
+			OverlayShortcut(0, ui.KeyRight, func() {
+				if len(a.LightboxImages) > 1 {
+					a.stepLightboxImage(+1)
+					a.markOverlays()
+				}
+			}).
+			OverlayShortcut(0, ui.KeyEqual, zoomIn).
+			OverlayShortcut(ui.Shift, ui.KeyEqual, zoomIn).
+			OverlayShortcut(0, ui.KeyMinus, func() {
+				if !hasImage {
+					return
+				}
+				a.LightboxZoom = stepLightboxZoom(curEffectiveScale, -1)
+				a.markOverlays()
+			}).
+			OverlayShortcut(0, ui.Key0, func() {
+				if !hasImage {
+					return
+				}
+				a.LightboxZoom = 0
+				a.markOverlays()
+			}).
+			Style(
+				style.Background(style.RGBA(0, 0, 0, 0.72)),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				components.ModalBackdropTransition,
+			).OnPinch(func(p ui.Pinch) {
+			if !hasImage {
+				return
+			}
+			a.applyLightboxZoomFactor(curFitScale, p.Scale)
+			a.markOverlays()
+		}).OnScroll(func(ev ui.ScrollEvent) bool {
+			if !hasImage {
+				return false
+			}
+			// Handle mouse scroll wheel zoom and Cmd/Ctrl + trackpad scroll zoom.
 			// Plain two-finger trackpad scroll returns false so ScrollBoth pans
 			// smoothly when the image is zoomed larger than the viewport.
-			backdrop.HandleInput(func(ev ui.InputEvent) bool {
-				switch {
-				case ev.Kind == ui.InputZoom:
-					a.applyLightboxZoomFactor(fitScale, ev.Scale)
-					return true
-				case ev.Kind == ui.InputScroll && !ev.Precise:
-					if ev.DY != 0 {
-						a.applyLightboxZoomFactor(fitScale, wheelZoomFactor(ev.DY, 0.004))
-					}
-					return true
-				case ev.Kind == ui.InputScroll && ev.Precise && ev.Mods&(ui.Cmd|ui.Ctrl) != 0:
-					if !ev.Momentum && ev.DY != 0 {
-						a.applyLightboxZoomFactor(fitScale, wheelZoomFactor(ev.DY, 0.006))
-					}
-					return true
-				default:
-					return false
+			switch {
+			case !ev.Precise:
+				if ev.DY != 0 {
+					a.applyLightboxZoomFactor(curFitScale, wheelZoomFactor(ev.DY, 0.004))
+					a.markOverlays()
 				}
-			})
-		}
-		// Use OverlayShortcut so Left/Right and zoom keys take priority over any
-		// previously focused TextInput behind the modal dialog.
-		if len(a.LightboxImages) > 1 {
-			if backdrop.OverlayShortcut(0, ui.KeyLeft) {
-				a.stepLightboxImage(-1)
+				return true
+			case ev.Precise && ev.Mods&(ui.Cmd|ui.Ctrl) != 0:
+				if !ev.Momentum && ev.DY != 0 {
+					a.applyLightboxZoomFactor(curFitScale, wheelZoomFactor(ev.DY, 0.006))
+					a.markOverlays()
+				}
+				return true
+			default:
+				return false
 			}
-			if backdrop.OverlayShortcut(0, ui.KeyRight) {
-				a.stepLightboxImage(+1)
-			}
-		}
-		if src != nil {
-			if backdrop.OverlayShortcut(0, ui.KeyEqual) || backdrop.OverlayShortcut(ui.Shift, ui.KeyEqual) {
-				a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
-			}
-			if backdrop.OverlayShortcut(0, ui.KeyMinus) {
-				a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
-			}
-			if backdrop.OverlayShortcut(0, ui.Key0) {
-				a.LightboxZoom = 0
-			}
-		}
-		panel.
-			Radius(14).
-			Background(pal.Surface).
-			Border(1, pal.Border).
-			Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.45)).
-			Clip().
-			Transition(components.ModalPanelTransition).
-			Children(func() {
-				ui.Column(c.Key("img-lightbox-card")).Children(func() {
+		})
+		panel.Style(
+			style.Radius(14),
+			style.Background(pal.Surface),
+			style.BorderWidth(1),
+			style.BorderColor(pal.Border),
+			style.Shadow(style.BoxShadow{Y: 18, Blur: 48, Color: style.RGBA(0, 0, 0, 0.45)}),
+			style.Overflow(style.Clip),
+			components.ModalPanelTransition,
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.sig.overlayRev.Get()
+				imgTarget := a.LightboxImagePath
+				if imgTarget == "" {
+					hasImage = false
+					return
+				}
+				winBounds := a.currentWinBounds()
+				isRemoteOrData := isRemoteOrDataImageURL(imgTarget)
+				isDataURI := strings.HasPrefix(strings.ToLower(strings.TrimSpace(imgTarget)), "data:")
+				baseName := lightboxDisplayTitle(imgTarget)
+
+				var entry *cachedImage
+				if isRemoteOrData {
+					entry = a.loadCachedRemoteImage(imgTarget)
+				} else {
+					entry = a.loadCachedImage(imgTarget)
+				}
+				entry.mu.Lock()
+				src, natW, natH := entry.src, entry.w, entry.h
+				entry.mu.Unlock()
+
+				maxW := float32(840)
+				maxH := float32(620)
+				if winBounds.W > 240 {
+					maxW = winBounds.W * 0.88
+				}
+				if winBounds.H > 240 {
+					maxH = winBounds.H*0.86 - 56
+				}
+				if maxW < 280 {
+					maxW = 280
+				}
+				if maxH < 220 {
+					maxH = 220
+				}
+
+				fitW, fitH := fitImageSize(natW, natH, maxW, maxH)
+				fitScale := float32(1)
+				if natW > 0 {
+					fitScale = fitW / natW
+				}
+				effectiveScale := fitScale
+				if a.LightboxZoom > 0 {
+					effectiveScale = a.LightboxZoom
+				}
+				dispW, dispH := fitW, fitH
+				if natW > 0 && natH > 0 {
+					dispW = max(1, natW*effectiveScale)
+					dispH = max(1, natH*effectiveScale)
+				}
+				toggleZoom := func() {
+					if a.LightboxZoom > 0 {
+						a.LightboxZoom = 0
+					} else if fitScale < 0.99 {
+						a.LightboxZoom = 1.0
+					} else {
+						a.LightboxZoom = 2.0
+					}
+					a.markOverlays()
+				}
+
+				curFitScale = fitScale
+				curEffectiveScale = effectiveScale
+				hasImage = src != nil
+
+				ui.Column().Key("img-lightbox-card").Children(func() {
 					// Header toolbar: filename + dimensions + Prev/Next + Zoom + Reveal / Open / Close.
-					ui.Row(c.Key("img-lightbox-head")).
-						FillWidth().
-						Padding(10, 14).
-						Gap(10).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Background(pal.Surface).
-						BorderWidth(0, 0, 1, 0).
-						BorderColor(pal.BorderSubtle).
-						Children(func() {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-								ui.Text(c, baseName).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine()
-								if natW > 0 && natH > 0 {
-									ui.Text(c, fmt.Sprintf("%.0f×%.0f", natW, natH)).
-										Font(pal.EffectiveMonoFont()).
-										FontSize(11).
-										TextColor(pal.TextMuted).
-										SingleLine()
+					ui.Row().Key("img-lightbox-head").Style(
+						style.Width(style.Fill),
+						style.Padding(10, 14),
+						style.Gap(10),
+						style.Align(style.Center),
+						style.Justify(style.SpaceBetween),
+						style.Background(pal.Surface),
+						style.BorderColor(pal.BorderSubtle),
+						style.BorderWidth(0, 0, 1, 0),
+					).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+							ui.Text(baseName).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(pal.Text), style.SingleLine(true))
+							if natW > 0 && natH > 0 {
+								ui.Textf("%.0f×%.0f", natW, natH).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+							}
+						})
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							if len(a.LightboxImages) > 1 {
+								hasPrev := a.LightboxIndex > 0
+								prevAttrs := []style.Attr{
+									style.Width(24),
+									style.Height(24),
+									style.Radius(7),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									components.HoverTransition,
 								}
-							})
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-								if len(a.LightboxImages) > 1 {
-									hasPrev := a.LightboxIndex > 0
-									prevBtn := ui.ButtonBase(c.Key("img-lightbox-prev")).
-										Size(24, 24).
-										Radius(7).
-										Center().
-										Label("‹").
-										Transition(components.HoverTransition)
+								if hasPrev {
+									prevAttrs = append(prevAttrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(pal.SurfaceHover)))
+								} else {
+									prevAttrs = append(prevAttrs, style.Opacity(0.32))
+								}
+								prevBtn := ui.ButtonBase().Key("img-lightbox-prev").Label("‹").Style(prevAttrs...).OnClick(func() {
 									if hasPrev {
-										prevBtn.Cursor(ui.CursorPointer)
-										if prevBtn.Hovered() {
-											prevBtn.Background(pal.SurfaceHover)
-										}
-									} else {
-										prevBtn.Opacity(0.32)
-									}
-									prevBtn.Children(func() {
-										ui.Icon(c, icons.chevronL).FontSize(12).TextColor(pal.TextSecondary)
-									})
-									if hasPrev && prevBtn.Clicked() {
 										a.stepLightboxImage(-1)
+										a.markOverlays()
 									}
-
-									ui.Text(c, fmt.Sprintf("%d / %d", a.LightboxIndex+1, len(a.LightboxImages))).
-										Font(pal.EffectiveMonoFont()).
-										FontSize(11).
-										TextColor(pal.TextMuted).
-										Padding(0, 4).
-										SingleLine()
-
-									hasNext := a.LightboxIndex < len(a.LightboxImages)-1
-									nextBtn := ui.ButtonBase(c.Key("img-lightbox-next")).
-										Size(24, 24).
-										Radius(7).
-										Center().
-										Label("›").
-										Transition(components.HoverTransition)
-									if hasNext {
-										nextBtn.Cursor(ui.CursorPointer)
-										if nextBtn.Hovered() {
-											nextBtn.Background(pal.SurfaceHover)
-										}
-									} else {
-										nextBtn.Opacity(0.32)
-									}
-									nextBtn.Children(func() {
-										ui.Icon(c, icons.chevronR).FontSize(12).TextColor(pal.TextSecondary)
-									})
-									if hasNext && nextBtn.Clicked() {
-										a.stepLightboxImage(+1)
-									}
-
-									ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(pal.BorderSubtle)
-								}
-
-								if src != nil {
-									zoomOutBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-out")).
-										Size(24, 24).
-										Radius(7).
-										Center().
-										Cursor(ui.CursorPointer).
-										Label("−").
-										Transition(components.HoverTransition)
-									if zoomOutBtn.Hovered() {
-										zoomOutBtn.Background(pal.SurfaceHover)
-									}
-									zoomOutBtn.Children(func() {
-										ui.Text(c, "−").FontSize(13).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
-									})
-									if zoomOutBtn.Clicked() {
-										a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
-									}
-
-									pctLabel := fmt.Sprintf("%.0f%%", effectiveScale*100)
-									zoomResetBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-reset")).
-										Padding(3, 7).
-										Radius(7).
-										Center().
-										Cursor(ui.CursorPointer).
-										Label(pctLabel).
-										Transition(components.HoverTransition)
-									if zoomResetBtn.Hovered() {
-										zoomResetBtn.Background(pal.SurfaceHover)
-									}
-									zoomResetBtn.Children(func() {
-										ui.Text(c, pctLabel).Font(pal.EffectiveMonoFont()).FontSize(11).TextColor(pal.TextSecondary).SingleLine()
-									})
-									if zoomResetBtn.Clicked() {
-										toggleZoom()
-									}
-
-									zoomInBtn := ui.ButtonBase(c.Key("img-lightbox-zoom-in")).
-										Size(24, 24).
-										Radius(7).
-										Center().
-										Cursor(ui.CursorPointer).
-										Label("+").
-										Transition(components.HoverTransition)
-									if zoomInBtn.Hovered() {
-										zoomInBtn.Background(pal.SurfaceHover)
-									}
-									zoomInBtn.Children(func() {
-										ui.Text(c, "+").FontSize(13).FontWeight(500).TextColor(pal.TextSecondary).SingleLine()
-									})
-									if zoomInBtn.Clicked() {
-										a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
-									}
-
-									ui.Box(c).Width(1).Height(14).Margin(0, 4).Background(pal.BorderSubtle)
-								}
-
-								if !isRemoteOrData {
-									revealBtn := ui.ButtonBase(c.Key("img-lightbox-reveal")).
-										Padding(4, 8).
-										Radius(7).
-										Gap(5).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("Reveal " + baseName).
-										Transition(components.HoverTransition)
-									if revealBtn.Hovered() {
-										revealBtn.Background(pal.SurfaceHover)
-									}
-									revealBtn.Children(func() {
-										ui.Icon(c, icons.folder).FontSize(12).TextColor(pal.TextSecondary)
-									})
-									if revealBtn.Clicked() {
-										a.revealLocalFile(imgTarget)
-									}
-								}
-
-								if !isDataURI {
-									openBtn := ui.ButtonBase(c.Key("img-lightbox-open")).
-										Padding(4, 8).
-										Radius(7).
-										Gap(5).
-										AlignItems(ui.Center).
-										Cursor(ui.CursorPointer).
-										Label("Open " + baseName).
-										Transition(components.HoverTransition)
-									if openBtn.Hovered() {
-										openBtn.Background(pal.SurfaceHover)
-									}
-									openBtn.Children(func() {
-										ui.Icon(c, icons.external).FontSize(12).TextColor(pal.TextSecondary)
-									})
-									if openBtn.Clicked() {
-										a.openExternalURL(imgTarget)
-									}
-								}
-
-								closeBtn := ui.ButtonBase(c.Key("img-lightbox-close")).
-									Size(26, 26).
-									Radius(7).
-									Center().
-									Cursor(ui.CursorPointer).
-									Label(a.t(c, "menu.close")).
-									Transition(components.HoverTransition)
-								if closeBtn.Hovered() {
-									closeBtn.Background(pal.SurfaceHover)
-								}
-								closeBtn.Children(func() {
-									ui.Icon(c, icons.closeX).FontSize(12).TextColor(pal.TextSecondary)
 								})
-								if closeBtn.Clicked() {
-									open = false
+								prevBtn.Children(func() {
+									ui.Icon(icons.chevronL).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+								})
+
+								ui.Textf("%d / %d", a.LightboxIndex+1, len(a.LightboxImages)).Style(
+									style.Font(pal.EffectiveMonoFont()),
+									style.FontSize(11),
+									style.TextColor(pal.TextMuted),
+									style.Padding(0, 4),
+									style.SingleLine(true),
+								)
+
+								hasNext := a.LightboxIndex < len(a.LightboxImages)-1
+								nextAttrs := []style.Attr{
+									style.Width(24),
+									style.Height(24),
+									style.Radius(7),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									components.HoverTransition,
 								}
+								if hasNext {
+									nextAttrs = append(nextAttrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(pal.SurfaceHover)))
+								} else {
+									nextAttrs = append(nextAttrs, style.Opacity(0.32))
+								}
+								nextBtn := ui.ButtonBase().Key("img-lightbox-next").Label("›").Style(nextAttrs...).OnClick(func() {
+									if hasNext {
+										a.stepLightboxImage(+1)
+										a.markOverlays()
+									}
+								})
+								nextBtn.Children(func() {
+									ui.Icon(icons.chevronR).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+								})
+
+								ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 4), style.Background(pal.BorderSubtle))
+							}
+
+							if src != nil {
+								zoomOutBtn := ui.ButtonBase().Key("img-lightbox-zoom-out").Label("−").Style(
+									style.Width(24),
+									style.Height(24),
+									style.Radius(7),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.SurfaceHover)),
+									components.HoverTransition,
+								).OnClick(func() {
+									a.LightboxZoom = stepLightboxZoom(effectiveScale, -1)
+									a.markOverlays()
+								})
+								zoomOutBtn.Children(func() {
+									ui.Text("−").Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+								})
+
+								pctLabel := fmt.Sprintf("%.0f%%", effectiveScale*100)
+								zoomResetBtn := ui.ButtonBase().Key("img-lightbox-zoom-reset").Label(pctLabel).Style(
+									style.Padding(3, 7),
+									style.Radius(7),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.SurfaceHover)),
+									components.HoverTransition,
+								).OnClick(toggleZoom)
+								zoomResetBtn.Children(func() {
+									ui.Text(pctLabel).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+								})
+
+								zoomInBtn := ui.ButtonBase().Key("img-lightbox-zoom-in").Label("+").Style(
+									style.Width(24),
+									style.Height(24),
+									style.Radius(7),
+									style.Align(style.Center),
+									style.Justify(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.SurfaceHover)),
+									components.HoverTransition,
+								).OnClick(func() {
+									a.LightboxZoom = stepLightboxZoom(effectiveScale, +1)
+									a.markOverlays()
+								})
+								zoomInBtn.Children(func() {
+									ui.Text("+").Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+								})
+
+								ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 4), style.Background(pal.BorderSubtle))
+							}
+
+							if !isRemoteOrData {
+								revealBtn := ui.ButtonBase().Key("img-lightbox-reveal").Label("Reveal "+baseName).Style(
+									style.Padding(4, 8),
+									style.Radius(7),
+									style.Gap(5),
+									style.Align(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.SurfaceHover)),
+									components.HoverTransition,
+								).OnClick(func() {
+									a.revealLocalFile(imgTarget)
+								})
+								revealBtn.Children(func() {
+									ui.Icon(icons.folder).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+								})
+							}
+
+							if !isDataURI {
+								openBtn := ui.ButtonBase().Key("img-lightbox-open").Label("Open "+baseName).Style(
+									style.Padding(4, 8),
+									style.Radius(7),
+									style.Gap(5),
+									style.Align(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(pal.SurfaceHover)),
+									components.HoverTransition,
+								).OnClick(func() {
+									a.openExternalURL(imgTarget)
+								})
+								openBtn.Children(func() {
+									ui.Icon(icons.external).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+								})
+							}
+
+							closeBtn := ui.ButtonBase().Key("img-lightbox-close").Label(a.t("menu.close")).Style(
+								style.Width(26),
+								style.Height(26),
+								style.Radius(7),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(pal.SurfaceHover)),
+								components.HoverTransition,
+							).OnClick(func() {
+								a.closeImageLightbox()
+								a.markOverlays()
+							})
+							closeBtn.Children(func() {
+								ui.Icon(icons.closeX).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 							})
 						})
+					})
 
 					// Image viewport: click image to toggle Fit vs 100% (or 200%), with
 					// 2D scrolling when zoomed larger than the available viewport.
 					if src != nil {
+						imgSrc := src
 						renderImg := func() {
-							img := ui.Image(c.Key("img-lightbox-img"), src).
-								Size(dispW, dispH).
-								Radius(8).
-								Cursor(ui.CursorPointer).
-								Label(baseName)
-							if img.Clicked() {
-								toggleZoom()
-							}
+							ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
+								Label(baseName).
+								Style(style.Width(dispW), style.Height(dispH), style.Radius(8), style.Cursor(style.CursorPointer)).
+								OnClick(toggleZoom)
 						}
 						if dispW > maxW+1 || dispH > maxH+1 {
-							ui.ScrollBoth(c.Key("img-lightbox-scroll")).
-								Width(maxW).
-								Height(maxH).
-								Background(pal.SurfaceMuted).
-								Padding(14).
-								Children(renderImg)
+							ui.ScrollView().Key("img-lightbox-scroll").Style(
+								style.Overflow(style.ScrollBoth),
+								style.Width(maxW),
+								style.Height(maxH),
+								style.Background(pal.SurfaceMuted),
+								style.Padding(14),
+							).Children(renderImg)
 						} else {
-							ui.Box(c.Key("img-lightbox-body")).
-								Padding(14).
-								Background(pal.SurfaceMuted).
-								Center().
-								Children(renderImg)
+							ui.Box().Key("img-lightbox-body").Style(
+								style.Padding(14),
+								style.Background(pal.SurfaceMuted),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+							).Children(renderImg)
 						}
 					} else {
-						ui.Box(c.Key("img-lightbox-loading")).
-							Size(320, 200).
-							Background(pal.SurfaceMuted).
-							Center().
-							Children(func() {
-								ui.Text(c, baseName).FontSize(12).TextColor(pal.TextMuted)
-							})
+						ui.Box().Key("img-lightbox-loading").Style(
+							style.Width(320),
+							style.Height(200),
+							style.Background(pal.SurfaceMuted),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+						).Children(func() {
+							ui.Text(baseName).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+						})
 					}
 				})
 			})
+		})
 	})
-	if !open {
-		a.closeImageLightbox()
-	}
 }

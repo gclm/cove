@@ -10,6 +10,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/components"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -124,6 +125,7 @@ func (a *App) OpenAgentSettingsAndCheckUpdates() {
 	a.SettingsSection = settingsSecAgents
 	a.OpenSettings()
 	a.CheckAgentUpdates(true)
+	a.Sync()
 }
 
 // CheckAgentUpdates checks all installed local CLI coding agents for newer
@@ -173,6 +175,8 @@ func (a *App) CheckAgentUpdate(prov Provider, manual bool) {
 	prevVer := entry.CurrentVersion
 	entry.Phase = AgentUpdateChecking
 	entry.ErrorMsg = ""
+	a.markSettings()
+	a.markSidebar()
 	u := a.agentUpdater()
 
 	go func() {
@@ -248,6 +252,8 @@ func (a *App) UpdateAgent(prov Provider) {
 			entry.Phase = AgentUpdateError
 			entry.ErrorMsg = err.Error()
 			entry.PlanError = err.Error()
+			a.markSettings()
+			a.markSidebar()
 			return
 		}
 		entry.UpdatePlan = plan
@@ -267,6 +273,8 @@ func (a *App) UpdateAgent(prov Provider) {
 		entry.Logs = append(entry.Logs, "$ "+plan.DisplayCommand)
 	}
 	entry.LogsOpen = true
+	a.markSettings()
+	a.markSidebar()
 
 	agentName := modelLabelFor(prov)
 	go func() {
@@ -296,7 +304,7 @@ func (a *App) UpdateAgent(prov Provider) {
 				cur.Phase = AgentUpdateError
 				cur.ErrorMsg = runErr.Error()
 				cur.LogsOpen = true
-				a.toast(nil, a.tf(nil, "toast.agentUpdateFailed", map[string]any{
+				a.toast(a.tf("toast.agentUpdateFailed", map[string]any{
 					"agent": agentName,
 					"err":   runErr.Error(),
 				}))
@@ -339,7 +347,7 @@ func (a *App) UpdateAgent(prov Provider) {
 			if verLabel == "" {
 				verLabel = formatAgentVersion(cur.LatestVersion)
 			}
-			a.toast(nil, a.tf(nil, "toast.agentUpdated", map[string]any{
+			a.toast(a.tf("toast.agentUpdated", map[string]any{
 				"agent":   agentName,
 				"version": verLabel,
 			}))
@@ -420,7 +428,7 @@ func (a *App) shouldShowSidebarAgentUpdatePill() bool {
 // renderSidebarAgentUpdatePill draws a quiet clickable pill above the sidebar
 // footer when one or more enabled CLI agents have updates available or are
 // currently updating. Clicking opens Settings -> Agents.
-func (a *App) renderSidebarAgentUpdatePill(c *ui.Context, pal components.Palette) {
+func (a *App) renderSidebarAgentUpdatePill(pal components.Palette) {
 	if !a.shouldShowSidebarAgentUpdatePill() {
 		return
 	}
@@ -432,9 +440,9 @@ func (a *App) renderSidebarAgentUpdatePill(c *ui.Context, pal components.Palette
 	isUpdating := len(updating) > 0
 	if isUpdating {
 		if len(updating) == 1 {
-			label = a.tf(c, "settings.agents.sidebarUpdatingOne", map[string]any{"agent": providerShortName(updating[0])})
+			label = a.tf("settings.agents.sidebarUpdatingOne", map[string]any{"agent": providerShortName(updating[0])})
 		} else {
-			label = a.tf(c, "settings.agents.sidebarUpdatingMany", map[string]any{"count": len(updating)})
+			label = a.tf("settings.agents.sidebarUpdatingMany", map[string]any{"count": len(updating)})
 		}
 	} else if len(avail) == 1 {
 		prov := avail[0]
@@ -442,46 +450,48 @@ func (a *App) renderSidebarAgentUpdatePill(c *ui.Context, pal components.Palette
 		if entry := a.AgentUpdates[prov]; entry != nil {
 			ver = formatAgentVersion(entry.LatestVersion)
 		}
-		label = a.tf(c, "settings.agents.sidebarUpdateOne", map[string]any{
+		label = a.tf("settings.agents.sidebarUpdateOne", map[string]any{
 			"agent":   providerShortName(prov),
 			"version": ver,
 		})
 	} else {
-		label = a.tf(c, "settings.agents.sidebarUpdateMany", map[string]any{"count": len(avail)})
+		label = a.tf("settings.agents.sidebarUpdateMany", map[string]any{"count": len(avail)})
 	}
 
-	ui.Box(c.Key("sidebar-agent-update-wrap")).FillWidth().Padding(0, 10, 6, 10).Shrink(0).Children(func() {
-		btn := ui.ButtonBase(c.Key("sidebar-agent-update-pill")).
-			FillWidth().
-			Padding(7, 10).
-			Radius(10).
-			Background(pal.Surface).
-			Border(1, pal.Border).
-			Justify(ui.SpaceBetween).
-			AlignItems(ui.Center).
-			Gap(8).
-			Cursor(ui.CursorPointer).
-			Label(label)
-		if btn.Hovered() {
-			btn.Background(pal.SurfaceHover).BorderColor(pal.BorderStrong)
-		}
-		btn.Transition(components.HoverTransition)
-		components.ApplyPressScale(btn, 0.98)
-		btn.Children(func() {
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-				if isUpdating {
-					ui.Spinner(c).FontSize(11).TextColor(pal.TextSecondary)
-				} else {
-					ui.Box(c).Size(7, 7).Radius(components.RadiusPill).Background(pal.Success).Shrink(0)
-				}
-				ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).MinWidth(0)
+	ui.Box().Key("sidebar-agent-update-wrap").Style(s.Width(s.Fill), s.Padding(0, 10, 6, 10), s.NoShrink(true)).Children(func() {
+		btn := ui.ButtonBase().Key("sidebar-agent-update-pill").
+			Label(label).
+			Style(
+				s.Width(s.Fill),
+				s.Padding(7, 10),
+				s.Radius(10),
+				s.Background(pal.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(pal.Border),
+				s.Justify(s.SpaceBetween),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(pal.SurfaceHover), s.BorderColor(pal.BorderStrong)),
+				components.HoverTransition,
+				components.PressScale(0.98),
+			).
+			OnClick(func() {
+				a.SettingsSection = settingsSecAgents
+				a.OpenSettings()
+				a.Sync()
 			})
-			ui.Icon(c, icons.chevronR).FontSize(11).TextColor(pal.TextMuted)
+		btn.Children(func() {
+			ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+				if isUpdating {
+					ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+				} else {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+				}
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			})
+			ui.Icon(icons.chevronR).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 		})
-		if btn.Clicked() {
-			a.SettingsSection = settingsSecAgents
-			a.OpenSettings()
-		}
 	})
 }
 

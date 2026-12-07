@@ -151,10 +151,12 @@ func TestAgentUpdatesSettingsSidebarAndInAppUpgradeFlow(t *testing.T) {
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-agent-updates-light-zh.png"), tester.Image())
 		app.ThemeMode = 2
+		app.Sync()
 		tester.Frame()
 		tester.Advance(260 * time.Millisecond)
 		savePNG(t, filepath.Join(dir, "cove-agent-updates-dark-zh.png"), tester.Image())
 		app.ThemeMode = 1
+		app.Sync()
 		tester.Frame()
 	}
 
@@ -290,6 +292,7 @@ func TestAgentUpdateErrorRetryAndCancel(t *testing.T) {
 	// Open via Command Palette -> filter and click Check Agent Updates.
 	app.OpenCommandPalette()
 	app.CommandPalette.Query = "agent update"
+	app.Sync()
 	tester.Frame()
 	if err := tester.Click("Check Agent Updates"); err != nil {
 		t.Fatalf("click Check Agent Updates in command palette: %v", err)
