@@ -570,3 +570,272 @@ func TestSemanticToolCallsRenderingAndPersistence(t *testing.T) {
 		t.Fatalf("semantic tool fields lost after persistence round-trip: %+v", restoredCmd)
 	}
 }
+
+func TestLegacyTruncatedToolHistoryRendersCleanly(t *testing.T) {
+	dir := t.TempDir()
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	th.WorktreePath = dir
+	msg := &Message{
+		ID:           "m-legacy-trunc",
+		WorkDuration: "3s",
+		WorkOpen:     true,
+		Tools: &ToolCallGroup{
+			ID:   "tg-legacy",
+			Open: true,
+			Items: []*ToolCallItem{
+				{
+					ID:     "tc-edit-recover",
+					Kind:   "edit",
+					Label:  "edit_file " + filepath.Join(dir, "internal/ui") + "/…",
+					Detail: "Made 1 replacement in " + filepath.Join(dir, "internal/ui/chat.go") + " starting at line 10 (+1/-1 lines).",
+					Meta:   "0.3s",
+				},
+				{
+					ID:     "tc-read-trunc",
+					Kind:   "file",
+					Label:  "read_file " + filepath.Join(dir, "internal/ui") + "/…",
+					Detail: "Showing lines 1-20 of 20\npackage coveui",
+					Meta:   "0.2s",
+				},
+				{
+					ID:    "tc-plan-legacy",
+					Kind:  "file",
+					Label: "update_steps Run update_steps",
+					Meta:  "0.1s",
+				},
+			},
+		},
+	}
+	th.Messages = []*Message{
+		{ID: "m-legacy-u", IsUser: true, Text: "Legacy history check"},
+		msg,
+	}
+	a.Sync()
+	tester.Frame()
+
+	// 1. Recoverable legacy edit_file renders full file badge + basename.
+	if !tester.HasText("GO") || !tester.HasText("chat.go") {
+		t.Fatalf("expected legacy truncated edit_file to recover chat.go with GO badge")
+	}
+	// 2. Unrecoverable truncated read_file renders clean relative truncated path (never bare "…").
+	if !tester.HasText("internal/ui/…") {
+		t.Fatalf("expected unrecoverable truncated read_file to render clean relative path internal/ui/…")
+	}
+	if tester.HasText("…") && !tester.HasText("internal/ui/…") {
+		t.Fatalf("unexpected bare ellipsis filename")
+	}
+	// 3. Redundant "Run update_steps" title is stripped from plan rows.
+	if !tester.HasText("更新计划") || tester.HasText("Run update_steps") {
+		t.Fatalf("expected 更新计划 without redundant Run update_steps target")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-legacy-truncated-fix-dark.png"), tester.Image())
+	}
+}
+
+func TestClickingToolFileRowOpensRightDiffPanel(t *testing.T) {
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	th := a.activeThread()
+	if th == nil || len(th.Messages) < 2 {
+		t.Fatalf("expected seeded thread with messages")
+	}
+	msg := th.Messages[1]
+	msg.WorkOpen = true
+	msg.Tools.Open = true
+	a.ShowDiff = false
+	a.ActiveFileIdx = 0
+	a.Sync()
+	a.activeTab().chatScroll().ScrollTo(0, 0)
+	tester.Frame()
+
+	// 1. Clicking an edited file tool row opens the right Diff panel on that file.
+	if err := tester.Click("编辑 routes.go"); err != nil {
+		t.Fatalf("click 编辑 routes.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveThreadID != th.ID || a.ActiveFileIdx != 1 {
+		t.Fatalf("expected right Diff drawer open on routes.go (idx=1), got show=%v thread=%q idx=%d",
+			a.ShowDiff, a.ActiveThreadID, a.ActiveFileIdx)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-file-diff-dark.png"), tester.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-tool-file-diff-light.png"), tester.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tester.Frame()
+	}
+
+	// 2. Clicking a created file tool row switches the right Diff panel to rate_limit.go.
+	if err := tester.Click("创建 rate_limit.go"); err != nil {
+		t.Fatalf("click 创建 rate_limit.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != 0 {
+		t.Fatalf("expected right Diff drawer switched to rate_limit.go (idx=0), got show=%v idx=%d",
+			a.ShowDiff, a.ActiveFileIdx)
+	}
+
+	// 3. Clicking a failed edit row expands its error detail instead of opening Diff.
+	a.ShowDiff = false
+	failItem := &ToolCallItem{
+		ID:     "tc-fail-edit",
+		Kind:   "edit",
+		Action: agent.ToolActionEdit,
+		Target: "internal/api/readonly.go",
+		Label:  "Edit internal/api/readonly.go",
+		Failed: true,
+		Detail: "PermissionError: file is read-only",
+	}
+	msg.Tools.Items = append(msg.Tools.Items, failItem)
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("编辑 readonly.go"); err != nil {
+		t.Fatalf("click failed edit row: %v", err)
+	}
+	if !failItem.Open || a.ShowDiff {
+		t.Fatalf("expected failed edit click to expand detail without opening Diff, got open=%v showDiff=%v", failItem.Open, a.ShowDiff)
+	}
+	// Verify snapshot-only diff file (e.g. post-commit) also opens cleanly in the right Diff drawer.
+	snapOnly := newDiffFile("snapshot.go", "internal/snap/snapshot.go", "A", "", "package snap\n")
+	msg.InlineDiff = &InlineDiffBlock{Files: []*DiffFile{snapOnly}}
+	msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+		ID:     "tc-snap-write",
+		Kind:   "edit",
+		Action: agent.ToolActionWrite,
+		Target: "internal/snap/snapshot.go",
+		Label:  "Create internal/snap/snapshot.go",
+	})
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("创建 snapshot.go"); err != nil {
+		t.Fatalf("click 创建 snapshot.go: %v", err)
+	}
+	if !a.ShowDiff || a.ActiveFileIdx != len(th.Files)-1 || th.Files[a.ActiveFileIdx].Path != "internal/snap/snapshot.go" {
+		t.Fatalf("expected snapshot-only file opened in right Diff panel, got show=%v idx=%d", a.ShowDiff, a.ActiveFileIdx)
+	}
+}
+
+func TestToolFileImageClickOpensLightboxAndNonImageOpensEditorOrOS(t *testing.T) {
+	dir := t.TempDir()
+	shotDark := filepath.Join(dir, "shot_dark.png")
+	shotLight := filepath.Join(dir, "shot_light.png")
+	if err := os.WriteFile(shotDark, writeSyntheticPNGBytes(t, 48, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shotLight, writeSyntheticPNGBytes(t, 48, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codeFile := filepath.Join(dir, "internal", "sample.go")
+	if err := os.MkdirAll(filepath.Dir(codeFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codeFile, []byte("package internal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pdfFile := filepath.Join(dir, "docs", "spec.pdf")
+	if err := os.MkdirAll(filepath.Dir(pdfFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pdfFile, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	var openedEditorPath string
+	var openedEditorLine int
+	a.openEditorFileFunc = func(_ int, p string, line, _ int) {
+		openedEditorPath = p
+		openedEditorLine = line
+	}
+	var openedExternalPath string
+	a.openURLFunc = func(u string) {
+		openedExternalPath = u
+	}
+
+	th := a.activeThread()
+	th.WorktreePath = dir
+	msg := &Message{
+		ID:           "m-file-open",
+		WorkDuration: "2s",
+		WorkOpen:     true,
+		Tools: &ToolCallGroup{
+			ID:   "tg-file-open",
+			Open: true,
+			Items: []*ToolCallItem{
+				{
+					ID:     "tc-img-1",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: shotDark,
+					Label:  "Read " + shotDark,
+					Detail: "Showing binary file of type image/png",
+				},
+				{
+					ID:     "tc-img-2",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: shotLight,
+					Label:  "Read " + shotLight,
+					Detail: "Showing binary file of type image/png",
+				},
+				{
+					ID:     "tc-code-nodetail",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: codeFile + ":42-80",
+					Label:  "Read internal/sample.go:42-80",
+				},
+				{
+					ID:     "tc-pdf",
+					Kind:   "file",
+					Action: agent.ToolActionRead,
+					Target: pdfFile,
+					Label:  "Read docs/spec.pdf",
+					Detail: "PDF metadata",
+				},
+			},
+		},
+	}
+	th.Messages = []*Message{
+		{ID: "m-file-open-u", IsUser: true, Text: "Inspect files"},
+		msg,
+	}
+	a.Sync()
+	tester.Frame()
+
+	// 1. Clicking an image tool row opens Cove's Lightbox with thread-wide image navigation.
+	if err := tester.Click("读取 shot_dark.png"); err != nil {
+		t.Fatalf("click image tool row: %v", err)
+	}
+	if a.LightboxImagePath != shotDark || len(a.LightboxImages) != 2 || a.LightboxIndex != 0 {
+		t.Fatalf("expected Lightbox open on shot_dark.png (0/2), got path=%q idx=%d len=%d",
+			a.LightboxImagePath, a.LightboxIndex, len(a.LightboxImages))
+	}
+	a.stepLightboxImage(+1)
+	if a.LightboxImagePath != shotLight || a.LightboxIndex != 1 {
+		t.Fatalf("expected Lightbox next image shot_light.png, got path=%q idx=%d", a.LightboxImagePath, a.LightboxIndex)
+	}
+	a.closeImageLightbox()
+	a.Sync()
+	tester.Frame()
+
+	// 2. Clicking a code read row with no inline detail opens the file in IDE at its #L start line.
+	if err := tester.Click("读取 sample.go #L42-80"); err != nil {
+		t.Fatalf("click code read row without detail: %v", err)
+	}
+	if openedEditorPath != codeFile || openedEditorLine != 42 {
+		t.Fatalf("expected editor opened at (%q, line 42), got (%q, line %d)", codeFile, openedEditorPath, openedEditorLine)
+	}
+
+	// 3. Clicking a non-code document (PDF) opens it in the OS default app.
+	if err := tester.Click("读取 spec.pdf"); err != nil {
+		t.Fatalf("click PDF tool row: %v", err)
+	}
+	if openedExternalPath != pdfFile {
+		t.Fatalf("expected OS external open on %q, got %q", pdfFile, openedExternalPath)
+	}
+}
