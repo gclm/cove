@@ -425,27 +425,27 @@ func TestFirstLaunchOnboardingFlow(t *testing.T) {
 		}
 	}
 
-	// Now Claude + Antigravity + OpenCode + Hermes should be enabled (4 selected), Codex disabled.
-	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] {
+	// Now Claude + Antigravity + OpenCode + Hermes + ZCode should be enabled (5 selected), Codex disabled.
+	if app.EnabledAgents[ProviderCodex] || !app.EnabledAgents[ProviderClaude] || !app.EnabledAgents[ProviderAntigravity] || !app.EnabledAgents[ProviderOpenCode] || !app.EnabledAgents[ProviderHermes] || !app.EnabledAgents[ProviderZCode] {
 		t.Fatalf("unexpected enabled agents map: %+v", app.EnabledAgents)
 	}
 
 	// Finish onboarding and verify workspace opens + preferences persisted.
-	if err := tester.Click("进入 Cove (4)"); err != nil {
-		t.Fatalf("click 进入 Cove (4): %v", err)
+	if err := tester.Click("进入 Cove (5)"); err != nil {
+		t.Fatalf("click 进入 Cove (5): %v", err)
 	}
 	if app.ShowOnboarding {
 		t.Fatalf("expected ShowOnboarding false after completion")
 	}
-	if got := len(app.enabledModels()); got != 4 {
-		t.Fatalf("expected 4 enabled models, got %d", got)
+	if got := len(app.enabledModels()); got != 5 {
+		t.Fatalf("expected 5 enabled models, got %d", got)
 	}
 
 	saved, err := config.Load(prefsPath)
 	if err != nil {
 		t.Fatalf("reload saved prefs: %v", err)
 	}
-	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 4 {
+	if !saved.Onboarded || saved.Locale != "" || len(saved.EnabledAgents) != 5 {
 		t.Fatalf("unexpected persisted prefs: %+v", saved)
 	}
 }
@@ -497,7 +497,7 @@ func TestSettingsPageNavigationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted settings: %v", err)
 	}
-	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 4 {
+	if saved.ThemeMode != 2 || len(saved.EnabledAgents) != 5 {
 		t.Fatalf("unexpected saved settings: %+v", saved)
 	}
 
@@ -1261,6 +1261,7 @@ func TestBrandIconsUseSupportedSVG(t *testing.T) {
 		"antigravity": icons.antigravity,
 		"opencode":    icons.opencode,
 		"hermes":      icons.hermes,
+		"zcode":       icons.zcode,
 	}
 	for name, svg := range brands {
 		if svg == nil {
@@ -3769,6 +3770,194 @@ func TestHermesModelPickerModeAndHandoff(t *testing.T) {
 	}
 }
 
+func TestZCodeModelPickerModeAndHandoff(t *testing.T) {
+	// 1. Blank tab: select ZCode provider + model + permission mode in Light and Dark themes.
+	app, tester := newHeadlessApp(false, "en")
+	if err := tester.Click("New"); err != nil {
+		t.Fatalf("click New: %v", err)
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatalf("open blank model picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("ZCode"); err != nil {
+		t.Fatalf("select ZCode tab: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-zcode-picker-light.png"), tester.Image())
+	}
+	if err := tester.Click("GLM-5.3"); err != nil {
+		t.Fatalf("pick GLM-5.3: %v", err)
+	}
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	if tab.NewProvider != ProviderZCode {
+		t.Fatalf("expected blank tab provider ZCode, got %s", tab.NewProvider)
+	}
+	if tab.NewModelID != "GLM-5.3" {
+		t.Fatalf("expected blank tab model GLM-5.3, got %q", tab.NewModelID)
+	}
+	if tab.NewMode != agent.ModeZCodeBuild {
+		t.Fatalf("expected normalized default ZCode mode build, got %q", tab.NewMode)
+	}
+
+	// Open ZCode permission mode picker in Dark mode and choose Guarded.
+	app.ThemeMode = 2
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Build (Default) ▾"); err != nil {
+		t.Fatalf("open ZCode mode picker: %v", err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-zcode-mode-dark.png"), tester.Image())
+	}
+	if err := tester.Click("Guarded"); err != nil {
+		t.Fatalf("select ZCode Guarded mode: %v", err)
+	}
+	if tab.NewMode != agent.ModeZCodeGuarded {
+		t.Fatalf("expected ZCode mode guarded, got %q", tab.NewMode)
+	}
+
+	// 2. Handoff an active Claude thread to ZCode in the same worktree.
+	app2, tester2 := newHeadlessApp(false, "en")
+	orig := app2.activeThread()
+	if err := tester2.Click("Claude ▾"); err != nil {
+		t.Fatalf("open bound model picker: %v", err)
+	}
+	if err := tester2.Click("ZCode"); err != nil {
+		t.Fatalf("click ZCode handoff button: %v", err)
+	}
+	handoff := app2.activeThread()
+	if handoff.ID == orig.ID || handoff.Provider != ProviderZCode {
+		t.Fatalf("expected ZCode handoff thread, got id=%s provider=%s", handoff.ID, handoff.Provider)
+	}
+	if handoff.WorktreePath != orig.WorktreePath || handoff.Branch != orig.Branch {
+		t.Fatalf("expected handoff to preserve worktree/branch, got %s / %s", handoff.WorktreePath, handoff.Branch)
+	}
+	if tag := shortModelTag(&Thread{Provider: ProviderZCode, ModelID: "account:zai::GLM-5.3"}); tag != "glm-5.3" {
+		t.Fatalf("expected shortModelTag to strip provider:: prefix, got %q", tag)
+	}
+}
+
+type zcodeTestRunnerFunc func(context.Context, agent.RunRequest, func(agent.Event)) (*agent.RunHandle, error)
+
+func (f zcodeTestRunnerFunc) Start(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+	return f(ctx, req, onEvent)
+}
+
+func TestZCodeLiveUserInputAndSteerUI(t *testing.T) {
+	mockCLIPath(t, ProviderZCode)
+	app, tester := newHeadlessApp(false, "en")
+	app.RefreshCLIStatus()
+
+	th := app.activeThread()
+	th.IsDemo = false
+	th.Provider = ProviderZCode
+	th.WorktreePath = t.TempDir()
+	th.Messages = nil
+
+	var (
+		cancelled  bool
+		gotQID     string
+		gotAnswer  string
+		gotSteer   string
+		emitEvent  func(agent.Event)
+		startedCh  = make(chan struct{})
+		turnDoneCh = make(chan struct{})
+	)
+	app.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+		emitEvent = onEvent
+		h := agent.NewInteractiveRunHandle(func() {
+			cancelled = true
+		}, turnDoneCh, nil).WithUserInputResolver(func(qid, ans string) bool {
+			gotQID = qid
+			gotAnswer = ans
+			return true
+		}).WithSteer(func(prompt string, _ []string) bool {
+			gotSteer = prompt
+			return true
+		})
+		close(startedCh)
+		return h, nil
+	})
+
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	app.dispatchPromptToThread(tab, th, "Design the API", nil, nil)
+
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected mock runner Start to be invoked")
+	}
+
+	// 1. Live reverse RPC question card resolves directly on RunHandle without queueing.
+	emitEvent(agent.Event{
+		Kind:       agent.EventQuestions,
+		QuestionID: "zcode-q-1",
+		Questions: []agent.QuestionItem{
+			{
+				Prompt: "Pick transport",
+				Options: []agent.QuestionOption{
+					{Number: 1, Label: "NDJSON stdio"},
+					{Number: 2, Label: "WebSocket"},
+				},
+			},
+		},
+	})
+	app.Sync()
+	tester.Frame()
+
+	liveMsg := th.runningMessage
+	if liveMsg == nil || liveMsg.Questions == nil || liveMsg.Questions.QuestionID != "zcode-q-1" {
+		t.Fatalf("expected live QuestionCard with QuestionID zcode-q-1, got %+v", liveMsg)
+	}
+	if th.Status != StatusWaiting {
+		t.Fatalf("expected StatusWaiting on interactive question, got %v", th.Status)
+	}
+	// Verify the live QuestionCard is actually clickable in the rendered UI while
+	// ThinkingLive is still true (guards against interactive-mode deadlock).
+	if err := tester.Click("NDJSON stdio"); err != nil {
+		t.Fatalf("click live QuestionCard option: %v", err)
+	}
+	if err := tester.Click("Submit answers"); err != nil {
+		t.Fatalf("click live QuestionCard submit button: %v", err)
+	}
+	if gotQID != "zcode-q-1" || !strings.Contains(gotAnswer, "NDJSON stdio") {
+		t.Fatalf("expected ResolveUserInput(zcode-q-1, NDJSON stdio), got qid=%q ans=%q", gotQID, gotAnswer)
+	}
+	if len(th.Queue) != 0 || cancelled {
+		t.Fatalf("expected live input resolution without queueing or cancelling (queue=%d cancelled=%v)", len(th.Queue), cancelled)
+	}
+	if th.Status != StatusRunning {
+		t.Fatalf("expected StatusRunning after answering live question, got %v", th.Status)
+	}
+
+	// 2. Mid-flight steering invokes RunHandle.Steer without cancelling the live process
+	//    and routes subsequent streamed text into the new post-steer assistant message.
+	emitEvent(agent.Event{Kind: agent.EventText, Text: "Initial draft"})
+	tab.ComposerInput = "Switch to Go tests"
+	app.steerMessageInTab(pane, tab)
+
+	if cancelled {
+		t.Fatal("expected native in-flight steer to avoid cancelling active process")
+	}
+	if gotSteer != "Switch to Go tests" {
+		t.Fatalf("expected Steer prompt 'Switch to Go tests', got %q", gotSteer)
+	}
+	emitEvent(agent.Event{Kind: agent.EventText, Text: "Updated with Go tests"})
+	emitEvent(agent.Event{Kind: agent.EventDone})
+	close(turnDoneCh)
+
+	if len(th.Messages) != 4 {
+		t.Fatalf("expected 4 chronological messages [user1, assistant1, userSteer, assistant2], got %d", len(th.Messages))
+	}
+	if th.Messages[1].Text != "Initial draft" || th.Messages[2].Text != "Switch to Go tests" || th.Messages[3].Text != "Updated with Go tests" {
+		t.Fatalf("unexpected chronological messages: %q | %q | %q", th.Messages[1].Text, th.Messages[2].Text, th.Messages[3].Text)
+	}
+}
+
 func TestToolRailItemRendersOpenCodeArgsAndOutput(t *testing.T) {
 	app, tester := newHeadlessApp(true, "zh-Hans")
 	th := app.activeThread()
@@ -4066,7 +4255,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 8. Missing CLI disables the Default model trigger so it cannot open the picker.
-	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode, ProviderHermes)
+	mockCLIPath(t, ProviderClaude, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode)
 	app.RefreshCLIStatus()
 	app.Sync()
 	tester.Frame()
@@ -4088,8 +4277,8 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 	app.SettingsSearch = "默认模型"
 	tester.Frame()
-	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") || !tester.HasText("Hermes") {
-		t.Fatalf("expected searching '默认模型' in Settings to match all 5 agents")
+	if !tester.HasText("Claude") || !tester.HasText("Codex") || !tester.HasText("Antigravity") || !tester.HasText("OpenCode") || !tester.HasText("Hermes") || !tester.HasText("ZCode") {
+		t.Fatalf("expected searching '默认模型' in Settings to match all 6 agents")
 	}
 }
 

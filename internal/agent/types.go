@@ -28,6 +28,7 @@ const (
 	ProviderAntigravity Provider = "antigravity"
 	ProviderOpenCode    Provider = "opencode"
 	ProviderHermes      Provider = "hermes"
+	ProviderZCode       Provider = "zcode"
 )
 
 // EventKind classifies a normalized streaming event emitted by an agent turn.
@@ -110,6 +111,7 @@ type Event struct {
 	ToolExitCode     *int
 	ToolError        bool
 	PlanSteps        []PlanStep
+	QuestionID       string
 	Questions        []QuestionItem
 	Usage            *UsageStats
 	ApprovalID       string
@@ -134,13 +136,18 @@ type RunRequest struct {
 	Mode         PermissionMode
 	HookURL      string
 	ThreadID     string
+	MCPServers   []map[string]any
+	AuthMode     string // Optional host auth mode override (e.g. ZCODE_APP_SERVER_AUTH_MODE="host")
 }
 
 // RunHandle controls an active background agent process.
 type RunHandle struct {
-	cancel          func()
-	done            chan struct{}
-	resolveApproval func(approvalID string, decision ApprovalDecision) bool
+	cancel           func()
+	done             chan struct{}
+	resolveApproval  func(approvalID string, decision ApprovalDecision) bool
+	resolveUserInput func(questionID string, answer string) bool
+	steer            func(prompt string, images []string) bool
+	canSteer         func() bool
 }
 
 // NewRunHandle constructs a RunHandle with custom cancellation and completion
@@ -169,6 +176,62 @@ func (h *RunHandle) ResolveApproval(approvalID string, decision ApprovalDecision
 		return false
 	}
 	return h.resolveApproval(approvalID, decision)
+}
+
+// WithUserInputResolver attaches a callback for answering interactive user-input
+// reverse RPC prompts (such as ZCode's `interaction/requestUserInput`).
+func (h *RunHandle) WithUserInputResolver(fn func(questionID string, answer string) bool) *RunHandle {
+	if h != nil {
+		h.resolveUserInput = fn
+	}
+	return h
+}
+
+// ResolveUserInput delivers the user's submitted questionnaire answer to the
+// active runner. Returns true if questionID matched an open waiting prompt.
+func (h *RunHandle) ResolveUserInput(questionID string, answer string) bool {
+	if h == nil || h.resolveUserInput == nil || questionID == "" {
+		return false
+	}
+	return h.resolveUserInput(questionID, answer)
+}
+
+// WithSteer attaches a callback for injecting mid-flight steering prompts into
+// an active persistent runner (such as ZCode's `session/steer`).
+func (h *RunHandle) WithSteer(fn func(prompt string, images []string) bool) *RunHandle {
+	if h != nil {
+		h.steer = fn
+	}
+	return h
+}
+
+// WithSteerCheck attaches a dynamic predicate used by wrapper handles to report
+// whether the underlying runner currently supports live mid-flight steering.
+func (h *RunHandle) WithSteerCheck(fn func() bool) *RunHandle {
+	if h != nil {
+		h.canSteer = fn
+	}
+	return h
+}
+
+// CanSteer reports whether this RunHandle supports live mid-flight steering.
+func (h *RunHandle) CanSteer() bool {
+	if h == nil || h.steer == nil {
+		return false
+	}
+	if h.canSteer != nil {
+		return h.canSteer()
+	}
+	return true
+}
+
+// Steer injects a follow-up steering prompt directly into the active turn when
+// the runner supports mid-flight steering. Returns false if unsupported or idle.
+func (h *RunHandle) Steer(prompt string, images []string) bool {
+	if h == nil || h.steer == nil {
+		return false
+	}
+	return h.steer(prompt, images)
 }
 
 // Cancel terminates the running agent process group immediately.
@@ -212,6 +275,8 @@ func BinaryName(p Provider) string {
 		return "opencode"
 	case ProviderHermes:
 		return "hermes"
+	case ProviderZCode:
+		return "zcode"
 	default:
 		return "claude"
 	}
@@ -231,12 +296,28 @@ func ResolveCLI(bin string) (string, error) {
 			}
 		}
 	}
+	// ZCode desktop bundles ship `zcode.cjs` (not an executable `zcode` binary)
+	// inside directories hydrated onto PATH (e.g. ZCode.app/Contents/Resources/glm).
+	// Only treat `zcode.cjs` as installed when `node` is also available to run it.
+	if bin == "zcode" {
+		if _, nodeErr := ResolveCLI("node"); nodeErr == nil {
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				if strings.TrimSpace(dir) == "" {
+					continue
+				}
+				cand := filepath.Join(dir, "zcode.cjs")
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					return cand, nil
+				}
+			}
+		}
+	}
 	return "", fmt.Errorf("%s CLI not found in PATH", bin)
 }
 
 // DetectCLIs checks PATH for all supported local agent CLIs.
 func DetectCLIs() map[Provider]CLIStatus {
-	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes}
+	providers := []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity, ProviderOpenCode, ProviderHermes, ProviderZCode}
 	out := make(map[Provider]CLIStatus, len(providers))
 	for _, p := range providers {
 		bin := BinaryName(p)
@@ -276,6 +357,8 @@ func (r *ExecRunner) Start(ctx context.Context, req RunRequest, onEvent func(Eve
 		return startOpenCodeACP(ctx, binPath, req, onEvent)
 	case ProviderHermes:
 		return startHermesACP(ctx, binPath, req, onEvent)
+	case ProviderZCode:
+		return startZCodeAppServer(ctx, binPath, req, onEvent)
 	}
 
 	var args []string

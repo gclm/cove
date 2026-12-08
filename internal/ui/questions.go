@@ -33,6 +33,7 @@ func (a *QuestionAnswerState) ensureOtherSig() *ui.Signal[string] {
 // QuestionCardState holds a parsed or structured questionnaire attached to an
 // assistant message along with per-question selection state.
 type QuestionCardState struct {
+	QuestionID string
 	SourceText string
 	Parsed     bool
 	Structured bool
@@ -250,7 +251,13 @@ func (s *QuestionCardState) formatReply(otherLabel string) string {
 // optional QuestionCardState, and any prose after it. Parsing is deferred until
 // streaming finishes and cached per message text so steady frames stay O(1).
 func resolveMessageQuestions(m *Message, displayText string) (string, *QuestionCardState, string) {
-	if m == nil || m.IsUser || m.ThinkingLive {
+	if m == nil || m.IsUser {
+		return displayText, nil, ""
+	}
+	// Defer Markdown heuristic parsing until streaming finishes, EXCEPT for live
+	// bidirectional reverse-RPC questionnaires (`QuestionID != ""`) which must
+	// render immediately while the turn is paused waiting for the user's answer.
+	if m.ThinkingLive && (m.Questions == nil || m.Questions.QuestionID == "") {
 		return displayText, nil, ""
 	}
 	if m.Questions != nil && m.Questions.Structured {
@@ -305,6 +312,16 @@ func (a *App) submitQuestionCard(pane *ChatPane, tab *ChatTab, t *Thread, qCard 
 	a.focusPane(pane)
 	qCard.Submitted = true
 
+	// If this questionnaire originated from a live bidirectional reverse RPC
+	// request (e.g. ZCode `interaction/requestUserInput`), deliver the answer
+	// directly to the waiting runner so the active turn resumes in-place.
+	if qCard.QuestionID != "" && t.RunHandle != nil && t.RunHandle.ResolveUserInput(qCard.QuestionID, reply) {
+		t.Status = StatusRunning
+		t.TerminalLogs = append(t.TerminalLogs, "✓ answered interactive prompt")
+		a.Sync()
+		return
+	}
+
 	if busy, _ := threadActiveRun(t); busy {
 		t.Queue = append(t.Queue, QueuedMessage{
 			ID:   a.nextID("qm"),
@@ -335,9 +352,11 @@ func (a *App) renderQuestionCard(
 	qCard.ensureAnswerSlices()
 	revSig := qCard.ensureRev()
 
-	// Only the latest completed message in an idle thread stays interactive so
+	// Only the latest completed message in an idle thread—or a live bidirectional
+	// reverse-RPC questionnaire awaiting the user's answer—stays interactive so
 	// historical question cards remain calm, read-only transcript entries.
-	interactive := isLast && !m.ThinkingLive && !qCard.Submitted && t != nil && t.Status != StatusRunning
+	liveInteractive := qCard.QuestionID != "" && t != nil && t.RunHandle != nil && t.Status == StatusWaiting
+	interactive := isLast && !qCard.Submitted && t != nil && (liveInteractive || (!m.ThinkingLive && t.Status != StatusRunning))
 	total := len(qCard.Questions)
 
 	title := a.t("chat.questionTitle")

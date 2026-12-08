@@ -112,6 +112,21 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 			env = append(env, hermesYoloEnv)
 		}
 
+	case ProviderZCode:
+		if req.WorktreePath != "" {
+			args = append(args, "--cwd", req.WorktreePath)
+		}
+		if req.SessionID != "" {
+			args = append(args, "--resume", req.SessionID)
+		}
+		if model != "" {
+			if _, bareID, ok := strings.Cut(model, "::"); ok && strings.TrimSpace(bareID) != "" {
+				model = strings.TrimSpace(bareID)
+			}
+			args = append(args, "--model", model)
+		}
+		args = append(args, "--mode", zcodeModeID(req))
+
 	default: // ProviderClaude
 		if req.SessionID != "" {
 			args = append(args, "--resume", req.SessionID)
@@ -127,6 +142,13 @@ func BuildInteractiveCommand(req RunRequest, resolvePath bool) (InteractiveSpec,
 	}
 
 	cmd := append([]string{execBin}, args...)
+	if req.Provider == ProviderZCode {
+		if nodeBin, nodeArgs, err := resolveZCodeExec(execBin, args); err == nil {
+			cmd = append([]string{nodeBin}, nodeArgs...)
+		} else if resolvePath {
+			return InteractiveSpec{}, err
+		}
+	}
 	display := bin
 	if len(args) > 0 {
 		display += " " + strings.Join(args, " ")
