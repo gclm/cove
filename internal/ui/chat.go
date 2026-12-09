@@ -3097,6 +3097,7 @@ func (a *App) resolveApproval(t *Thread, m *Message, ap *ApprovalCard, decision 
 	default:
 		t.Status = StatusReady
 	}
+	a.publishRemoteEvent("approval.resolved", map[string]string{"thread_id": t.ID, "id": ap.ID})
 	return true
 }
 

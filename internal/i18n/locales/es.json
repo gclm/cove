@@ -659,5 +659,10 @@
   "chat.slashCommands": "Comandos de barra",
   "chat.slashCompactDesc": "Resumir y compactar el contexto de la conversación",
   "chat.slashReviewDesc": "Revisar los cambios en la rama actual",
-  "chat.slashForkDesc": "Bifurcar esta conversación en una nueva pestaña"
+  "chat.slashForkDesc": "Bifurcar esta conversación en una nueva pestaña",
+  "settings.general.mobileSync": "Sincronización móvil LAN",
+  "settings.general.mobileSyncDesc": "En {url} · Código {code} · {devices} vinculados",
+  "settings.general.mobileSyncOffline": "El servidor de sincronización LAN está desconectado.",
+  "settings.general.mobileSyncNewCode": "Nuevo código",
+  "settings.general.mobileSyncCopy": "Copiar URL"
 }

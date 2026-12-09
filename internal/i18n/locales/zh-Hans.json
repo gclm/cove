@@ -659,5 +659,10 @@
   "chat.slashCommands": "斜杠命令",
   "chat.slashCompactDesc": "总结并压缩当前会话上下文",
   "chat.slashReviewDesc": "审查当前分支的代码变更",
-  "chat.slashForkDesc": "将当前对话分叉到新标签页"
+  "chat.slashForkDesc": "将当前对话分叉到新标签页",
+  "settings.general.mobileSync": "手机端局域网实时同步",
+  "settings.general.mobileSyncDesc": "地址 {url} · 配对码 {code} · 已配对 {devices} 台设备",
+  "settings.general.mobileSyncOffline": "局域网同步服务未启动。",
+  "settings.general.mobileSyncNewCode": "刷新配对码",
+  "settings.general.mobileSyncCopy": "复制地址"
 }

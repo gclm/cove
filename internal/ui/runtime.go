@@ -626,6 +626,7 @@ func (a *App) startRealWorktreeAndAgent(repo Repo, th *Thread, msg *Message, pro
 }
 
 func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Message, prompt string, images []string) {
+	a.publishRemoteEvent("thread.created", map[string]string{"thread_id": th.ID})
 	runSetup := a.RunSetupScript
 	go func() {
 		finalBranch, finalWt, logs, err := git.CreateWorktree(
@@ -681,6 +682,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	th.StartedAt = time.Now()
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
+	a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 
 	var filePaths []string
 	for _, list := range files {
@@ -857,6 +859,18 @@ func (a *App) applyAgentEvent(th *Thread, msg *Message, ev agent.Event, beforeDi
 
 func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Event, baseline turnDiffBaseline) {
 	defer func() {
+		if th != nil {
+			switch ev.Kind {
+			case agent.EventText, agent.EventThinking:
+				a.publishRemoteDelta(th.ID)
+			case agent.EventDone:
+				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
+			case agent.EventApproval:
+				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
+			case agent.EventToolStart, agent.EventToolEnd, agent.EventPlan, agent.EventError:
+				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
+			}
+		}
 		if a.deferSignalSync.Load() {
 			return
 		}
@@ -1525,6 +1539,7 @@ func (a *App) refreshThreadDiffsWithBaselineAsync(th *Thread, attachToMsg *Messa
 			if a.onDiffRefreshDone != nil {
 				a.onDiffRefreshDone()
 			}
+			a.publishRemoteEvent("diff.updated", map[string]string{"thread_id": th.ID})
 		})
 	}()
 }
@@ -1796,6 +1811,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if a.NotifyApproval {
 				a.notifyThreadApproval(th, ev.ApprovalID, headline, ev.Message, nil)
 			}
+			a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID, "id": ev.ApprovalID})
 
 		case "stop":
 			// The stream runner owns completion while it still has a live turn.
@@ -1809,6 +1825,7 @@ func (a *App) handleHookEvent(ev agent.HookEvent) {
 			if a.NotifyComplete {
 				a.notifyThreadCompleted(th, latestAssistantMessage(th))
 			}
+			a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
 
 		default:
 			msg := ev.Message

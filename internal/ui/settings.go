@@ -260,6 +260,17 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	updTitle := a.t("settings.general.updates")
 	updDesc := a.tf("settings.general.updatesDesc", map[string]any{"version": a.currentAppVersion()})
 	autoUpdTitle, autoUpdDesc := a.t("settings.general.autoUpdate"), a.t("settings.general.autoUpdateDesc")
+	mobileTitle := a.t("settings.general.mobileSync")
+	mobileDesc := a.t("settings.general.mobileSyncOffline")
+	if a.RemoteRunning() {
+		mobileDesc = a.tf("settings.general.mobileSyncDesc", map[string]any{
+			"url":     a.RemoteLANURL(),
+			"code":    a.RemotePairingCode(),
+			"devices": fmt.Sprintf("%d", a.RemotePairedDeviceCount()),
+		})
+	} else if errMsg := a.RemoteError(); errMsg != "" {
+		mobileDesc = mobileDesc + " (" + errMsg + ")"
+	}
 	obTitle, obDesc := a.t("settings.general.setupGuide"), a.t("settings.general.setupGuideDesc")
 
 	showName := matchesQuery(q, nameTitle, nameDesc)
@@ -267,8 +278,9 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
+	showMobile := matchesQuery(q, mobileTitle, mobileDesc, "mobile", "iphone", "lan", "sync", "pair", "手机", "同步", "局域网", "配对")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showMobile && !showOb {
 		return false
 	}
 
@@ -380,6 +392,25 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					a.sig.disableAutoUpdate.Set(a.DisableAutoUpdate)
 					a.savePreferences()
 				})
+			})
+		}
+
+		if showMobile {
+			components.SettingRow(pal, mobileTitle, mobileDesc, func() {
+				if a.RemoteRunning() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("set-mobile-copy").OnClick(func() {
+							c.WriteClipboard(a.RemoteLANURL())
+						})
+						components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-newcode").OnClick(func() {
+							a.RegenerateRemotePairingCode()
+						})
+					})
+				} else {
+					components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-start").OnClick(func() {
+						_ = a.StartRemoteServer("0.0.0.0:8420", "")
+					})
+				}
 			})
 		}
 

@@ -167,6 +167,7 @@ type App struct {
 	CLIStatus          map[agent.Provider]agent.CLIStatus
 	CLIAuth            map[agent.Provider]agent.AuthStatus
 	AgentUpdater       *agent.CLIUpdater
+	remote             remoteSyncState
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
 
@@ -1222,8 +1223,10 @@ func expandHome(p string) string {
 	return home + p[1:]
 }
 
-// Close shuts down active agent processes, Ghostty terminals, and the Hook server.
+// Close shuts down active agent processes, Ghostty terminals, the embedded
+// remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.StopRemoteServer()
 	if a.Update.cancel != nil {
 		a.Update.cancel()
 		a.Update.cancel = nil
@@ -2204,6 +2207,7 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
+		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
 		return
 	}
@@ -3013,6 +3017,7 @@ func (a *App) deleteSessionOnly(id string) {
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
 		a.savePreferences()
+		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = title
 }
@@ -3068,6 +3073,7 @@ func (a *App) deleteThreadByID(id string) {
 	a.ActiveFileIdx = 0
 	if !isDemo {
 		a.savePreferences()
+		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = branch
 }

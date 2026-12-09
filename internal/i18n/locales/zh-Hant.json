@@ -659,5 +659,10 @@
   "chat.slashCommands": "斜線命令",
   "chat.slashCompactDesc": "摘要並壓縮目前對話上下文",
   "chat.slashReviewDesc": "審查目前分支的程式碼變更",
-  "chat.slashForkDesc": "將目前對話分岔至新分頁"
+  "chat.slashForkDesc": "將目前對話分岔至新分頁",
+  "settings.general.mobileSync": "手機端區網即時同步",
+  "settings.general.mobileSyncDesc": "位址 {url} · 配對碼 {code} · 已配對 {devices} 台裝置",
+  "settings.general.mobileSyncOffline": "區網同步服務未啟動。",
+  "settings.general.mobileSyncNewCode": "重新產生配對碼",
+  "settings.general.mobileSyncCopy": "複製位址"
 }

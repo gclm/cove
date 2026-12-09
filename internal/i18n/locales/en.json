@@ -659,5 +659,10 @@
   "chat.slashCommands": "Slash commands",
   "chat.slashCompactDesc": "Summarize and compact conversation context",
   "chat.slashReviewDesc": "Review changes in the current branch",
-  "chat.slashForkDesc": "Fork this conversation into a new tab"
+  "chat.slashForkDesc": "Fork this conversation into a new tab",
+  "settings.general.mobileSync": "Mobile LAN sync",
+  "settings.general.mobileSyncDesc": "Listening at {url} · Pairing code {code} · {devices} paired",
+  "settings.general.mobileSyncOffline": "LAN sync server is offline.",
+  "settings.general.mobileSyncNewCode": "New code",
+  "settings.general.mobileSyncCopy": "Copy URL"
 }

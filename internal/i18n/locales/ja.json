@@ -659,5 +659,10 @@
   "chat.slashCommands": "スラッシュコマンド",
   "chat.slashCompactDesc": "会話コンテキストを要約して圧縮",
   "chat.slashReviewDesc": "現在のブランチの変更をレビュー",
-  "chat.slashForkDesc": "この会話を新しいタブにフォーク"
+  "chat.slashForkDesc": "この会話を新しいタブにフォーク",
+  "settings.general.mobileSync": "モバイル LAN 同期",
+  "settings.general.mobileSyncDesc": "アドレス {url} · ペアリングコード {code} · {devices} 台接続済み",
+  "settings.general.mobileSyncOffline": "LAN 同期サーバーは停止しています。",
+  "settings.general.mobileSyncNewCode": "コード再発行",
+  "settings.general.mobileSyncCopy": "URL をコピー"
 }

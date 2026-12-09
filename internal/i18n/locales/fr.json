@@ -659,5 +659,10 @@
   "chat.slashCommands": "Commandes slash",
   "chat.slashCompactDesc": "Résumer et compacter le contexte de la conversation",
   "chat.slashReviewDesc": "Examiner les modifications de la branche actuelle",
-  "chat.slashForkDesc": "Dupliquer cette conversation dans un nouvel onglet"
+  "chat.slashForkDesc": "Dupliquer cette conversation dans un nouvel onglet",
+  "settings.general.mobileSync": "Synchronisation mobile LAN",
+  "settings.general.mobileSyncDesc": "Écoute sur {url} · Code {code} · {devices} appareils",
+  "settings.general.mobileSyncOffline": "Le serveur de synchronisation LAN est hors ligne.",
+  "settings.general.mobileSyncNewCode": "Nouveau code",
+  "settings.general.mobileSyncCopy": "Copier l'URL"
 }
