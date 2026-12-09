@@ -128,6 +128,8 @@ type App struct {
 	NotifyApproval    bool
 	NotifyComplete    bool
 	HookPort          string
+	MobileSyncEnabled bool
+	MobileQRModalOpen bool
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
@@ -259,6 +261,7 @@ func NewApp() *App {
 		NotifyApproval:        true,
 		NotifyComplete:        true,
 		HookPort:              "54912",
+		MobileSyncEnabled:     true,
 	}
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
@@ -288,6 +291,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.HookPort = p.HookPort
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
+	a.MobileSyncEnabled = p.MobileSyncOn()
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -859,6 +863,7 @@ func (a *App) savePreferences() {
 		}
 	}
 	prefsPath := a.PrefsPath
+	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
@@ -887,6 +892,7 @@ func (a *App) savePreferences() {
 		HookPort:          a.HookPort,
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
+		MobileSyncEnabled: &mobileSyncOn,
 	}
 
 	a.enqueuePersist(func() {
@@ -1469,7 +1475,7 @@ func (a *App) View() {
 			return
 		}
 		if a.ShowSettings {
-			if a.CommandPalette.Open || a.Update.ModalOpen {
+			if a.CommandPalette.Open || a.Update.ModalOpen || a.MobileQRModalOpen {
 				return
 			}
 			if a.FontPicker.Open {

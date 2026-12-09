@@ -163,6 +163,12 @@ type Preferences struct {
 	HookPort          string            `json:"hook_port,omitempty"`
 	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
+	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
+}
+
+// MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).
+func (p Preferences) MobileSyncOn() bool {
+	return p.MobileSyncEnabled == nil || *p.MobileSyncEnabled
 }
 
 // DefaultPreferences returns initial first-launch defaults (follow system

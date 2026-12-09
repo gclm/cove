@@ -664,5 +664,9 @@
   "settings.general.mobileSyncDesc": "位址 {url} · 配對碼 {code} · 已配對 {devices} 台裝置",
   "settings.general.mobileSyncOffline": "區網同步服務未啟動。",
   "settings.general.mobileSyncNewCode": "重新產生配對碼",
-  "settings.general.mobileSyncCopy": "複製位址"
+  "settings.general.mobileSyncCopy": "複製位址",
+  "settings.general.mobileSyncShowQR": "顯示 QR Code",
+  "settings.general.mobileSyncQRTitle": "掃碼配對手機",
+  "settings.general.mobileSyncQRHint": "在同一區域網路下，開啟 iPhone 上的 Cove 並點擊掃碼配對。",
+  "settings.general.mobileSyncClose": "完成"
 }

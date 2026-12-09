@@ -17,6 +17,8 @@ import (
 	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // remoteSyncState holds the embedded LAN HTTP + SSE server so mobile clients
@@ -31,6 +33,8 @@ type remoteSyncState struct {
 	lanURL      string
 	pairingCode string
 	pairingURI  string
+	qrSVGURI    string
+	qrSVG       *ui.SVG
 	errMsg      string
 
 	lastDeltaMu sync.Mutex
@@ -40,6 +44,9 @@ type remoteSyncState struct {
 // StartRemoteServer starts Cove's embedded LAN HTTP + SSE server inside the
 // desktop app process so desktop and mobile stay synchronized in real time.
 func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
+	if a.RemoteRunning() {
+		return nil
+	}
 	if strings.TrimSpace(listenAddr) == "" {
 		listenAddr = "0.0.0.0:8420"
 	}
@@ -86,6 +93,8 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	a.remote.lanURL = lanURL
 	a.remote.pairingCode = pairCode
 	a.remote.pairingURI = pairURI
+	a.remote.qrSVGURI = ""
+	a.remote.qrSVG = nil
 	a.remote.errMsg = ""
 	a.remote.mu.Unlock()
 
@@ -106,6 +115,8 @@ func (a *App) StopRemoteServer() {
 	ln := a.remote.listener
 	a.remote.server = nil
 	a.remote.listener = nil
+	a.remote.qrSVGURI = ""
+	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
 
 	if srv != nil {
@@ -115,6 +126,67 @@ func (a *App) StopRemoteServer() {
 	} else if ln != nil {
 		_ = ln.Close()
 	}
+	a.markSettings()
+}
+
+// SetMobileSyncEnabled toggles the embedded LAN sync server on or off,
+// persists the user preference, and refreshes Settings and QR modal overlays.
+func (a *App) SetMobileSyncEnabled(on bool) error {
+	return a.setMobileSyncEnabledAt(on, "0.0.0.0:8420", "")
+}
+
+func (a *App) setMobileSyncEnabledAt(on bool, listenAddr, devicesPath string) error {
+	a.MobileSyncEnabled = on
+	if a.sig.inited && a.sig.mobileSyncEnabled != nil {
+		a.sig.mobileSyncEnabled.Set(on)
+	}
+	var err error
+	if on {
+		if !a.RemoteRunning() {
+			err = a.StartRemoteServer(listenAddr, devicesPath)
+		}
+	} else {
+		a.MobileQRModalOpen = false
+		a.setRemoteError("")
+		a.StopRemoteServer()
+	}
+	a.savePreferences()
+	a.markSettings()
+	a.markOverlays()
+	return err
+}
+
+// RemoteQRSVG returns a cached vector QR code for the active pairing URI so
+// the desktop pairing modal can render a crisp scannable code without allocating
+// on every frame.
+func (a *App) RemoteQRSVG() *ui.SVG {
+	a.remote.mu.RLock()
+	uri := a.remote.pairingURI
+	if uri != "" && a.remote.qrSVG != nil && a.remote.qrSVGURI == uri {
+		svg := a.remote.qrSVG
+		a.remote.mu.RUnlock()
+		return svg
+	}
+	a.remote.mu.RUnlock()
+
+	if uri == "" {
+		return nil
+	}
+	raw, err := remote.EncodeQRSVG(uri)
+	if err != nil {
+		return nil
+	}
+	parsed, err := ui.ParseSVG([]byte(raw))
+	if err != nil {
+		return nil
+	}
+	a.remote.mu.Lock()
+	if a.remote.pairingURI == uri {
+		a.remote.qrSVGURI = uri
+		a.remote.qrSVG = parsed
+	}
+	a.remote.mu.Unlock()
+	return parsed
 }
 
 // RemoteHandler creates an authenticated remote.Server handler backed directly
@@ -202,8 +274,11 @@ func (a *App) RegenerateRemotePairingCode() string {
 	a.remote.mu.Lock()
 	a.remote.pairingCode = code
 	a.remote.pairingURI = uri
+	a.remote.qrSVGURI = ""
+	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
 	a.markSettings()
+	a.markOverlays()
 	return code
 }
 

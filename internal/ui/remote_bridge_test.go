@@ -6,14 +6,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type syntheticRemoteRunner struct{}
@@ -211,5 +215,104 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	app.testMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected thread deleted from desktop App, still have %d", remaining)
+	}
+}
+
+func TestMobileSyncTogglePersistenceAndQRModal(t *testing.T) {
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "zh-Hans")
+	app.PrefsPath = prefsPath
+	defer app.Close()
+
+	// Start on an ephemeral loopback port so tests never collide with port 8420.
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	if !app.RemoteRunning() || !app.MobileSyncEnabled {
+		t.Fatalf("expected remote server running and enabled")
+	}
+
+	qr1 := app.RemoteQRSVG()
+	if qr1 == nil {
+		t.Fatalf("expected non-nil QR SVG while server is running")
+	}
+	if qrCached := app.RemoteQRSVG(); qrCached != qr1 {
+		t.Fatalf("expected RemoteQRSVG to return cached pointer for unchanged pairing URI")
+	}
+
+	oldCode := app.RemotePairingCode()
+	newCode := app.RegenerateRemotePairingCode()
+	if newCode == "" || newCode == oldCode {
+		t.Fatalf("expected regenerated pairing code to change, old=%q new=%q", oldCode, newCode)
+	}
+	qr2 := app.RemoteQRSVG()
+	if qr2 == nil || qr2 == qr1 {
+		t.Fatalf("expected RemoteQRSVG to regenerate after code rotation")
+	}
+
+	// Render Settings -> General and open the QR modal via button click.
+	app.OpenSettings()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-light.png"), tester.Image())
+	}
+
+	if err := tester.Click("显示二维码"); err != nil {
+		t.Fatalf("click Show QR button: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !app.MobileQRModalOpen {
+		t.Fatalf("expected MobileQRModalOpen=true after clicking Show QR")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-light.png"), tester.Image())
+	}
+
+	// Render in Dark mode too so we verify white QR matte contrast.
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-dark.png"), tester.Image())
+	}
+
+	// Escape should dismiss the QR modal without closing Settings.
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if app.MobileQRModalOpen {
+		t.Fatalf("expected Escape to dismiss QR modal")
+	}
+	if !app.ShowSettings {
+		t.Fatalf("expected Settings to remain open when Escape closes QR modal")
+	}
+
+	// Re-open QR modal, then disable sync via Switch and verify server stops + prefs persist.
+	if err := tester.Click("显示二维码"); err != nil {
+		t.Fatalf("re-open QR modal: %v", err)
+	}
+	if err := tester.Click("完成"); err != nil {
+		t.Fatalf("close QR modal via Done button: %v", err)
+	}
+	if app.MobileQRModalOpen {
+		t.Fatalf("expected MobileQRModalOpen=false after Done click")
+	}
+
+	if err := tester.Click("Toggle 手机端局域网实时同步"); err != nil {
+		t.Fatalf("toggle mobile sync switch off: %v", err)
+	}
+	if app.MobileSyncEnabled || app.RemoteRunning() {
+		t.Fatalf("expected mobile sync disabled and server stopped, enabled=%v running=%v", app.MobileSyncEnabled, app.RemoteRunning())
+	}
+	app.persistWG.Wait()
+
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if saved.MobileSyncOn() {
+		t.Fatalf("expected persisted MobileSyncOn()=false after toggling off")
 	}
 }

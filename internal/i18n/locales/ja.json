@@ -664,5 +664,9 @@
   "settings.general.mobileSyncDesc": "アドレス {url} · ペアリングコード {code} · {devices} 台接続済み",
   "settings.general.mobileSyncOffline": "LAN 同期サーバーは停止しています。",
   "settings.general.mobileSyncNewCode": "コード再発行",
-  "settings.general.mobileSyncCopy": "URL をコピー"
+  "settings.general.mobileSyncCopy": "URL をコピー",
+  "settings.general.mobileSyncShowQR": "QR を表示",
+  "settings.general.mobileSyncQRTitle": "LAN 経由で iPhone をペアリング",
+  "settings.general.mobileSyncQRHint": "同じ Wi-Fi 上で iPhone の Cove を開き、この QR コードをスキャンしてください。",
+  "settings.general.mobileSyncClose": "完了"
 }

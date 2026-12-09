@@ -24,6 +24,7 @@ const (
 func (a *App) closeSettings() {
 	a.ShowSettings = false
 	a.LangPicker.Open = false
+	a.MobileQRModalOpen = false
 	a.closeFontPicker()
 	a.closeModelPicker()
 	if a.Win != nil && strings.TrimSpace(a.WorkspaceName) != "" {
@@ -397,21 +398,83 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 
 		if showMobile {
 			components.SettingRow(pal, mobileTitle, mobileDesc, func() {
-				if a.RemoteRunning() {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("set-mobile-copy").OnClick(func() {
-							c.WriteClipboard(a.RemoteLANURL())
-						})
-						components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-newcode").OnClick(func() {
-							a.RegenerateRemotePairingCode()
-						})
-					})
-				} else {
-					components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-start").OnClick(func() {
-						_ = a.StartRemoteServer("0.0.0.0:8420", "")
-					})
-				}
+				mobileSig := ui.NewSignal(a.MobileSyncEnabled && a.RemoteRunning())
+				components.Switch(pal, "set-mobile-sync", mobileSig, "Toggle "+mobileTitle, func(on bool) {
+					_ = a.SetMobileSyncEnabled(on)
+				})
 			})
+			if a.RemoteRunning() {
+				components.Inset(pal).Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Margin(8, 0, 8, 0),
+				).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(12),
+					).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+							ui.Box().Style(
+								s.Width(7),
+								s.Height(7),
+								s.Radius(components.RadiusPill),
+								s.Background(pal.Success),
+								s.NoShrink(true),
+							)
+							ui.Text(a.RemoteLANURL()).Style(
+								s.Font(pal.EffectiveMonoFont()),
+								s.FontSize(11),
+								s.TextColor(pal.TextSecondary),
+								s.SingleLine(true),
+							)
+							ui.Box().Style(
+								s.Padding(2, 7),
+								s.Radius(components.RadiusPill),
+								s.Background(pal.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(pal.BorderSubtle),
+								s.NoShrink(true),
+							).Children(func() {
+								ui.Text(a.RemotePairingCode()).Style(
+									s.Font(pal.EffectiveMonoFont()),
+									s.FontSize(11),
+									s.FontWeight(components.WeightMedium),
+									s.TextColor(pal.Text),
+									s.SingleLine(true),
+								)
+							})
+						})
+						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							components.SecondaryButton(pal, a.t("settings.general.mobileSyncShowQR"), icons.qrCode).Key("set-mobile-qr").OnClick(func() {
+								a.MobileQRModalOpen = true
+								a.markOverlays()
+							})
+							components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("set-mobile-copy").OnClick(func() {
+								c.WriteClipboard(a.RemoteLANURL())
+								c.Toast(a.RemoteLANURL())
+							})
+							components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-newcode").OnClick(func() {
+								a.RegenerateRemotePairingCode()
+							})
+						})
+					})
+				})
+			} else if a.MobileSyncEnabled && a.RemoteError() != "" {
+				components.Inset(pal).Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Margin(8, 0, 8, 0),
+				).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+						ui.Text(a.RemoteError()).Style(s.FontSize(11), s.TextColor(pal.Danger), s.Grow(1), s.MinWidth(0))
+						components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-start").OnClick(func() {
+							_ = a.SetMobileSyncEnabled(true)
+						})
+					})
+				})
+			}
 		}
 
 		if showOb {

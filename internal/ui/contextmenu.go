@@ -32,6 +32,7 @@ func (a *App) renderTabContextMenu(pal components.Palette) {
 	a.renderConfirmDeleteModal(pal)
 	a.renderCommitModal(pal)
 	a.renderNewWorktreeModal(pal)
+	a.renderMobileQRModal(pal)
 }
 
 func (a *App) renderTabMenuOverlay(pal components.Palette) {
@@ -226,6 +227,71 @@ func (a *App) renderConfirmDeleteModal(pal components.Palette) {
 				})
 				delBtn.Children(func() {
 					ui.Text(a.t("confirm.deleteAction")).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.DangerText), s.SingleLine(true))
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderMobileQRModal(pal components.Palette) {
+	c := ui.Current()
+	components.Modal(pal, a.sig.mobileQRModalOpen, 380, a.t("settings.general.mobileSyncQRTitle"), func() {
+		ui.Dynamic(func() {
+			a.sig.overlayRev.Get()
+			a.sig.settingsRev.Get()
+
+			ui.Text(a.t("settings.general.mobileSyncQRHint")).
+				Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+
+			// Render the QR code on an explicit pure-white matte card so iOS camera
+			// scanning stays reliable in both Light and Dark desktop themes.
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(6, 0)).Children(func() {
+				ui.Box().Style(
+					s.Padding(14),
+					s.Radius(14),
+					s.Background(s.Hex("#FFFFFF")),
+					s.BorderWidth(1),
+					s.BorderColor(pal.Border),
+				).Children(func() {
+					if qr := a.RemoteQRSVG(); qr != nil {
+						ui.Image(qr).Style(s.Width(204), s.Height(204), s.NoShrink(true))
+					}
+				})
+			})
+
+			components.Inset(pal).Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(a.RemoteLANURL()).Style(
+							s.Font(pal.EffectiveMonoFont()),
+							s.FontSize(11),
+							s.TextColor(pal.TextSecondary),
+							s.SingleLine(true),
+						)
+						ui.Text(a.RemotePairingCode()).Style(
+							s.Font(pal.EffectiveMonoFont()),
+							s.FontSize(13),
+							s.FontWeight(components.WeightMedium),
+							s.TextColor(pal.Text),
+							s.SingleLine(true),
+						)
+					})
+				})
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("mobile-qr-newcode").OnClick(func() {
+						a.RegenerateRemotePairingCode()
+					})
+					components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("mobile-qr-copy").OnClick(func() {
+						c.WriteClipboard(a.RemoteLANURL())
+						c.Toast(a.RemoteLANURL())
+					})
+				})
+				components.PrimaryButton(pal, a.t("settings.general.mobileSyncClose"), nil).Key("mobile-qr-close").OnClick(func() {
+					a.MobileQRModalOpen = false
+					a.markOverlays()
 				})
 			})
 		})

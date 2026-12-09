@@ -228,10 +228,12 @@ func main() {
 		}
 	}
 	app.EnableLiveRuntime()
-	if err := app.StartRemoteServer("0.0.0.0:8420", ""); err != nil {
-		log.Printf("mobile LAN sync disabled: %v", err)
-	} else {
-		log.Printf("mobile LAN sync listening on %s (pairing code: %s)", app.RemoteLANURL(), app.RemotePairingCode())
+	if app.MobileSyncEnabled {
+		if err := app.StartRemoteServer("0.0.0.0:8420", ""); err != nil {
+			log.Printf("mobile LAN sync disabled: %v", err)
+		} else {
+			log.Printf("mobile LAN sync listening on %s (pairing code: %s)", app.RemoteLANURL(), app.RemotePairingCode())
+		}
 	}
 
 	// Register before mygo.App.Run so clicking a notification (including one

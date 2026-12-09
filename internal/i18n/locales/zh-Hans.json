@@ -664,5 +664,9 @@
   "settings.general.mobileSyncDesc": "地址 {url} · 配对码 {code} · 已配对 {devices} 台设备",
   "settings.general.mobileSyncOffline": "局域网同步服务未启动。",
   "settings.general.mobileSyncNewCode": "刷新配对码",
-  "settings.general.mobileSyncCopy": "复制地址"
+  "settings.general.mobileSyncCopy": "复制地址",
+  "settings.general.mobileSyncShowQR": "显示二维码",
+  "settings.general.mobileSyncQRTitle": "扫码配对手机",
+  "settings.general.mobileSyncQRHint": "在同一局域网下，打开 iPhone 上的 Cove 并点击扫码配对。",
+  "settings.general.mobileSyncClose": "完成"
 }

@@ -664,5 +664,9 @@
   "settings.general.mobileSyncDesc": "주소 {url} · 페어링 코드 {code} · {devices}대 연결됨",
   "settings.general.mobileSyncOffline": "LAN 동기화 서버가 오프라인입니다.",
   "settings.general.mobileSyncNewCode": "새 코드",
-  "settings.general.mobileSyncCopy": "주소 복사"
+  "settings.general.mobileSyncCopy": "주소 복사",
+  "settings.general.mobileSyncShowQR": "QR 보기",
+  "settings.general.mobileSyncQRTitle": "LAN으로 iPhone 페어링",
+  "settings.general.mobileSyncQRHint": "같은 Wi-Fi에서 iPhone의 Cove 앱을 열고 이 QR 코드를 스캔하세요.",
+  "settings.general.mobileSyncClose": "완료"
 }

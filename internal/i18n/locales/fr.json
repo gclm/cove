@@ -664,5 +664,9 @@
   "settings.general.mobileSyncDesc": "Écoute sur {url} · Code {code} · {devices} appareils",
   "settings.general.mobileSyncOffline": "Le serveur de synchronisation LAN est hors ligne.",
   "settings.general.mobileSyncNewCode": "Nouveau code",
-  "settings.general.mobileSyncCopy": "Copier l'URL"
+  "settings.general.mobileSyncCopy": "Copier l'URL",
+  "settings.general.mobileSyncShowQR": "Afficher le QR",
+  "settings.general.mobileSyncQRTitle": "Associer un iPhone en LAN",
+  "settings.general.mobileSyncQRHint": "Ouvrez Cove sur votre iPhone et scannez ce code QR sur le même Wi-Fi.",
+  "settings.general.mobileSyncClose": "Terminé"
 }

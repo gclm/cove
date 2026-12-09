@@ -61,6 +61,7 @@ type appSignals struct {
 	notifyApproval    *ui.Signal[bool]
 	notifyComplete    *ui.Signal[bool]
 	disableAutoUpdate *ui.Signal[bool]
+	mobileSyncEnabled *ui.Signal[bool]
 	workspaceName     *ui.Signal[string]
 	worktreeRoot      *ui.Signal[string]
 	defaultBaseBranch *ui.Signal[string]
@@ -80,6 +81,7 @@ type appSignals struct {
 	newWorktreeBranchSearch *ui.Signal[string]
 	newWorktreeModelSearch  *ui.Signal[string]
 	updateModalOpen         *ui.Signal[bool]
+	mobileQRModalOpen       *ui.Signal[bool]
 	tabMenuOpen             *ui.Signal[bool]
 	tabMenuSubmenu          *ui.Signal[bool]
 	modelPickerOpen         *ui.Signal[bool]
@@ -137,6 +139,7 @@ func (a *App) ensureSignals() {
 	a.sig.notifyApproval = ui.NewSignal(a.NotifyApproval)
 	a.sig.notifyComplete = ui.NewSignal(a.NotifyComplete)
 	a.sig.disableAutoUpdate = ui.NewSignal(a.DisableAutoUpdate)
+	a.sig.mobileSyncEnabled = ui.NewSignal(a.MobileSyncEnabled)
 	a.sig.workspaceName = ui.NewSignal(a.WorkspaceName)
 	a.sig.worktreeRoot = ui.NewSignal(a.WorktreeRoot)
 	a.sig.defaultBaseBranch = ui.NewSignal(a.DefaultBaseBranch)
@@ -155,6 +158,7 @@ func (a *App) ensureSignals() {
 	a.sig.newWorktreeBranchSearch = ui.NewSignal(a.NewWorktree.BranchSearch)
 	a.sig.newWorktreeModelSearch = ui.NewSignal(a.NewWorktree.ModelSearch)
 	a.sig.updateModalOpen = ui.NewSignal(a.Update.ModalOpen)
+	a.sig.mobileQRModalOpen = ui.NewSignal(a.MobileQRModalOpen)
 	a.sig.tabMenuOpen = ui.NewSignal(a.TabMenu.Open)
 	a.sig.tabMenuSubmenu = ui.NewSignal(a.TabMenu.ShowSplitSubmenu)
 	a.sig.modelPickerOpen = ui.NewSignal(a.ModelPicker.Open)
@@ -366,6 +370,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.notifyApproval, a.NotifyApproval)
 	setIfDiff(a.sig.notifyComplete, a.NotifyComplete)
 	setIfDiff(a.sig.disableAutoUpdate, a.DisableAutoUpdate)
+	setIfDiff(a.sig.mobileSyncEnabled, a.MobileSyncEnabled)
 	setIfDiff(a.sig.workspaceName, a.WorkspaceName)
 	setIfDiff(a.sig.worktreeRoot, a.WorktreeRoot)
 	setIfDiff(a.sig.defaultBaseBranch, a.DefaultBaseBranch)
@@ -384,6 +389,7 @@ func (a *App) syncScalarSignals() {
 	setIfDiff(a.sig.newWorktreeBranchSearch, a.NewWorktree.BranchSearch)
 	setIfDiff(a.sig.newWorktreeModelSearch, a.NewWorktree.ModelSearch)
 	setIfDiff(a.sig.updateModalOpen, a.Update.ModalOpen)
+	setIfDiff(a.sig.mobileQRModalOpen, a.MobileQRModalOpen)
 	setIfDiff(a.sig.tabMenuOpen, a.TabMenu.Open)
 	setIfDiff(a.sig.tabMenuSubmenu, a.TabMenu.ShowSplitSubmenu)
 	setIfDiff(a.sig.modelPickerOpen, a.ModelPicker.Open)
@@ -562,6 +568,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NotifyApproval = a.sig.notifyApproval.Get() })
 	ui.Effect(func() { a.NotifyComplete = a.sig.notifyComplete.Get() })
 	ui.Effect(func() { a.DisableAutoUpdate = a.sig.disableAutoUpdate.Get() })
+	ui.Effect(func() { a.MobileSyncEnabled = a.sig.mobileSyncEnabled.Get() })
 	ui.Effect(func() { a.WorkspaceName = a.sig.workspaceName.Get() })
 	ui.Effect(func() { a.WorktreeRoot = a.sig.worktreeRoot.Get() })
 	ui.Effect(func() { a.DefaultBaseBranch = a.sig.defaultBaseBranch.Get() })
@@ -580,6 +587,7 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NewWorktree.BranchSearch = a.sig.newWorktreeBranchSearch.Get() })
 	ui.Effect(func() { a.NewWorktree.ModelSearch = a.sig.newWorktreeModelSearch.Get() })
 	ui.Effect(func() { a.Update.ModalOpen = a.sig.updateModalOpen.Get() })
+	ui.Effect(func() { a.MobileQRModalOpen = a.sig.mobileQRModalOpen.Get() })
 	ui.Effect(func() { a.TabMenu.ShowSplitSubmenu = a.sig.tabMenuSubmenu.Get() })
 	ui.Effect(func() { a.FontPicker.Query = a.sig.fontPickerSearch.Get() })
 	ui.Effect(func() {

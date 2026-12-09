@@ -664,5 +664,9 @@
   "settings.general.mobileSyncDesc": "Aktiv unter {url} · Code {code} · {devices} gekoppelt",
   "settings.general.mobileSyncOffline": "Der LAN-Synchronisationsserver ist offline.",
   "settings.general.mobileSyncNewCode": "Neuer Code",
-  "settings.general.mobileSyncCopy": "URL kopieren"
+  "settings.general.mobileSyncCopy": "URL kopieren",
+  "settings.general.mobileSyncShowQR": "QR-Code zeigen",
+  "settings.general.mobileSyncQRTitle": "iPhone über LAN koppeln",
+  "settings.general.mobileSyncQRHint": "Öffne Cove auf dem iPhone und scanne diesen QR-Code im selben WLAN.",
+  "settings.general.mobileSyncClose": "Fertig"
 }
