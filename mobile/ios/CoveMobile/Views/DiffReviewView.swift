@@ -149,8 +149,9 @@ public struct DiffReviewView: View {
                                     Rectangle().fill(pal.borderSubtle).frame(height: 1)
                                 }
 
+                            let fileExt = URL(fileURLWithPath: file.name).pathExtension
                             ForEach(file.lines) { line in
-                                diffLineRow(line)
+                                diffLineRow(line, language: fileExt)
                             }
                         }
                         .padding(.bottom, 102)
@@ -225,7 +226,7 @@ public struct DiffReviewView: View {
         .background(pal.background)
     }
 
-    private func diffLineRow(_ line: DiffLine) -> some View {
+    private func diffLineRow(_ line: DiffLine, language: String) -> some View {
         let sign: String = switch line.kind {
         case .addition: "+"
         case .deletion: "-"
@@ -256,7 +257,7 @@ public struct DiffReviewView: View {
                 .foregroundStyle(signColor)
                 .frame(width: 14, alignment: .leading)
 
-            Text(highlightedGoLine(line.text))
+            Text(CoveSyntaxHighlighter.highlightLine(line.text, language: language, palette: pal))
                 .font(.system(size: 11.5, design: .monospaced))
                 .fixedSize(horizontal: !store.diffWrapLines, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -275,36 +276,5 @@ public struct DiffReviewView: View {
     private func kindFg(_ kind: String, selected: Bool) -> Color {
         if selected { return pal.primaryText }
         return kind == "A" ? pal.success : pal.warning
-    }
-
-    /// Lightweight Go syntax highlighter keeping Diff legibility calm across Light and Dark modes.
-    private func highlightedGoLine(_ code: String) -> AttributedString {
-        var attr = AttributedString(code)
-        attr.foregroundColor = pal.text
-
-        if let commentRange = code.range(of: "//") {
-            let prefix = String(code[..<commentRange.lowerBound])
-            let commentStart = attr.index(attr.startIndex, offsetByCharacters: prefix.count)
-            attr[commentStart..<attr.endIndex].foregroundColor = pal.syntaxComment
-            return attr
-        }
-
-        let keywords = ["func", "return", "defer", "select", "case", "if", "for", "var", "type", "struct", "package", "go", "make", "chan", "bool", "nil"]
-        for kw in keywords {
-            applyRegex("\\b\(kw)\\b", to: &attr, source: code, color: pal.syntaxKeyword)
-        }
-        applyRegex("\"[^\"]*\"", to: &attr, source: code, color: pal.syntaxString)
-        applyRegex("\\b[0-9]+\\b", to: &attr, source: code, color: pal.syntaxNumber)
-        return attr
-    }
-
-    private func applyRegex(_ pattern: String, to attr: inout AttributedString, source: String, color: Color) {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
-        let nsRange = NSRange(source.startIndex..<source.endIndex, in: source)
-        for match in regex.matches(in: source, range: nsRange) {
-            guard let swiftRange = Range(match.range, in: source),
-                  let attrRange = Range(swiftRange, in: attr) else { continue }
-            attr[attrRange].foregroundColor = color
-        }
     }
 }

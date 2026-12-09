@@ -253,10 +253,7 @@ public struct ThreadDetailView: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(pal.textMuted)
                 }
-                Text(localizedMarkdown(turn.text))
-                    .font(.system(size: 14))
-                    .foregroundStyle(pal.text)
-                    .lineSpacing(3)
+                CoveMarkdownView(turn.text, baseFontSize: 14, compact: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -493,13 +490,9 @@ public struct ThreadDetailView: View {
                 )
             }
 
-            // Markdown prose
+            // Full block + inline Markdown prose
             if !turn.text.isEmpty {
-                Text(localizedMarkdown(turn.text))
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(pal.text)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
+                CoveMarkdownView(turn.text, baseFontSize: 14.5)
             }
 
             // Diff summary card on the latest assistant turn when uncommitted diffs exist
@@ -824,9 +817,5 @@ public struct ThreadDetailView: View {
 
     private func toggle(_ set: inout Set<String>, id: String) {
         if set.contains(id) { set.remove(id) } else { set.insert(id) }
-    }
-
-    private func localizedMarkdown(_ raw: String) -> AttributedString {
-        (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
     }
 }

@@ -540,4 +540,68 @@ struct CoveStoreTests {
         #expect(store.pairedDevices.count == 1)
         #expect(store.pairedDevices[0].id == "dev-self")
     }
+
+    @Test func markdownParserHandlesBlocksTablesTasksAndStreamingFences() {
+        let sample = """
+        ## Summary
+
+        Here is a paragraph with `inline.go` and **bold** text.
+
+        - [x] Fix scroll freeze
+        - [ ] Polish markdown
+          - Nested detail
+
+        1. First step
+        2. Second step
+
+        > Quoted note
+        > second line
+
+        | File | Status | Lines |
+        | :--- | :---: | ---: |
+        | `app.go` | Ready | +12 |
+
+        ---
+
+        ```swift
+        let url = "http://localhost:8420" // comment
+        func greet() -> Int { return 42 }
+        ```
+
+        ```go
+        func streamingUnclosed() {
+        """
+
+        let blocks = CoveMarkdownParser.parse(sample)
+        #expect(blocks.count == 9)
+
+        #expect(blocks[0] == .heading(level: 2, text: "Summary"))
+        #expect(blocks[1] == .paragraph("Here is a paragraph with `inline.go` and **bold** text."))
+        #expect(blocks[2] == .unorderedList([
+            .init(indent: 0, checked: true, text: "Fix scroll freeze"),
+            .init(indent: 0, checked: false, text: "Polish markdown"),
+            .init(indent: 1, checked: nil, text: "Nested detail")
+        ]))
+        #expect(blocks[3] == .orderedList([
+            .init(indent: 0, number: "1", text: "First step"),
+            .init(indent: 0, number: "2", text: "Second step")
+        ]))
+        #expect(blocks[4] == .blockquote(["Quoted note", "second line"]))
+        #expect(blocks[5] == .table(
+            headers: ["File", "Status", "Lines"],
+            alignments: [.leading, .center, .trailing],
+            rows: [["`app.go`", "Ready", "+12"]]
+        ))
+        #expect(blocks[6] == .thematicBreak)
+        #expect(blocks[7] == .codeBlock(
+            language: "swift",
+            code: "let url = \"http://localhost:8420\" // comment\nfunc greet() -> Int { return 42 }",
+            isClosed: true
+        ))
+        #expect(blocks[8] == .codeBlock(
+            language: "go",
+            code: "func streamingUnclosed() {",
+            isClosed: false
+        ))
+    }
 }

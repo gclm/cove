@@ -10,6 +10,8 @@
   "approval.workDir": "工作目录: {path}",
   "auth.reasonApproval": "验证身份以放行该 Agent 操作",
   "auth.reasonGit": "验证身份以执行该 Git 操作",
+  "code.copied": "已复制",
+  "code.copy": "复制",
   "common.cancel": "取消",
   "common.daysAgo": "{n}天前",
   "common.hourAgo": "{n}h 前",

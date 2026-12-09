@@ -10,6 +10,8 @@
   "approval.workDir": "ディレクトリ: {path}",
   "auth.reasonApproval": "この Agent 操作を許可するには認証してください",
   "auth.reasonGit": "この Git 操作を実行するには認証してください",
+  "code.copied": "コピー済み",
+  "code.copy": "コピー",
   "common.cancel": "キャンセル",
   "common.daysAgo": "{n}日前",
   "common.hourAgo": "{n}時間前",

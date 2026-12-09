@@ -10,6 +10,8 @@
   "approval.workDir": "Directory: {path}",
   "auth.reasonApproval": "Confirma para permitir esta acción del agente",
   "auth.reasonGit": "Confirma para ejecutar esta operación Git",
+  "code.copied": "Copiado",
+  "code.copy": "Copiar",
   "common.cancel": "Cancelar",
   "common.daysAgo": "{n}d ago",
   "common.hourAgo": "{n}h ago",
