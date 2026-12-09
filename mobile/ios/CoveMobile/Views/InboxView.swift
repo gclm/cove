@@ -6,6 +6,7 @@ import UIKit
 public struct InboxView: View {
     @Bindable var store: CoveStore
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     @State private var openSwipeRowID: String? = nil
     @State private var pendingDeleteThread: AgentThread? = nil
@@ -18,7 +19,7 @@ public struct InboxView: View {
         VStack(spacing: 0) {
             // Top Large Title + Tailscale live status badge
             HStack(alignment: .bottom, spacing: 10) {
-                Text("收件箱")
+                Text(l10n.t("inbox.title"))
                     .font(.system(size: 28, weight: .bold))
                     .tracking(-0.6)
                     .foregroundStyle(pal.text)
@@ -46,13 +47,13 @@ public struct InboxView: View {
                     }
                     let pillText: String = switch conn {
                     case .live:
-                        store.host.map { "\($0.name) · \($0.latencyMs)ms" } ?? "已连接"
+                        store.host.map { "\($0.name) · \($0.latencyMs)ms" } ?? l10n.t("conn.connectedFallback")
                     case .reconnecting:
-                        "实时重连中…"
+                        l10n.t("conn.reconnecting")
                     case .offline:
-                        "宿主机离线"
+                        l10n.t("conn.offline")
                     case .disconnected:
-                        "未连接 · 点击配对"
+                        l10n.t("conn.unpairedPill")
                     }
                     let textColor: Color = switch conn {
                     case .reconnecting: pal.warning
@@ -96,9 +97,9 @@ public struct InboxView: View {
                     selection: $store.inboxFilter
                 ) { filter in
                     switch filter {
-                    case .all: "全部 (\(store.threads.count))"
-                    case .active: "活跃中 (\(store.runningThreadCount))"
-                    case .ready: "已完成 (\(store.readyThreadCount))"
+                    case .all: l10n.tf("inbox.filterAll", ["count": "\(store.threads.count)"])
+                    case .active: l10n.tf("inbox.filterActive", ["count": "\(store.runningThreadCount)"])
+                    case .ready: l10n.tf("inbox.filterReady", ["count": "\(store.readyThreadCount)"])
                     }
                 }
                 .padding(.horizontal, 16)
@@ -121,13 +122,13 @@ public struct InboxView: View {
 
                         // Active threads group
                         if !store.filteredActiveThreads.isEmpty {
-                            sectionHeader(title: "活跃会话", count: store.filteredActiveThreads.count)
+                            sectionHeader(title: l10n.t("inbox.sectionActive"), count: store.filteredActiveThreads.count)
                             groupedThreadList(store.filteredActiveThreads)
                         }
 
                         // Ready threads group
                         if !store.filteredReadyThreads.isEmpty {
-                            sectionHeader(title: "最近完成", count: store.filteredReadyThreads.count)
+                            sectionHeader(title: l10n.t("inbox.sectionReady"), count: store.filteredReadyThreads.count)
                             groupedThreadList(store.filteredReadyThreads)
                         }
 
@@ -146,7 +147,7 @@ public struct InboxView: View {
         }
         .background(pal.stage)
         .confirmationDialog(
-            pendingDeleteThread.map { "删除会话「\($0.title)」？" } ?? "删除会话",
+            pendingDeleteThread.map { l10n.tf("inbox.deleteConfirmTitle", ["title": $0.title]) } ?? l10n.t("inbox.menuDelete"),
             isPresented: Binding(
                 get: { pendingDeleteThread != nil },
                 set: { if !$0 { pendingDeleteThread = nil } }
@@ -154,25 +155,25 @@ public struct InboxView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingDeleteThread {
-                Button("仅删除会话", role: .destructive) {
+                Button(l10n.t("inbox.deleteSessionOnly"), role: .destructive) {
                     let tid = target.id
                     pendingDeleteThread = nil
                     Task { await store.deleteThread(threadID: tid, removeWorktree: false) }
                 }
                 if target.workspace == "worktree" {
-                    Button("删除会话并移除 Worktree", role: .destructive) {
+                    Button(l10n.t("inbox.deleteWithWorktree"), role: .destructive) {
                         let tid = target.id
                         pendingDeleteThread = nil
                         Task { await store.deleteThread(threadID: tid, removeWorktree: true) }
                     }
                 }
-                Button("取消", role: .cancel) {
+                Button(l10n.t("common.cancel"), role: .cancel) {
                     pendingDeleteThread = nil
                 }
             }
         } message: {
             if let target = pendingDeleteThread {
-                Text(target.workspace == "worktree" ? "可选择保留本地分支文件，或连同 Worktree 目录一并清理。" : "删除后将同步移除电脑端该会话记录。")
+                Text(target.workspace == "worktree" ? l10n.t("inbox.deleteWorktreeMsg") : l10n.t("inbox.deleteSessionMsg"))
             }
         }
     }
@@ -182,14 +183,14 @@ public struct InboxView: View {
         let pending = store.pendingApprovals
         if !pending.isEmpty {
             HStack {
-                Text("需要你批准")
+                Text(l10n.t("inbox.approvalsTitle"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(pal.textMuted)
                 Spacer()
                 HStack(spacing: 4) {
                     Image(systemName: "hand.raised")
                         .font(.system(size: 10, weight: .semibold))
-                    Text("\(pending.count) 条阻塞")
+                    Text(l10n.tf("inbox.approvalsBlocked", ["count": "\(pending.count)"]))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(pal.warning)
@@ -252,24 +253,24 @@ public struct InboxView: View {
                     Button {
                         store.openThread(id: thread.id, tab: .chat)
                     } label: {
-                        Label("打开对话", systemImage: "bubble.left")
+                        Label(l10n.t("inbox.menuOpenChat"), systemImage: "bubble.left")
                     }
                     Button {
                         store.openThread(id: thread.id, tab: .diff)
                     } label: {
-                        Label("审查代码变更", systemImage: "doc.text.magnifyingglass")
+                        Label(l10n.t("inbox.menuReviewDiff"), systemImage: "doc.text.magnifyingglass")
                     }
                     Button {
                         UIPasteboard.general.string = thread.branch
-                        store.showToast(title: "已复制分支名", subtitle: thread.branch)
+                        store.showToast(title: l10n.t("toast.copiedBranch"), subtitle: thread.branch)
                     } label: {
-                        Label("复制分支名", systemImage: "doc.on.doc")
+                        Label(l10n.t("inbox.menuCopyBranch"), systemImage: "doc.on.doc")
                     }
                     Divider()
                     Button(role: .destructive) {
                         pendingDeleteThread = thread
                     } label: {
-                        Label("删除会话", systemImage: "trash")
+                        Label(l10n.t("inbox.menuDelete"), systemImage: "trash")
                     }
                 }
 
@@ -360,16 +361,16 @@ public struct InboxView: View {
         VStack(spacing: 14) {
             CoveLogoMark(size: 48)
             VStack(spacing: 5) {
-                Text("连接你的电脑端 Cove")
+                Text(l10n.t("inbox.unpairedTitle"))
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(pal.text)
-                Text("在局域网内的 Mac 终端运行 cove serve，扫码或输入地址配对后即可实时监控 Agent、远程审批与审查代码变更。")
+                Text(l10n.t("inbox.unpairedDesc"))
                     .font(.system(size: 13))
                     .foregroundStyle(pal.textSecondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(3)
             }
-            CovePrimaryButton("连接局域网宿主机", systemImage: "qrcode.viewfinder") {
+            CovePrimaryButton(l10n.t("inbox.connectCTA"), systemImage: "qrcode.viewfinder") {
                 store.showQRPairingSheet = true
             }
             .padding(.top, 4)
@@ -392,10 +393,10 @@ public struct InboxView: View {
             Image(systemName: "tray")
                 .font(.system(size: 26, weight: .light))
                 .foregroundStyle(pal.textMuted)
-            Text(store.threads.isEmpty ? "还没有会话记录" : "当前筛选下没有会话")
+            Text(store.threads.isEmpty ? l10n.t("inbox.emptyTitle") : l10n.t("inbox.emptyFilteredTitle"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(pal.text)
-            Text(store.threads.isEmpty ? "点击右下角「+」即可在宿主机快速派发一个 Agent 任务。" : "切换上方筛选或下拉刷新宿主机状态。")
+            Text(store.threads.isEmpty ? l10n.t("inbox.emptyDesc") : l10n.t("inbox.emptyFilteredDesc"))
                 .font(.system(size: 12.5))
                 .foregroundStyle(pal.textSecondary)
                 .multilineTextAlignment(.center)
@@ -419,6 +420,7 @@ public struct ApprovalGateHeroCard: View {
     public let gate: ApprovalGate
     public let onDecision: (ApprovalDecision) -> Void
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(gate: ApprovalGate, onDecision: @escaping (ApprovalDecision) -> Void) {
         self.gate = gate
@@ -430,7 +432,7 @@ public struct ApprovalGateHeroCard: View {
             HStack(spacing: 8) {
                 ProviderAvatarBadge(provider: gate.provider, status: .waiting, size: 30)
                 VStack(alignment: .leading, spacing: 1.5) {
-                    Text("\(gate.provider.displayName) 请求执行命令")
+                    Text(l10n.tf("approval.requestTitle", ["provider": gate.provider.displayName]))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(pal.text)
                         .lineLimit(1)
@@ -460,7 +462,7 @@ public struct ApprovalGateHeroCard: View {
                     .frame(height: 1)
 
                 HStack {
-                    Text("工作目录: \(gate.worktreeRelativePath)")
+                    Text(l10n.tf("approval.workDir", ["path": gate.worktreeRelativePath]))
                         .lineLimit(1)
                     Spacer()
                     Text(gate.timestampText)
@@ -479,13 +481,13 @@ public struct ApprovalGateHeroCard: View {
             )
 
             HStack(spacing: 8) {
-                CoveSecondaryButton("拒绝") {
+                CoveSecondaryButton(l10n.t("approval.deny")) {
                     onDecision(.denied)
                 }
-                CoveSecondaryButton("始终允许") {
+                CoveSecondaryButton(l10n.t("approval.always")) {
                     onDecision(.alwaysAllowed)
                 }
-                CovePrimaryButton("允许", systemImage: "checkmark") {
+                CovePrimaryButton(l10n.t("approval.allow"), systemImage: "checkmark") {
                     onDecision(.approved)
                 }
             }
@@ -514,6 +516,7 @@ public struct ResolvedApprovalBar: View {
     public let gate: ApprovalGate
     public let onUndo: () -> Void
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(gate: ApprovalGate, onUndo: @escaping () -> Void) {
         self.gate = gate
@@ -522,7 +525,7 @@ public struct ResolvedApprovalBar: View {
 
     public var body: some View {
         let isDenied = gate.decision == .denied
-        let label = gate.decision == .alwaysAllowed ? "✓ 已始终允许" : isDenied ? "已拒绝" : "✓ 已允许"
+        let label = gate.decision == .alwaysAllowed ? l10n.t("approval.badgeAlways") : isDenied ? l10n.t("approval.badgeDenied") : l10n.t("approval.badgeAllowed")
 
         HStack(spacing: 8) {
             Text(label)
@@ -539,7 +542,7 @@ public struct ResolvedApprovalBar: View {
 
             Spacer(minLength: 4)
 
-            Button("撤销", action: onUndo)
+            Button(l10n.t("approval.undo"), action: onUndo)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(pal.textMuted)
                 .buttonStyle(.plain)

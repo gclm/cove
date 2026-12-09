@@ -48,6 +48,7 @@ private struct CoveRootContainer: View {
     var body: some View {
         RootTabView(store: store)
             .environment(\.covePalette, CovePalette(colorScheme: effectiveColorScheme))
+            .environment(\.coveL10n, store.l10n)
             .preferredColorScheme(preferredScheme)
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {

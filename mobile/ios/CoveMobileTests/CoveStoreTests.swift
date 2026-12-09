@@ -432,4 +432,23 @@ struct CoveStoreTests {
         #expect(store.thread(id: newID) == nil)
         #expect(store.navigationPath.isEmpty)
     }
+
+    @Test func l10nCatalogsHaveFullParityAcrossAllEightLocales() {
+        let base = CoveL10n.loadCatalog(for: .en)
+        #expect(!base.isEmpty)
+
+        for lang in AppLanguage.bundledLocales {
+            let catalog = CoveL10n.loadCatalog(for: lang)
+            #expect(Set(catalog.keys) == Set(base.keys), "key mismatch for \(lang.rawValue)")
+        }
+
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["zh-Hans-CN"]) == .zhHans)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["zh-TW"]) == .zhHant)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["ja-JP"]) == .ja)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["ko-KR"]) == .ko)
+        #expect(CoveL10n.resolveLocale(override: .system, preferredLanguages: ["pt-BR"]) == .en)
+        #expect(CoveL10n(language: .en).t("tab.inbox") == "Inbox")
+        #expect(CoveL10n(language: .zhHans).t("tab.inbox") == "收件箱")
+        #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
+    }
 }

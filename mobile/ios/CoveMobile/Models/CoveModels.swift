@@ -87,6 +87,14 @@ public enum PermissionMode: String, CaseIterable, Identifiable, Codable, Sendabl
         }
     }
 
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .ask: l10n.t("perm.ask")
+        case .autoEdit: l10n.t("perm.autoEdit")
+        case .planOnly: l10n.t("perm.planOnly")
+        }
+    }
+
     public var shortCode: String {
         switch self {
         case .ask: "Ask"
@@ -108,6 +116,14 @@ public enum WorkspaceMode: String, CaseIterable, Identifiable, Codable, Sendable
         case .worktree: "独立 Worktree"
         case .mainRepo: "主目录 Main"
         case .quick: "快速对话"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .worktree: l10n.t("ws.worktree")
+        case .mainRepo: l10n.t("ws.mainRepo")
+        case .quick: l10n.t("ws.quick")
         }
     }
 
@@ -149,6 +165,14 @@ public enum AppThemeMode: String, CaseIterable, Identifiable, Codable, Sendable 
         case .dark: "深色"
         }
     }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .system: l10n.t("theme.system")
+        case .light: l10n.t("theme.light")
+        case .dark: l10n.t("theme.dark")
+        }
+    }
 }
 
 public enum PushChannel: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -163,6 +187,14 @@ public enum PushChannel: String, CaseIterable, Identifiable, Codable, Sendable {
         case .apnsDirect: "APNs 直连"
         case .bark: "Bark"
         case .ntfy: "ntfy"
+        }
+    }
+
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .apnsDirect: l10n.t("push.apns")
+        case .bark: l10n.t("push.bark")
+        case .ntfy: l10n.t("push.ntfy")
         }
     }
 }

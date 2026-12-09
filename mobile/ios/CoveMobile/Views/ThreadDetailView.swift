@@ -10,6 +10,7 @@ public struct ThreadDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     @State private var expandedReasoningIDs: Set<String> = []
     @State private var expandedPlanIDs: Set<String> = []
@@ -49,7 +50,7 @@ public struct ThreadDetailView: View {
                 .animation(CoveMotion.panel, value: store.connectionState)
                 .background(pal.background.ignoresSafeArea())
             } else {
-                ContentUnavailableView("会话不存在", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                ContentUnavailableView(l10n.t("detail.notFound"), systemImage: "bubble.left.and.exclamationmark.bubble.right")
             }
         }
         .enableNativePopGesture()
@@ -69,7 +70,7 @@ public struct ThreadDetailView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.92))
-                .accessibilityLabel("返回")
+                .accessibilityLabel(l10n.t("detail.back"))
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(thread.title)
@@ -103,8 +104,8 @@ public struct ThreadDetailView: View {
                 selection: $store.detailTab
             ) { tab in
                 switch tab {
-                case .chat: "对话"
-                case .diff: "变更 (\(thread.diffs.count))"
+                case .chat: l10n.t("detail.tabChat")
+                case .diff: l10n.tf("detail.tabDiff", ["count": "\(thread.diffs.count)"])
                 }
             }
         }
@@ -196,7 +197,7 @@ public struct ThreadDetailView: View {
                                 HStack(spacing: 5) {
                                     Image(systemName: "arrow.down")
                                         .font(.system(size: 11, weight: .bold))
-                                    Text("回到底部")
+                                    Text(l10n.t("detail.scrollBottom"))
                                         .font(.system(size: 11.5, weight: .semibold))
                                 }
                                 .foregroundStyle(pal.text)
@@ -303,7 +304,7 @@ public struct ThreadDetailView: View {
                 if turn.isStreaming {
                     CoveSpinner(size: 10, lineWidth: 1.5)
                         .foregroundStyle(pal.textMuted)
-                    CoveTextShimmer("工作中…", font: .system(size: 11.5, weight: .medium))
+                    CoveTextShimmer(l10n.t("detail.working"), font: .system(size: 11.5, weight: .medium))
                 } else {
                     Text(thread.model)
                         .font(.system(size: 11, design: .monospaced))
@@ -322,7 +323,7 @@ public struct ThreadDetailView: View {
                     } label: {
                         HStack(spacing: 5) {
                             CoveAnimatedChevron(isExpanded: isOpen, size: 10.5)
-                            Text("已思考 \(duration)")
+                            Text(l10n.tf("detail.thoughtFor", ["duration": duration]))
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .foregroundStyle(pal.textMuted)
@@ -365,7 +366,7 @@ public struct ThreadDetailView: View {
                             Image(systemName: "checklist")
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(pal.textSecondary)
-                            Text("执行计划")
+                            Text(l10n.t("detail.plan"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(pal.text)
                             Text("\(doneCount)/\(turn.planSteps.count)")
@@ -453,7 +454,7 @@ public struct ThreadDetailView: View {
 
                                 Spacer(minLength: 6)
 
-                                Text(tool.isRunning ? "运行中…" : "\(tool.durationText) ✓")
+                                Text(tool.isRunning ? l10n.t("detail.toolRunning") : "\(tool.durationText) ✓")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(tool.isRunning ? pal.textMuted : pal.success)
 
@@ -511,7 +512,7 @@ public struct ThreadDetailView: View {
                     HStack(spacing: 10) {
                         CoveDiffSquares(added: thread.added, deleted: thread.deleted)
                         VStack(alignment: .leading, spacing: 1.5) {
-                            Text("\(thread.diffs.count) 个文件已变更")
+                            Text(l10n.tf("detail.filesChanged", ["count": "\(thread.diffs.count)"]))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(pal.text)
                             HStack(spacing: 5) {
@@ -521,7 +522,7 @@ public struct ThreadDetailView: View {
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         }
                         Spacer()
-                        Text("审查 Diff ›")
+                        Text(l10n.t("detail.reviewDiff"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(pal.textSecondary)
                     }
@@ -557,7 +558,7 @@ public struct ThreadDetailView: View {
                 }
             }
 
-            TextField("输入追问或指令…", text: $store.composerText, axis: .vertical)
+            TextField(l10n.t("detail.composerPlaceholder"), text: $store.composerText, axis: .vertical)
                 .lineLimit(1...4)
                 .font(.system(size: 14.5))
                 .foregroundStyle(pal.text)
@@ -577,7 +578,7 @@ public struct ThreadDetailView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(store.permissionMode.title)
+                        Text(store.permissionMode.localizedTitle(l10n))
                             .font(.system(size: 11.5, weight: .medium))
                         Image(systemName: "chevron.up")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -609,7 +610,7 @@ public struct ThreadDetailView: View {
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
                 .disabled(store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("发送")
+                .accessibilityLabel(l10n.t("detail.send"))
             }
         }
         .padding(.horizontal, 14)
@@ -652,7 +653,7 @@ public struct ThreadDetailView: View {
                             }
                         } label: {
                             HStack {
-                                Text(mode.title)
+                                Text(mode.localizedTitle(l10n))
                                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
                                     .foregroundStyle(pal.text)
                                 Spacer()

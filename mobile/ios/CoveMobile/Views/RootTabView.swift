@@ -6,6 +6,7 @@ public struct RootTabView: View {
     @Bindable var store: CoveStore
     @Namespace private var dockNamespace
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(store: CoveStore) {
         self.store = store
@@ -106,7 +107,7 @@ public struct RootTabView: View {
                                 VStack(spacing: 3) {
                                     Image(systemName: isActive ? activeIcon(for: tab) : tab.iconName)
                                         .font(.system(size: 18, weight: isActive ? .semibold : .regular))
-                                    Text(tab.title)
+                                    Text(tab.localizedTitle(l10n))
                                         .font(.system(size: 10, weight: .semibold))
                                 }
                                 .foregroundStyle(isActive ? pal.text : pal.textMuted)
@@ -133,7 +134,7 @@ public struct RootTabView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(tab.title)
+                        .accessibilityLabel(tab.localizedTitle(l10n))
                     }
                 }
                 .padding(5)
@@ -157,7 +158,7 @@ public struct RootTabView: View {
                         .shadow(color: .black.opacity(pal.isDark ? 0.45 : 0.16), radius: 14, y: 6)
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
-                .accessibilityLabel("快速派活")
+                .accessibilityLabel(l10n.t("tab.quickTask"))
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)

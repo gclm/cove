@@ -6,6 +6,7 @@ public struct CommitPushSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
     @State private var message = ""
 
     public init(store: CoveStore, threadID: String) {
@@ -17,7 +18,7 @@ public struct CommitPushSheet: View {
         let thread = store.thread(id: threadID)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Commit & Push")
+                Text(l10n.t("git.commitTitle"))
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(pal.text)
                 Spacer()
@@ -32,7 +33,7 @@ public struct CommitPushSheet: View {
             }
 
             if let thread {
-                Text("分支: \(thread.branch) · \(thread.diffs.count) 个文件 (+\(thread.added) -\(thread.deleted))")
+                Text(l10n.tf("git.commitSummary", ["branch": thread.branch, "count": "\(thread.diffs.count)", "added": "\(thread.added)", "deleted": "\(thread.deleted)"]))
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(pal.textSecondary)
                     .padding(.horizontal, 12)
@@ -49,7 +50,7 @@ public struct CommitPushSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Commit Message")
+                Text(l10n.t("git.commitMsg"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(pal.textMuted)
                 TextEditor(text: $message)
@@ -70,7 +71,7 @@ public struct CommitPushSheet: View {
 
             Spacer(minLength: 4)
 
-            CovePrimaryButton("确认提交并推送", minHeight: 48) {
+            CovePrimaryButton(l10n.t("git.commitCTA"), minHeight: 48) {
                 let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !msg.isEmpty else { return }
                 Task {
@@ -98,6 +99,7 @@ public struct CreatePRSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
     @State private var prTitle = ""
 
     public init(store: CoveStore, threadID: String) {
@@ -109,7 +111,7 @@ public struct CreatePRSheet: View {
         let thread = store.thread(id: threadID)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("创建 Pull Request")
+                Text(l10n.t("git.prTitle"))
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(pal.text)
                 Spacer()
@@ -141,10 +143,10 @@ public struct CreatePRSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("PR 标题")
+                Text(l10n.t("git.prName"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(pal.textMuted)
-                TextField("PR 标题", text: $prTitle)
+                TextField(l10n.t("git.prName"), text: $prTitle)
                     .font(.system(size: 14))
                     .foregroundStyle(pal.text)
                     .padding(.horizontal, 13)
@@ -161,7 +163,7 @@ public struct CreatePRSheet: View {
 
             Spacer(minLength: 4)
 
-            CovePrimaryButton("使用 gh 创建 PR", minHeight: 48) {
+            CovePrimaryButton(l10n.t("git.prCTA"), minHeight: 48) {
                 let title = prTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !title.isEmpty else { return }
                 Task {

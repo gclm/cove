@@ -6,6 +6,7 @@ public struct NewTaskSheet: View {
     @Bindable var store: CoveStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     @State private var draft = NewTaskDraft()
     @State private var showDirectoryPicker = false
@@ -24,11 +25,11 @@ public struct NewTaskSheet: View {
     }
 
     private var primaryButtonTitle: String {
-        if isSubmitting { return "正在创建…" }
+        if isSubmitting { return l10n.t("newTask.ctaCreating") }
         switch draft.workspaceMode {
-        case .worktree: return hasPrompt ? "创建 Worktree 并启动" : "创建 Worktree 空会话"
-        case .mainRepo: return hasPrompt ? "在主目录启动" : "在主目录创建空会话"
-        case .quick: return hasPrompt ? "开始快速对话" : "创建空白对话"
+        case .worktree: return hasPrompt ? l10n.t("newTask.ctaWorktreeRun") : l10n.t("newTask.ctaWorktreeEmpty")
+        case .mainRepo: return hasPrompt ? l10n.t("newTask.ctaMainRun") : l10n.t("newTask.ctaMainEmpty")
+        case .quick: return hasPrompt ? l10n.t("newTask.ctaQuickRun") : l10n.t("newTask.ctaQuickEmpty")
         }
     }
 
@@ -41,7 +42,7 @@ public struct NewTaskSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("快速派活")
+                Text(l10n.t("newTask.title"))
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(pal.text)
                 Spacer()
@@ -64,18 +65,18 @@ public struct NewTaskSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     // Workspace mode
                     VStack(alignment: .leading, spacing: 7) {
-                        fieldLabel(draft.workspaceMode == .quick ? "工作区模式" : "工作区（基于 \(draft.baseBranch)）")
-                        CoveSegmented(options: WorkspaceMode.allCases, selection: $draft.workspaceMode) { $0.title }
+                        fieldLabel(draft.workspaceMode == .quick ? l10n.t("newTask.workspaceMode") : l10n.tf("newTask.workspaceBasedOn", ["branch": draft.baseBranch]))
+                        CoveSegmented(options: WorkspaceMode.allCases, selection: $draft.workspaceMode) { $0.localizedTitle(l10n) }
                     }
 
                     // Target repo dropdown & remote Mac directory picker
                     if draft.workspaceMode != .quick {
                         VStack(alignment: .leading, spacing: 8) {
-                            fieldLabel("目标仓库 / 电脑目录")
+                            fieldLabel(l10n.t("newTask.targetRepo"))
 
                             Menu {
                                 if !store.repos.isEmpty {
-                                    Section("已有项目") {
+                                    Section(l10n.t("newTask.existingRepos")) {
                                         ForEach(store.repos) { repo in
                                             let isSelected = draft.repoPath == repo.path || (draft.repoPath.isEmpty && draft.repoName == repo.name)
                                             Button {
@@ -99,7 +100,7 @@ public struct NewTaskSheet: View {
                                 Button {
                                     showDirectoryPicker = true
                                 } label: {
-                                    Label("选择电脑其他目录…", systemImage: "folder.badge.plus")
+                                    Label(l10n.t("newTask.pickOtherDir"), systemImage: "folder.badge.plus")
                                 }
                             } label: {
                                 HStack(spacing: 10) {
@@ -108,7 +109,7 @@ public struct NewTaskSheet: View {
                                         .foregroundStyle(draft.repoName.isEmpty ? pal.textMuted : pal.text)
 
                                     VStack(alignment: .leading, spacing: 1.5) {
-                                        Text(draft.repoName.isEmpty ? "选择项目或电脑目录" : draft.repoName)
+                                        Text(draft.repoName.isEmpty ? l10n.t("newTask.selectRepoPlaceholder") : draft.repoName)
                                             .font(.system(size: 14, weight: .semibold))
                                             .foregroundStyle(draft.repoName.isEmpty ? pal.textMuted : pal.text)
                                             .lineLimit(1)
@@ -145,7 +146,7 @@ public struct NewTaskSheet: View {
 
                     // Agent selector synced with desktop Cove's enabled agents
                     VStack(alignment: .leading, spacing: 8) {
-                        fieldLabel("Agent 引擎（与电脑端同步）")
+                        fieldLabel(l10n.t("newTask.agentSection"))
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                             ForEach(availableAgents) { agent in
                                 let selected = draft.provider == agent.provider
@@ -187,7 +188,7 @@ public struct NewTaskSheet: View {
 
                     // Task prompt (optional)
                     VStack(alignment: .leading, spacing: 7) {
-                        fieldLabel("任务指令（可选）")
+                        fieldLabel(l10n.t("newTask.promptLabel"))
                         TextEditor(text: $draft.prompt)
                             .font(.system(size: 14))
                             .foregroundStyle(pal.text)
@@ -204,7 +205,7 @@ public struct NewTaskSheet: View {
                             )
                             .overlay(alignment: .topLeading) {
                                 if draft.prompt.isEmpty {
-                                    Text("可选：输入指令立即执行；留空则仅创建空会话，进聊天页再发…")
+                                    Text(l10n.t("newTask.promptPlaceholder"))
                                         .font(.system(size: 13.5))
                                         .foregroundStyle(pal.textMuted)
                                         .padding(.horizontal, 14)
@@ -283,6 +284,7 @@ private struct HostDirectoryPickerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     @State private var listing: HostDirListing?
     @State private var isLoading = false
@@ -291,7 +293,7 @@ private struct HostDirectoryPickerSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("选择电脑目录")
+                Text(l10n.t("dirPicker.title"))
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(pal.text)
                 Spacer()
@@ -319,7 +321,7 @@ private struct HostDirectoryPickerSheet: View {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 11, weight: .bold))
-                            Text("上级")
+                            Text(l10n.t("dirPicker.parent"))
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(pal.text)
@@ -361,7 +363,7 @@ private struct HostDirectoryPickerSheet: View {
                 VStack(spacing: 10) {
                     Spacer()
                     ProgressView()
-                    Text("正在读取宿主机目录…")
+                    Text(l10n.t("dirPicker.loading"))
                         .font(.system(size: 13))
                         .foregroundStyle(pal.textMuted)
                     Spacer()
@@ -377,7 +379,7 @@ private struct HostDirectoryPickerSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(pal.textSecondary)
                         .multilineTextAlignment(.center)
-                    CoveSecondaryButton("重试") {
+                    CoveSecondaryButton(l10n.t("common.retry")) {
                         Task { await load(path: listing?.currentPath ?? "") }
                     }
                     .frame(width: 140)
@@ -390,7 +392,7 @@ private struct HostDirectoryPickerSheet: View {
                     LazyVStack(spacing: 0) {
                         let entries = listing?.entries ?? []
                         if entries.isEmpty {
-                            Text("此目录下没有子文件夹")
+                            Text(l10n.t("dirPicker.empty"))
                                 .font(.system(size: 13))
                                 .foregroundStyle(pal.textMuted)
                                 .padding(.vertical, 40)
@@ -430,7 +432,7 @@ private struct HostDirectoryPickerSheet: View {
                                         onSelect(entry.path)
                                         dismiss()
                                     } label: {
-                                        Text("选择")
+                                        Text(l10n.t("dirPicker.choose"))
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundStyle(pal.text)
                                             .padding(.horizontal, 10)
@@ -460,7 +462,7 @@ private struct HostDirectoryPickerSheet: View {
             if let cur = listing?.currentPath, !cur.isEmpty {
                 VStack(spacing: 0) {
                     Rectangle().fill(pal.borderSubtle).frame(height: 1)
-                    CovePrimaryButton("使用当前目录（\(URL(fileURLWithPath: cur).lastPathComponent)）", minHeight: 46) {
+                    CovePrimaryButton(l10n.tf("dirPicker.useCurrent", ["name": URL(fileURLWithPath: cur).lastPathComponent]), minHeight: 46) {
                         onSelect(cur)
                         dismiss()
                     }

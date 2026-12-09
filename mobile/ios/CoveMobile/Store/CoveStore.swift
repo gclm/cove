@@ -17,6 +17,14 @@ public enum RootTab: Int, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    public func localizedTitle(_ l10n: CoveL10n) -> String {
+        switch self {
+        case .inbox: l10n.t("tab.inbox")
+        case .projects: l10n.t("tab.projects")
+        case .host: l10n.t("tab.host")
+        }
+    }
+
     public var iconName: String {
         switch self {
         case .inbox: "tray"
@@ -70,10 +78,21 @@ public final class CoveStore {
 
     // Settings
     public var themeMode: AppThemeMode = .system
+    public var language: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: Self.languageDefaultsKey)
+        }
+    }
     public var pushChannel: PushChannel = .apnsDirect
     public var notifyApprovals: Bool = true
     public var enableLiveActivities: Bool = true
     public var requireFaceIDForApprovals: Bool = true
+
+    private static let languageDefaultsKey = "cove.mobile.language"
+
+    public var l10n: CoveL10n {
+        CoveL10n(language: language)
+    }
 
     private var toastDismissTask: Task<Void, Never>?
     private var sseTask: Task<Void, Never>?
@@ -91,6 +110,12 @@ public final class CoveStore {
         self.client = client
         self.notifications = notifications
         self.liveActivities = liveActivities
+        if let savedLang = UserDefaults.standard.string(forKey: Self.languageDefaultsKey),
+           let parsed = AppLanguage(rawValue: savedLang) {
+            self.language = parsed
+        } else {
+            self.language = .system
+        }
         if client != nil {
             self.isLiveMode = true
         }
@@ -154,17 +179,17 @@ public final class CoveStore {
             syncLiveActivity()
             if !silent {
                 CoveHaptics.notify(.success)
-                showToast(title: "已同步宿主机状态", subtitle: "\(updatedHost.name) · \(updatedHost.latencyMs)ms")
+                showToast(title: l10n.t("toast.syncedTitle"), subtitle: "\(updatedHost.name) · \(updatedHost.latencyMs)ms")
             }
         } catch CoveRemoteError.unauthorized {
             host?.isOnline = false
             host?.sseConnected = false
-            showToast(title: "设备授权已失效", subtitle: "请重新扫码或输入配对码连接宿主机")
+            showToast(title: l10n.t("toast.authExpiredTitle"), subtitle: l10n.t("toast.authExpiredDesc"))
         } catch {
             host?.isOnline = false
             host?.sseConnected = false
             if !silent {
-                showToast(title: "连接宿主机失败", subtitle: "请确认电脑与手机在同一局域网且 cove serve 已启动")
+                showToast(title: l10n.t("toast.connectFailTitle"), subtitle: l10n.t("toast.connectFailDesc"))
             }
         }
     }
@@ -449,11 +474,11 @@ public final class CoveStore {
         }
 
         let title: String = switch decision {
-        case .alwaysAllowed: "已始终允许该类命令"
-        case .approved: "已允许执行"
-        case .denied: "已拒绝命令"
+        case .alwaysAllowed: l10n.t("toast.approvalAlways")
+        case .approved: l10n.t("toast.approvalAllowed")
+        case .denied: l10n.t("toast.approvalDenied")
         }
-        showToast(title: title, subtitle: allowed ? "Agent 已解除阻塞并继续运行" : "命令未执行，会话已暂停")
+        showToast(title: title, subtitle: allowed ? l10n.t("toast.approvalResumed") : l10n.t("toast.approvalPaused"))
         syncLiveActivity()
 
         if let activeClient = client {
@@ -498,12 +523,12 @@ public final class CoveStore {
         withAnimation(CoveMotion.spring) {
             detailTab = .chat
         }
-        showToast(title: "已引用到对话", subtitle: "@\(file.path) 已加入输入框")
+        showToast(title: l10n.t("toast.quotedTitle"), subtitle: l10n.tf("toast.quotedDesc", ["path": file.path]))
     }
 
     public func sendComposerMessage(threadID: String) async {
         guard let activeClient = client else {
-            showToast(title: "尚未连接宿主机", subtitle: "请先配对电脑端 cove serve")
+            showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
             return
         }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -569,13 +594,13 @@ public final class CoveStore {
             showNewTaskSheet = false
             let hasPrompt = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             showToast(
-                title: hasPrompt ? "新任务已启动" : "已创建会话",
+                title: hasPrompt ? l10n.t("toast.taskStarted") : l10n.t("toast.sessionCreated"),
                 subtitle: "\(created.repoName) · \(created.provider.displayName)"
             )
             syncLiveActivity()
             openThread(id: created.id)
         } catch {
-            showToast(title: "创建失败", subtitle: error.localizedDescription)
+            showToast(title: l10n.t("toast.createFail"), subtitle: error.localizedDescription)
         }
     }
 
@@ -602,15 +627,15 @@ public final class CoveStore {
                 threads[idx] = merged
             }
             let suffix = effort.isEmpty ? "" : " · \(effort)"
-            showToast(title: "已切换模型", subtitle: "\(modelLabel)\(suffix)")
+            showToast(title: l10n.t("toast.modelSwitched"), subtitle: "\(modelLabel)\(suffix)")
         } catch {
-            showToast(title: "切换模型失败", subtitle: error.localizedDescription)
+            showToast(title: l10n.t("toast.modelSwitchFail"), subtitle: error.localizedDescription)
         }
     }
 
     public func deleteThread(threadID: String, removeWorktree: Bool = false) async {
         guard let activeClient = client else { return }
-        let title = thread(id: threadID)?.title ?? "会话"
+        let title = thread(id: threadID)?.title ?? ""
         do {
             try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree)
             withAnimation(CoveMotion.disclosure) {
@@ -622,9 +647,9 @@ public final class CoveStore {
             }
             syncLiveActivity()
             CoveHaptics.notify(.success)
-            showToast(title: removeWorktree ? "已删除会话与 Worktree" : "已删除会话", subtitle: title)
+            showToast(title: removeWorktree ? l10n.t("toast.deletedWorktree") : l10n.t("toast.deletedSession"), subtitle: title)
         } catch {
-            showToast(title: "删除失败", subtitle: error.localizedDescription)
+            showToast(title: l10n.t("toast.deleteFail"), subtitle: error.localizedDescription)
         }
     }
 
@@ -634,10 +659,10 @@ public final class CoveStore {
             try await activeClient.commitAndPush(threadID: threadID, message: message)
             commitSheetThreadID = nil
             let branch = thread(id: threadID)?.branch ?? "branch"
-            showToast(title: "已提交并推送", subtitle: "\(branch) 已推送至 origin")
+            showToast(title: l10n.t("toast.committedTitle"), subtitle: l10n.tf("toast.committedDesc", ["branch": branch]))
             await loadThreadDetailIfLive(id: threadID)
         } catch {
-            showToast(title: "提交失败", subtitle: error.localizedDescription)
+            showToast(title: l10n.t("toast.commitFail"), subtitle: error.localizedDescription)
         }
     }
 
@@ -649,14 +674,14 @@ public final class CoveStore {
                 withAnimation(CoveMotion.spring) {
                     threads[idx].prNumber = pr
                     threads[idx].status = .ready
-                    threads[idx].snippet = "PR \(pr) 已创建 · 等待 CI 校验"
+                    threads[idx].snippet = l10n.tf("toast.prCreated", ["number": pr])
                 }
             }
             prSheetThreadID = nil
-            showToast(title: "PR \(pr) 已创建", subtitle: title)
+            showToast(title: l10n.tf("toast.prCreated", ["number": pr]), subtitle: title)
             syncLiveActivity()
         } catch {
-            showToast(title: "创建 PR 失败", subtitle: error.localizedDescription)
+            showToast(title: l10n.t("toast.prFail"), subtitle: error.localizedDescription)
         }
     }
 
@@ -683,7 +708,10 @@ public final class CoveStore {
             await refreshSnapshot(silent: true, forceDiffs: true)
             showQRPairingSheet = false
             CoveHaptics.notify(.success)
-            showToast(title: "局域网配对成功", subtitle: "已连接 \(pairedHost.name)（\(pairedHost.latencyMs)ms）")
+            showToast(
+                title: l10n.t("toast.pairedTitle"),
+                subtitle: l10n.tf("toast.pairedDesc", ["name": pairedHost.name, "ms": "\(pairedHost.latencyMs)"])
+            )
         } catch {
             pairingErrorMessage = error.localizedDescription
         }
@@ -717,7 +745,7 @@ public final class CoveStore {
         approvals = []
         navigationPath = []
         liveActivities.endAll()
-        showToast(title: "已断开宿主机", subtitle: "随时可重新扫码或输入局域网地址连接")
+        showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
     }
 
     // MARK: - Live Activity & Toast Helpers
@@ -725,9 +753,9 @@ public final class CoveStore {
     public func triggerPreviewApprovalNotification() {
         if let gate = pendingApprovals.first {
             notifications.schedulePreviewApprovalNotification(gate: gate)
-            showToast(title: "2 秒后触发锁屏审批推送", subtitle: "请锁屏或退到桌面查看交互通知")
+            showToast(title: l10n.t("toast.testPushTitle"), subtitle: l10n.t("toast.testPushDesc"))
         } else {
-            showToast(title: "当前没有待审批命令", subtitle: "当 Agent 触发 PreToolUse 时会自动推送")
+            showToast(title: l10n.t("toast.noPendingApprovalTitle"), subtitle: l10n.t("toast.noPendingApprovalDesc"))
         }
     }
 

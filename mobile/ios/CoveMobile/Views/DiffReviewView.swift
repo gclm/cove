@@ -6,6 +6,7 @@ public struct DiffReviewView: View {
     @Bindable var store: CoveStore
     public let thread: AgentThread
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(store: CoveStore, thread: AgentThread) {
         self.store = store
@@ -22,7 +23,7 @@ public struct DiffReviewView: View {
                 // Toolbar: stats + quote in chat + line wrap
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
-                        Text("\(thread.diffs.count) 个文件")
+                        Text(l10n.tf("diff.filesCount", ["count": "\(thread.diffs.count)"]))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(pal.textSecondary)
                         Text("+\(thread.added)")
@@ -40,7 +41,7 @@ public struct DiffReviewView: View {
                         Button {
                             store.quoteFileInChat(threadID: thread.id, file: file)
                         } label: {
-                            Text("+ 引用到对话")
+                            Text(l10n.t("diff.quoteInChat"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(pal.text)
                                 .padding(.horizontal, 10)
@@ -60,7 +61,7 @@ public struct DiffReviewView: View {
                                 store.diffWrapLines.toggle()
                             }
                         } label: {
-                            Text(store.diffWrapLines ? "换行: 开" : "换行: 关")
+                            Text(store.diffWrapLines ? l10n.t("diff.wrapOn") : l10n.t("diff.wrapOff"))
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(pal.textSecondary)
                                 .padding(.horizontal, 10)
@@ -161,10 +162,10 @@ public struct DiffReviewView: View {
                         Image(systemName: "checkmark.circle")
                             .font(.system(size: 30, weight: .light))
                             .foregroundStyle(pal.textMuted)
-                        Text("当前工作区暂无未提交变更")
+                        Text(l10n.t("diff.emptyTitle"))
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(pal.text)
-                        Text("工作树干净，Agent 修改文件后这里会自动刷新。")
+                        Text(l10n.t("diff.emptyDesc"))
                             .font(.system(size: 12.5))
                             .foregroundStyle(pal.textSecondary)
                             .multilineTextAlignment(.center)
@@ -176,7 +177,7 @@ public struct DiffReviewView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.system(size: 12, weight: .semibold))
-                                Text("刷新变更状态")
+                                Text(l10n.t("diff.refreshStatus"))
                                     .font(.system(size: 12.5, weight: .medium))
                             }
                             .foregroundStyle(pal.text)
@@ -200,10 +201,10 @@ public struct DiffReviewView: View {
 
             // Sticky frosted Git delivery footer
             HStack(spacing: 8) {
-                CoveSecondaryButton("Commit & Push") {
+                CoveSecondaryButton(l10n.t("diff.commitPush")) {
                     store.commitSheetThreadID = thread.id
                 }
-                CovePrimaryButton("Create PR") {
+                CovePrimaryButton(l10n.t("diff.createPR")) {
                     store.prSheetThreadID = thread.id
                 }
             }

@@ -66,6 +66,7 @@ public struct CoveStatusPill: View {
     public var prNumber: String? = nil
 
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(status: ThreadStatus, prNumber: String? = nil) {
         self.status = status
@@ -78,15 +79,15 @@ public struct CoveStatusPill: View {
             case .waiting:
                 Image(systemName: "hand.raised")
                     .font(.system(size: 10.5, weight: .semibold))
-                Text("待审批")
+                Text(l10n.t("status.waiting"))
             case .running:
                 CoveSpinner(size: 10, lineWidth: 1.5)
-                Text("工作中")
+                Text(l10n.t("status.running"))
                     .coveLivePulse()
             case .ready:
                 Image(systemName: "checkmark")
                     .font(.system(size: 10.5, weight: .bold))
-                Text(prNumber.map { "PR \($0)" } ?? "已完成")
+                Text(prNumber.map { l10n.tf("status.pr", ["number": $0]) } ?? l10n.t("status.ready"))
             }
         }
         .font(.system(size: 11, weight: .semibold))
@@ -306,6 +307,7 @@ public struct CoveConnectionBanner: View {
     public let onAction: () -> Void
 
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(state: HostConnectionState, onAction: @escaping () -> Void) {
         self.state = state
@@ -317,8 +319,8 @@ public struct CoveConnectionBanner: View {
             let isOffline = state == .offline
             let accent = isOffline ? pal.danger : pal.warning
             let bg = isOffline ? pal.dangerBg : pal.warningBg
-            let message = isOffline ? "与电脑连接已断开" : "实时通道重连中，回复可能延迟"
-            let actionTitle = isOffline ? "重试" : "刷新"
+            let message = isOffline ? l10n.t("conn.bannerOffline") : l10n.t("conn.bannerReconnecting")
+            let actionTitle = isOffline ? l10n.t("conn.retry") : l10n.t("conn.refresh")
 
             HStack(spacing: 8) {
                 Circle()
@@ -379,6 +381,7 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
     @ViewBuilder public let content: () -> Content
 
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
     @State private var offsetX: CGFloat = 0
     @State private var dragStartOffset: CGFloat? = nil
     @State private var isHorizontalDrag: Bool? = nil
@@ -494,7 +497,7 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
             VStack(spacing: 3) {
                 Image(systemName: "trash")
                     .font(.system(size: 15, weight: .semibold))
-                Text("删除")
+                Text(l10n.t("inbox.delete"))
                     .font(.system(size: 11.5, weight: .semibold))
             }
             .foregroundStyle(.white)

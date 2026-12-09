@@ -6,10 +6,10 @@ private enum PairTab: String, CaseIterable, Identifiable {
     case scan
 
     var id: String { rawValue }
-    var title: String {
+    func localizedTitle(_ l10n: CoveL10n) -> String {
         switch self {
-        case .manual: "手动输入"
-        case .scan: "扫码配对"
+        case .manual: l10n.t("pair.tabManual")
+        case .scan: l10n.t("pair.tabScan")
         }
     }
 }
@@ -20,6 +20,7 @@ public struct QRPairingSheet: View {
     @Bindable var store: CoveStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     @State private var mode: PairTab = .manual
     @State private var hostInput: String = ""
@@ -33,7 +34,7 @@ public struct QRPairingSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Text("连接局域网宿主机")
+                Text(l10n.t("pair.title"))
                     .font(.system(size: 17.5, weight: .bold))
                     .foregroundStyle(pal.text)
                 Spacer()
@@ -47,7 +48,7 @@ public struct QRPairingSheet: View {
                 .buttonStyle(.plain)
             }
 
-            CoveSegmented(options: PairTab.allCases, selection: $mode) { $0.title }
+            CoveSegmented(options: PairTab.allCases, selection: $mode) { $0.localizedTitle(l10n) }
 
             if mode == .manual {
                 manualForm
@@ -75,7 +76,7 @@ public struct QRPairingSheet: View {
             Spacer(minLength: 4)
 
             if mode == .manual {
-                CovePrimaryButton(store.isPairingInProgress ? "正在配对…" : "配对并连接", minHeight: 48) {
+                CovePrimaryButton(store.isPairingInProgress ? l10n.t("pair.pairing") : l10n.t("pair.connect"), minHeight: 48) {
                     let h = hostInput
                     let c = codeInput
                     Task {
@@ -98,7 +99,7 @@ public struct QRPairingSheet: View {
     private var manualForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("宿主机局域网地址")
+                Text(l10n.t("pair.hostLabel"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(pal.textMuted)
                 TextField("http://192.168.1.10:8420", text: $hostInput)
@@ -120,10 +121,10 @@ public struct QRPairingSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("一次性配对码（终端输出）")
+                Text(l10n.t("pair.codeLabel"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(pal.textMuted)
-                TextField("例如 8A3F1C2E", text: $codeInput)
+                TextField(l10n.t("pair.codePlaceholder"), text: $codeInput)
                     .font(.system(size: 14, weight: .semibold, design: .monospaced))
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
@@ -140,7 +141,7 @@ public struct QRPairingSheet: View {
                     )
             }
 
-            Text("在电脑终端运行 `cove serve` 即可看到局域网地址和 8 位配对码，确保手机和电脑在同一 Wi-Fi。")
+            Text(l10n.t("pair.manualHint"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(pal.textMuted)
                 .lineSpacing(3)
@@ -164,7 +165,7 @@ public struct QRPairingSheet: View {
                     Image(systemName: "camera.viewfinder")
                         .font(.system(size: 28, weight: .light))
                         .foregroundStyle(.white.opacity(0.6))
-                    Text("模拟器无相机，请切回「手动输入」")
+                    Text(l10n.t("pair.simNoCamera"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.75))
                 }
@@ -202,7 +203,7 @@ public struct QRPairingSheet: View {
             .frame(maxWidth: .infinity)
             .frame(height: 220)
 
-            Text("对准 `cove serve` 生成的配对二维码，识别后将自动换取设备 Token 并存入 Keychain。")
+            Text(l10n.t("pair.scanHint"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(pal.textMuted)
                 .multilineTextAlignment(.center)

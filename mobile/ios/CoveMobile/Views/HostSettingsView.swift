@@ -4,6 +4,7 @@ import SwiftUI
 public struct HostSettingsView: View {
     @Bindable var store: CoveStore
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(store: CoveStore) {
         self.store = store
@@ -12,7 +13,7 @@ public struct HostSettingsView: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .bottom) {
-                Text("主机")
+                Text(l10n.t("host.title"))
                     .font(.system(size: 28, weight: .bold))
                     .tracking(-0.6)
                     .foregroundStyle(pal.text)
@@ -36,7 +37,7 @@ public struct HostSettingsView: View {
                         )
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.94))
-                .accessibilityLabel("扫码配对")
+                .accessibilityLabel(l10n.t("host.scanPair"))
             }
             .padding(.horizontal, 18)
             .padding(.top, 10)
@@ -46,17 +47,17 @@ public struct HostSettingsView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     hostHeroCard
 
-                    sectionTitle("推送与灵动岛")
+                    sectionTitle(l10n.t("host.secPush"))
                     groupedCard {
                         toggleRow(
-                            title: "PreToolUse 审批提醒",
-                            subtitle: "命令阻塞时通过 APNs 立刻推送至锁屏",
+                            title: l10n.t("host.notifyApprovals"),
+                            subtitle: l10n.t("host.notifyApprovalsDesc"),
                             isOn: $store.notifyApprovals
                         )
                         divider
                         toggleRow(
-                            title: "灵动岛实时进度",
-                            subtitle: "锁屏与灵动岛展示运行中与待审批计数",
+                            title: l10n.t("host.liveActivities"),
+                            subtitle: l10n.t("host.liveActivitiesDesc"),
                             isOn: $store.enableLiveActivities
                         )
                         .onChange(of: store.enableLiveActivities) { _, _ in
@@ -64,10 +65,10 @@ public struct HostSettingsView: View {
                         }
                         divider
                         VStack(alignment: .leading, spacing: 9) {
-                            Text("通知通道")
+                            Text(l10n.t("host.pushChannel"))
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(pal.text)
-                            CoveSegmented(options: PushChannel.allCases, selection: $store.pushChannel) { $0.title }
+                            CoveSegmented(options: PushChannel.allCases, selection: $store.pushChannel) { $0.localizedTitle(l10n) }
                         }
                         .padding(14)
                         divider
@@ -79,10 +80,10 @@ public struct HostSettingsView: View {
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("发送锁屏审批推送测试")
+                                    Text(l10n.t("host.testPush"))
                                         .font(.system(size: 13.5, weight: .medium))
                                         .foregroundStyle(pal.text)
-                                    Text("验证锁屏长按直接点「允许执行 / 拒绝」")
+                                    Text(l10n.t("host.testPushDesc"))
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(pal.textMuted)
                                 }
@@ -97,21 +98,23 @@ public struct HostSettingsView: View {
                         .buttonStyle(.plain)
                     }
 
-                    sectionTitle("安全与外观")
+                    sectionTitle(l10n.t("host.secSecurityAppearance"))
                     groupedCard {
                         toggleRow(
-                            title: "Face ID 确认高危审批",
-                            subtitle: "执行 force-push / rm 等命令前二次验证",
+                            title: l10n.t("host.faceID"),
+                            subtitle: l10n.t("host.faceIDDesc"),
                             isOn: $store.requireFaceIDForApprovals
                         )
                         divider
                         VStack(alignment: .leading, spacing: 9) {
-                            Text("外观模式")
+                            Text(l10n.t("host.appearance"))
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(pal.text)
-                            CoveSegmented(options: AppThemeMode.allCases, selection: $store.themeMode) { $0.title }
+                            CoveSegmented(options: AppThemeMode.allCases, selection: $store.themeMode) { $0.localizedTitle(l10n) }
                         }
                         .padding(14)
+                        divider
+                        languagePickerRow
                     }
                 }
                 .padding(.horizontal, 16)
@@ -143,9 +146,9 @@ public struct HostSettingsView: View {
                     case .offline, .disconnected: pal.danger
                     }
                     let badgeText: String = switch conn {
-                    case .live: "实时在线"
-                    case .reconnecting: "实时重连中"
-                    case .offline, .disconnected: "连接中断"
+                    case .live: l10n.t("host.statusLive")
+                    case .reconnecting: l10n.t("host.statusReconnecting")
+                    case .offline, .disconnected: l10n.t("host.statusOffline")
                     }
                     let badgeBg: Color = switch conn {
                     case .live: pal.successBg
@@ -166,10 +169,10 @@ public struct HostSettingsView: View {
                 }
 
                 HStack(spacing: 8) {
-                    metricBox(label: "往返延迟", value: "\(host.latencyMs)ms", accent: pal.text, mono: true)
+                    metricBox(label: l10n.t("host.metricLatency"), value: "\(host.latencyMs)ms", accent: pal.text, mono: true)
                     metricBox(
-                        label: "实时通道",
-                        value: host.sseConnected ? "SSE 已连接" : "重连中",
+                        label: l10n.t("host.metricChannel"),
+                        value: host.sseConnected ? l10n.t("host.channelOnline") : l10n.t("host.channelReconnecting"),
                         accent: host.sseConnected ? pal.success : pal.warning,
                         mono: false
                     )
@@ -178,7 +181,7 @@ public struct HostSettingsView: View {
 
                 // Latency sparkline
                 HStack {
-                    Text(store.connectionState == .live ? "局域网实时通道正常" : (store.connectionState == .reconnecting ? "HTTP 可达，正在重连 SSE 实时推送…" : "正在尝试重新连接宿主机"))
+                    Text(store.connectionState == .live ? l10n.t("host.sparkLive") : (store.connectionState == .reconnecting ? l10n.t("host.sparkReconnecting") : l10n.t("host.sparkOffline")))
                         .font(.system(size: 11))
                         .foregroundStyle(pal.textMuted)
                     Spacer()
@@ -212,15 +215,15 @@ public struct HostSettingsView: View {
 
                 HStack(spacing: 8) {
                     if store.connectionState != .live {
-                        CovePrimaryButton("立即重连") {
+                        CovePrimaryButton(l10n.t("host.reconnectNow")) {
                             Task { await store.reconnectNow() }
                         }
                     } else {
-                        CovePrimaryButton("切换主机") {
+                        CovePrimaryButton(l10n.t("host.switchHost")) {
                             store.showQRPairingSheet = true
                         }
                     }
-                    CoveSecondaryButton("断开连接") {
+                    CoveSecondaryButton(l10n.t("host.disconnect")) {
                         store.disconnectHost()
                     }
                 }
@@ -240,15 +243,15 @@ public struct HostSettingsView: View {
                 HStack(spacing: 10) {
                     CoveLogoMark(size: 32)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("尚未连接宿主机")
+                        Text(l10n.t("host.unpairedTitle"))
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(pal.text)
-                        Text("在同一 Wi-Fi 下运行 cove serve 后扫码或手动输入配对")
+                        Text(l10n.t("host.unpairedDesc"))
                             .font(.system(size: 12))
                             .foregroundStyle(pal.textSecondary)
                     }
                 }
-                CovePrimaryButton("连接局域网宿主机", systemImage: "qrcode.viewfinder") {
+                CovePrimaryButton(l10n.t("inbox.connectCTA"), systemImage: "qrcode.viewfinder") {
                     store.showQRPairingSheet = true
                 }
             }
@@ -321,6 +324,72 @@ public struct HostSettingsView: View {
             }
             Spacer()
             CoveSwitch(isOn: isOn)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private var languagePickerRow: some View {
+        let currentLabel: String = {
+            if store.language == .system {
+                return l10n.tf("host.langSystem", ["lang": l10n.locale.nativeName])
+            }
+            return store.language.nativeName
+        }()
+
+        return HStack(spacing: 12) {
+            Text(l10n.t("host.language"))
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(pal.text)
+            Spacer()
+            Menu {
+                Button {
+                    withAnimation(CoveMotion.fast) {
+                        store.language = .system
+                    }
+                } label: {
+                    let sysTitle = l10n.tf("host.langSystem", ["lang": CoveL10n.resolveLocale(override: .system).nativeName])
+                    if store.language == .system {
+                        Label(sysTitle, systemImage: "checkmark")
+                    } else {
+                        Text(sysTitle)
+                    }
+                }
+                Divider()
+                ForEach(AppLanguage.bundledLocales) { lang in
+                    Button {
+                        withAnimation(CoveMotion.fast) {
+                            store.language = lang
+                        }
+                    } label: {
+                        if store.language == lang {
+                            Label(lang.nativeName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.nativeName)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(currentLabel)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(pal.textSecondary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(pal.textMuted)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(pal.surfaceMuted)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(pal.borderSubtle, lineWidth: 1)
+                        )
+                )
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

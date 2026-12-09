@@ -4,6 +4,7 @@ import SwiftUI
 public struct ProjectsView: View {
     @Bindable var store: CoveStore
     @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
 
     public init(store: CoveStore) {
         self.store = store
@@ -48,7 +49,7 @@ public struct ProjectsView: View {
     public var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .bottom) {
-                Text("仓库")
+                Text(l10n.t("projects.title"))
                     .font(.system(size: 28, weight: .bold))
                     .tracking(-0.6)
                     .foregroundStyle(pal.text)
@@ -76,7 +77,7 @@ public struct ProjectsView: View {
                         )
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.94))
-                .accessibilityLabel("新建 Worktree")
+                .accessibilityLabel(l10n.t("projects.newWorktree"))
             }
             .padding(.horizontal, 18)
             .padding(.top, 10)
@@ -89,14 +90,14 @@ public struct ProjectsView: View {
                             Image(systemName: "folder.badge.questionmark")
                                 .font(.system(size: 28, weight: .light))
                                 .foregroundStyle(pal.textMuted)
-                            Text("尚未连接宿主机")
+                            Text(l10n.t("projects.unpairedTitle"))
                                 .font(.system(size: 15.5, weight: .semibold))
                                 .foregroundStyle(pal.text)
-                            Text("连接局域网宿主机后，这里会同步电脑端已打开的所有 Git 仓库与 Worktree。")
+                            Text(l10n.t("projects.unpairedDesc"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(pal.textSecondary)
                                 .multilineTextAlignment(.center)
-                            CovePrimaryButton("连接局域网宿主机", systemImage: "qrcode.viewfinder") {
+                            CovePrimaryButton(l10n.t("inbox.connectCTA"), systemImage: "qrcode.viewfinder") {
                                 store.showQRPairingSheet = true
                             }
                             .padding(.top, 4)
@@ -118,10 +119,10 @@ public struct ProjectsView: View {
                             Image(systemName: "folder")
                                 .font(.system(size: 26, weight: .light))
                                 .foregroundStyle(pal.textMuted)
-                            Text("暂无已注册仓库")
+                            Text(l10n.t("projects.emptyTitle"))
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(pal.text)
-                            Text("点击右上角「+」可直接在手机上浏览电脑目录并启动任务。")
+                            Text(l10n.t("projects.emptyDesc"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(pal.textSecondary)
                                 .multilineTextAlignment(.center)
@@ -145,7 +146,7 @@ public struct ProjectsView: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(pal.text)
                                 Spacer()
-                                Text("\(group.baseBranch) · \(group.threads.count) 会话")
+                                Text(l10n.tf("projects.sessionsCount", ["branch": group.baseBranch, "count": "\(group.threads.count)"]))
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundStyle(pal.textMuted)
                             }
@@ -159,7 +160,7 @@ public struct ProjectsView: View {
                                         Image(systemName: "folder")
                                             .font(.system(size: 14))
                                             .foregroundStyle(pal.textMuted)
-                                        Text(group.path ?? "暂无活跃会话")
+                                        Text(group.path ?? l10n.t("projects.noSessions"))
                                             .font(.system(size: 11.5, design: .monospaced))
                                             .foregroundStyle(pal.textMuted)
                                             .lineLimit(1)
