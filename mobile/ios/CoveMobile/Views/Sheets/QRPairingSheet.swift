@@ -149,16 +149,19 @@ public struct QRPairingSheet: View {
     }
 
     private var scannerView: some View {
-        VStack(spacing: 12) {
+        let outerSize: CGFloat = 264
+        let reticleSize: CGFloat = 200
+
+        return VStack(spacing: 12) {
             ZStack {
                 #if targetEnvironment(simulator)
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(
                         RadialGradient(
                             colors: [Color(hex: 0x1D212B), Color(hex: 0x0B0D12)],
                             center: .center,
                             startRadius: 10,
-                            endRadius: 140
+                            endRadius: 150
                         )
                     )
                 VStack(spacing: 6) {
@@ -175,12 +178,18 @@ public struct QRPairingSheet: View {
                         await store.pairHost(qrPayload: payload)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 #endif
 
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.white.opacity(0.35), style: StrokeStyle(lineWidth: 2, dash: [24, 128]))
-                    .padding(18)
+                // Subtle dimmed surround framing the 1:1 square QR scan window.
+                QRViewfinderMask(cutoutSize: reticleSize, cornerRadius: 16)
+                    .fill(Color.black.opacity(0.34), style: FillStyle(eoFill: true))
+                    .allowsHitTesting(false)
+
+                QRCornerBrackets(cornerRadius: 16, armLength: 24)
+                    .stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: reticleSize, height: reticleSize)
+                    .allowsHitTesting(false)
 
                 Rectangle()
                     .fill(
@@ -190,24 +199,114 @@ public struct QRPairingSheet: View {
                             endPoint: .trailing
                         )
                     )
-                    .frame(height: 2)
+                    .frame(width: reticleSize - 24, height: 2)
                     .shadow(color: Color(hex: 0x34D399), radius: 6)
-                    .padding(.horizontal, 26)
-                    .offset(y: scanDown ? 72 : -72)
+                    .offset(y: scanDown ? (reticleSize / 2 - 18) : -(reticleSize / 2 - 18))
+                    .allowsHitTesting(false)
                     .onAppear {
-                        withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                        scanDown = false
+                        withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) {
                             scanDown = true
                         }
                     }
+                    .onDisappear {
+                        scanDown = false
+                    }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 220)
+            .frame(width: outerSize, height: outerSize)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(pal.border, lineWidth: 1)
+            )
 
             Text(l10n.t("pair.scanHint"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(pal.textMuted)
                 .multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Even-odd mask that softly dims the camera feed outside the centered square QR zone.
+private struct QRViewfinderMask: Shape {
+    let cutoutSize: CGFloat
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        let cutout = CGRect(
+            x: rect.midX - cutoutSize / 2,
+            y: rect.midY - cutoutSize / 2,
+            width: cutoutSize,
+            height: cutoutSize
+        )
+        path.addRoundedRect(in: cutout, cornerSize: CGSize(width: cornerRadius, height: cornerRadius))
+        return path
+    }
+}
+
+/// Four rounded L-shaped viewfinder corner brackets for a square QR reticle.
+private struct QRCornerBrackets: Shape {
+    let cornerRadius: CGFloat
+    let armLength: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, rect.width / 4, rect.height / 4)
+        let a = max(armLength, r + 4)
+        var path = Path()
+
+        // Top-left
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + a))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.addArc(
+            center: CGPoint(x: rect.minX + r, y: rect.minY + r),
+            radius: r,
+            startAngle: .degrees(180),
+            endAngle: .degrees(270),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.minX + a, y: rect.minY))
+
+        // Top-right
+        path.move(to: CGPoint(x: rect.maxX - a, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.addArc(
+            center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
+            radius: r,
+            startAngle: .degrees(270),
+            endAngle: .degrees(0),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + a))
+
+        // Bottom-right
+        path.move(to: CGPoint(x: rect.maxX, y: rect.maxY - a))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        path.addArc(
+            center: CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+            radius: r,
+            startAngle: .degrees(0),
+            endAngle: .degrees(90),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - a, y: rect.maxY))
+
+        // Bottom-left
+        path.move(to: CGPoint(x: rect.minX + a, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        path.addArc(
+            center: CGPoint(x: rect.minX + r, y: rect.maxY - r),
+            radius: r,
+            startAngle: .degrees(90),
+            endAngle: .degrees(180),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - a))
+
+        return path
     }
 }
 

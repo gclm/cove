@@ -56,7 +56,7 @@ public struct RootTabView: View {
         }
         .sheet(isPresented: $store.showQRPairingSheet) {
             QRPairingSheet(store: store)
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.height(490), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
         }
