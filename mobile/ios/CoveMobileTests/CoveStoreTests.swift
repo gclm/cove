@@ -80,6 +80,15 @@ private struct SyntheticBackendClient: CoveBackendClient {
         "#42"
     }
 
+    func fetchDevices() async throws -> [PairedDeviceInfo] {
+        [
+            PairedDeviceInfo(id: "dev-self", name: "Synthetic Phone", pairedAtText: "刚刚", lastSeenText: "刚刚", isCurrentDevice: true),
+            PairedDeviceInfo(id: "dev-old", name: "Old Tablet", pairedAtText: "昨天", lastSeenText: "昨天", isCurrentDevice: false)
+        ]
+    }
+
+    func revokeDevice(id: String) async throws {}
+
     func pairHost(qrPayload: String) async throws -> HostProfile {
         snapshot.host
     }
@@ -203,10 +212,15 @@ private struct SyntheticBackendClient: CoveBackendClient {
     }
 }
 
+private struct PassBiometricAuth: CoveBiometricAuthenticator {
+    func authenticate(reason: String) async -> Bool { true }
+}
+
 @MainActor
 struct CoveStoreTests {
     private func makeLoadedStore() async -> CoveStore {
-        let store = CoveStore(client: SyntheticBackendClient())
+        let suite = UserDefaults(suiteName: "cove.test.\(UUID().uuidString)")!
+        let store = CoveStore(client: SyntheticBackendClient(), authenticator: PassBiometricAuth(), defaults: suite)
         await store.refreshSnapshot(silent: true)
         return store
     }
@@ -450,5 +464,80 @@ struct CoveStoreTests {
         #expect(CoveL10n(language: .en).t("tab.inbox") == "Inbox")
         #expect(CoveL10n(language: .zhHans).t("tab.inbox") == "收件箱")
         #expect(CoveL10n(language: .ja).t("tab.inbox") == "受信トレイ")
+    }
+
+    @Test func settingsPersistAcrossStoreInstances() {
+        let suiteName = "cove.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store1 = CoveStore(defaults: defaults)
+        store1.themeMode = .dark
+        store1.language = .ja
+        store1.notifyApprovals = false
+        store1.enableLiveActivities = false
+        store1.requireFaceIDForApprovals = false
+        store1.permissionMode = .autoEdit
+
+        let store2 = CoveStore(defaults: defaults)
+        #expect(store2.themeMode == .dark)
+        #expect(store2.language == .ja)
+        #expect(store2.notifyApprovals == false)
+        #expect(store2.enableLiveActivities == false)
+        #expect(store2.requireFaceIDForApprovals == false)
+        #expect(store2.permissionMode == .autoEdit)
+    }
+
+    @Test func biometricGateProtectsApprovalsAndGitOperations() async {
+        struct StubAuth: CoveBiometricAuthenticator {
+            let allow: Bool
+            func authenticate(reason: String) async -> Bool { allow }
+        }
+
+        let suiteName = "cove.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Cancelled Face ID blocks approval allow and PR creation, but still allows safe deny.
+        let blocked = CoveStore(client: SyntheticBackendClient(), authenticator: StubAuth(allow: false), defaults: defaults)
+        await blocked.refreshSnapshot(silent: true)
+        blocked.requireFaceIDForApprovals = true
+
+        let gateID = blocked.pendingApprovals[0].id
+        await blocked.resolveApprovalWithAuth(id: gateID, decision: .approved)
+        #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == nil)
+
+        await blocked.createPullRequest(threadID: "t1", title: "blocked pr")
+        #expect(blocked.thread(id: "t1")?.prNumber == nil)
+
+        await blocked.resolveApprovalWithAuth(id: gateID, decision: .denied)
+        #expect(blocked.approvals.first(where: { $0.id == gateID })?.decision == .denied)
+
+        // 2. Passing Face ID permits approval and PR creation.
+        let allowed = CoveStore(client: SyntheticBackendClient(), authenticator: StubAuth(allow: true), defaults: defaults)
+        await allowed.refreshSnapshot(silent: true)
+        allowed.requireFaceIDForApprovals = true
+
+        await allowed.resolveApprovalWithAuth(id: gateID, decision: .approved)
+        #expect(allowed.approvals.first(where: { $0.id == gateID })?.decision == .approved)
+
+        await allowed.createPullRequest(threadID: "t1", title: "allowed pr")
+        #expect(allowed.thread(id: "t1")?.prNumber == "#42")
+    }
+
+    @Test func cancelRunningThreadAndManagePairedDevices() async {
+        let store = await makeLoadedStore()
+
+        // Cancel running thread t2 -> transitions cleanly to ready.
+        #expect(store.thread(id: "t2")?.status == .running)
+        await store.cancelThread(threadID: "t2")
+        #expect(store.thread(id: "t2")?.status == .ready)
+
+        // Fetch and revoke a non-current paired device.
+        await store.refreshDevices()
+        #expect(store.pairedDevices.count == 2)
+        await store.revokeDevice(id: "dev-old")
+        #expect(store.pairedDevices.count == 1)
+        #expect(store.pairedDevices[0].id == "dev-self")
     }
 }

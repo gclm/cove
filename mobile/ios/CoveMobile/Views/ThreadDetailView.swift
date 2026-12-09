@@ -146,12 +146,12 @@ public struct ThreadDetailView: View {
                     ForEach(store.approvals(for: thread.id)) { gate in
                         if gate.isPending {
                             ApprovalGateHeroCard(gate: gate) { decision in
-                                store.resolveApproval(id: gate.id, decision: decision)
+                                Task {
+                                    await store.resolveApprovalWithAuth(id: gate.id, decision: decision)
+                                }
                             }
                         } else {
-                            ResolvedApprovalBar(gate: gate) {
-                                store.undoApproval(id: gate.id)
-                            }
+                            ResolvedApprovalBar(gate: gate)
                         }
                     }
 
@@ -598,19 +598,36 @@ public struct ThreadDetailView: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    submitMessage(threadID: thread.id)
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(pal.primaryText)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(pal.primaryBg))
-                        .opacity(store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.38 : 1.0)
+                let hasDraft = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if thread.status == .running && !hasDraft {
+                    Button {
+                        Task {
+                            await store.cancelThread(threadID: thread.id)
+                        }
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(pal.danger))
+                    }
+                    .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
+                    .accessibilityLabel(l10n.t("detail.stop"))
+                } else {
+                    Button {
+                        submitMessage(threadID: thread.id)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(pal.primaryText)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(pal.primaryBg))
+                            .opacity(hasDraft ? 1.0 : 0.38)
+                    }
+                    .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
+                    .disabled(!hasDraft)
+                    .accessibilityLabel(l10n.t("detail.send"))
                 }
-                .buttonStyle(CovePressButtonStyle(pressedScale: 0.92, haptic: true))
-                .disabled(store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel(l10n.t("detail.send"))
             }
         }
         .padding(.horizontal, 14)

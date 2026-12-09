@@ -474,3 +474,25 @@ public struct NewTaskDraft: Sendable {
         self.prompt = prompt
     }
 }
+
+public struct PairedDeviceInfo: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let pairedAtText: String
+    public let lastSeenText: String
+    public let isCurrentDevice: Bool
+
+    public init(
+        id: String,
+        name: String,
+        pairedAtText: String,
+        lastSeenText: String,
+        isCurrentDevice: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.pairedAtText = pairedAtText
+        self.lastSeenText = lastSeenText
+        self.isCurrentDevice = isCurrentDevice
+    }
+}

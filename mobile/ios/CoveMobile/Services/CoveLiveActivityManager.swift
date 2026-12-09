@@ -50,10 +50,12 @@ public final class CoveLiveActivityManager {
             tailscaleHost: host.tailscaleHost
         )
         do {
+            // Use local Live Activity updates (`pushType: nil`) so Dynamic Island & Lock Screen
+            // work immediately on Personal Developer Team builds without APNs push entitlements.
             let requested = try Activity.request(
                 attributes: attributes,
                 content: ActivityContent(state: state, staleDate: nil),
-                pushType: .token
+                pushType: nil
             )
             currentActivityID = requested.id
         } catch {

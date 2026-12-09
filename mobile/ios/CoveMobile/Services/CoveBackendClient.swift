@@ -30,10 +30,19 @@ public protocol CoveBackendClient: Sendable {
     func registerRepo(path: String) async throws -> HostRepo
     func resolveApproval(id: String, decision: ApprovalDecision) async throws
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String
+    func cancelThread(threadID: String) async throws
     func createThread(draft: NewTaskDraft) async throws -> AgentThread
     func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread
     func deleteThread(threadID: String, removeWorktree: Bool) async throws
     func commitAndPush(threadID: String, message: String) async throws
     func createPullRequest(threadID: String, title: String) async throws -> String
+    func fetchDevices() async throws -> [PairedDeviceInfo]
+    func revokeDevice(id: String) async throws
     func pairHost(qrPayload: String) async throws -> HostProfile
+}
+
+public extension CoveBackendClient {
+    func cancelThread(threadID: String) async throws {}
+    func fetchDevices() async throws -> [PairedDeviceInfo] { [] }
+    func revokeDevice(id: String) async throws {}
 }

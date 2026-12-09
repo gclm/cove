@@ -263,6 +263,14 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return ""
     }
 
+    public func cancelThread(threadID: String) async throws {
+        _ = try await send(
+            method: "POST",
+            path: "api/v1/threads/\(threadID)/cancel",
+            body: nil
+        )
+    }
+
     public func createThread(draft: NewTaskDraft) async throws -> AgentThread {
         var payload: [String: Any] = [
             "workspace_mode": draft.workspaceMode.apiValue,
@@ -327,6 +335,16 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         )
         let dto = try Self.makeDecoder().decode(PRResultDTO.self, from: data)
         return dto.number
+    }
+
+    public func fetchDevices() async throws -> [PairedDeviceInfo] {
+        let data = try await send(method: "GET", path: "api/v1/devices", body: nil)
+        let dto = try Self.makeDecoder().decode(DevicesListDTO.self, from: data)
+        return (dto.devices ?? []).map { $0.toDomain(currentDeviceID: credentials.deviceID) }
+    }
+
+    public func revokeDevice(id: String) async throws {
+        _ = try await send(method: "DELETE", path: "api/v1/devices/\(id)", body: nil)
     }
 
     public func pairHost(qrPayload: String) async throws -> HostProfile {
@@ -808,4 +826,25 @@ private struct SnapshotDTO: Decodable {
 private struct PRResultDTO: Decodable {
     let number: String
     let url: String
+}
+
+private struct DevicesListDTO: Decodable {
+    let devices: [PairedDeviceDTO]?
+}
+
+private struct PairedDeviceDTO: Decodable {
+    let id: String
+    let name: String
+    let paired_at: String?
+    let last_seen_at: String?
+
+    func toDomain(currentDeviceID: String) -> PairedDeviceInfo {
+        PairedDeviceInfo(
+            id: id,
+            name: name.isEmpty ? id : name,
+            pairedAtText: RelativeTimeFormatter.format(isoString: paired_at),
+            lastSeenText: RelativeTimeFormatter.format(isoString: last_seen_at),
+            isCurrentDevice: id == currentDeviceID
+        )
+    }
 }

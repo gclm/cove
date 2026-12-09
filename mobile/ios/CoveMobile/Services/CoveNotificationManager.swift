@@ -13,15 +13,15 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
     public var onOpenThread: ((String) -> Void)?
     public private(set) var apnsDeviceTokenHex: String?
 
-    public func configureCategories() {
+    public func configureCategories(approveTitle: String = "Allow", denyTitle: String = "Deny") {
         let approve = UNNotificationAction(
             identifier: Self.actionApproveID,
-            title: "允许执行",
+            title: approveTitle,
             options: [.authenticationRequired]
         )
         let deny = UNNotificationAction(
             identifier: Self.actionDenyID,
-            title: "拒绝",
+            title: denyTitle,
             options: [.destructive]
         )
         let category = UNNotificationCategory(
@@ -47,11 +47,11 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
         apnsDeviceTokenHex = deviceToken.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Schedules a local preview notification matching the exact APNs approval payload
-    /// so lock-screen Allow/Deny interactions can be tested directly on simulator or device.
-    public func schedulePreviewApprovalNotification(gate: ApprovalGate) {
+    /// Schedules a local approval notification matching the interactive lock-screen
+    /// Allow/Deny schema (`COVE_APPROVAL`).
+    public func schedulePreviewApprovalNotification(gate: ApprovalGate, delay: TimeInterval = 1.5) {
         let content = UNMutableNotificationContent()
-        content.title = "\(gate.provider.displayName) 请求执行命令"
+        content.title = "\(gate.provider.displayName) · \(gate.toolName)"
         content.subtitle = "\(gate.repoName) · \(gate.branch)"
         content.body = "$ \(gate.command)"
         content.sound = .default
@@ -61,8 +61,33 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
             "thread_id": gate.threadID
         ]
 
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
-        let request = UNNotificationRequest(identifier: "cove-preview-\(gate.id)", content: content, trigger: trigger)
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(0.2, delay), repeats: false)
+        let request = UNNotificationRequest(identifier: "cove-approval-\(gate.id)", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    /// Schedules a local notification when an Agent finishes a turn or test notification is requested.
+    public func scheduleThreadNotification(
+        id: String,
+        threadID: String?,
+        title: String,
+        subtitle: String = "",
+        body: String,
+        delay: TimeInterval = 0.2
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        if !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
+        content.body = body
+        content.sound = .default
+        if let threadID {
+            content.userInfo = ["thread_id": threadID]
+        }
+
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(0.2, delay), repeats: false)
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
     }
 

@@ -5,6 +5,7 @@ public struct HostSettingsView: View {
     @Bindable var store: CoveStore
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
+    @State private var pendingRevokeDevice: PairedDeviceInfo? = nil
 
     public init(store: CoveStore) {
         self.store = store
@@ -54,6 +55,19 @@ public struct HostSettingsView: View {
                             subtitle: l10n.t("host.notifyApprovalsDesc"),
                             isOn: $store.notifyApprovals
                         )
+                        .onChange(of: store.notifyApprovals) { _, enabled in
+                            if enabled {
+                                Task {
+                                    let granted = await store.notifications.requestAuthorization()
+                                    if !granted {
+                                        store.showToast(
+                                            title: l10n.t("toast.notifDeniedTitle"),
+                                            subtitle: l10n.t("toast.notifDeniedDesc")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         divider
                         toggleRow(
                             title: l10n.t("host.liveActivities"),
@@ -64,18 +78,9 @@ public struct HostSettingsView: View {
                             store.syncLiveActivity()
                         }
                         divider
-                        VStack(alignment: .leading, spacing: 9) {
-                            Text(l10n.t("host.pushChannel"))
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(pal.text)
-                            CoveSegmented(options: PushChannel.allCases, selection: $store.pushChannel) { $0.localizedTitle(l10n) }
-                        }
-                        .padding(14)
-                        divider
                         Button {
                             Task {
-                                _ = await store.notifications.requestAuthorization()
-                                store.triggerPreviewApprovalNotification()
+                                await store.triggerPreviewApprovalNotification()
                             }
                         } label: {
                             HStack {
@@ -96,6 +101,61 @@ public struct HostSettingsView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    if store.isLiveMode && !store.pairedDevices.isEmpty {
+                        sectionTitle(l10n.t("host.secDevices"))
+                        groupedCard {
+                            ForEach(Array(store.pairedDevices.enumerated()), id: \.element.id) { idx, dev in
+                                HStack(spacing: 10) {
+                                    Image(systemName: "iphone")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(dev.isCurrentDevice ? pal.text : pal.textSecondary)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(dev.name)
+                                                .font(.system(size: 13.5, weight: .medium))
+                                                .foregroundStyle(pal.text)
+                                                .lineLimit(1)
+                                            if dev.isCurrentDevice {
+                                                Text(l10n.t("host.thisDevice"))
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(pal.success)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Capsule().fill(pal.successBg))
+                                            }
+                                        }
+                                        if !dev.lastSeenText.isEmpty {
+                                            Text(l10n.tf("host.lastSeen", ["time": dev.lastSeenText]))
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(pal.textMuted)
+                                        }
+                                    }
+                                    Spacer(minLength: 6)
+                                    if !dev.isCurrentDevice {
+                                        Button {
+                                            pendingRevokeDevice = dev
+                                        } label: {
+                                            Text(l10n.t("host.revokeDevice"))
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(pal.danger)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(Capsule().fill(pal.dangerBg))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+
+                                if idx < store.pairedDevices.count - 1 {
+                                    divider
+                                }
+                            }
+                        }
                     }
 
                     sectionTitle(l10n.t("host.secSecurityAppearance"))
@@ -122,6 +182,30 @@ public struct HostSettingsView: View {
             }
         }
         .background(pal.stage)
+        .task {
+            if store.isLiveMode {
+                await store.refreshDevices()
+            }
+        }
+        .confirmationDialog(
+            pendingRevokeDevice.map { l10n.tf("host.revokeConfirmTitle", ["name": $0.name]) } ?? l10n.t("host.revokeDevice"),
+            isPresented: Binding(
+                get: { pendingRevokeDevice != nil },
+                set: { if !$0 { pendingRevokeDevice = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let dev = pendingRevokeDevice {
+                Button(l10n.t("host.revokeDevice"), role: .destructive) {
+                    let id = dev.id
+                    pendingRevokeDevice = nil
+                    Task { await store.revokeDevice(id: id) }
+                }
+                Button(l10n.t("common.cancel"), role: .cancel) {
+                    pendingRevokeDevice = nil
+                }
+            }
+        }
     }
 
     @ViewBuilder

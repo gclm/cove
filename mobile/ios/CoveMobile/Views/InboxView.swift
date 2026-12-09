@@ -8,7 +8,6 @@ public struct InboxView: View {
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
 
-    @State private var openSwipeRowID: String? = nil
     @State private var pendingDeleteThread: AgentThread? = nil
 
     public init(store: CoveStore) {
@@ -110,37 +109,59 @@ public struct InboxView: View {
                 }
             }
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if !store.isLiveMode {
+            // Native List avoids custom DragGesture contention with ScrollView,
+            // keeping 120Hz scrolling smooth and right-swipe delete completely native.
+            List {
+                if !store.isLiveMode {
+                    Section {
                         unpairedHeroCard
-                            .padding(.top, 12)
-                    } else {
-                        // Pending or recently resolved approval gates
-                        approvalsSection
-                            .padding(.top, 10)
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                } else {
+                    if !store.pendingApprovals.isEmpty || store.approvals.contains(where: { !$0.isPending }) {
+                        Section {
+                            approvalsSection
+                        }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
 
-                        // Active threads group
-                        if !store.filteredActiveThreads.isEmpty {
+                    if !store.filteredActiveThreads.isEmpty {
+                        Section {
+                            groupedThreadRows(store.filteredActiveThreads)
+                        } header: {
                             sectionHeader(title: l10n.t("inbox.sectionActive"), count: store.filteredActiveThreads.count)
-                            groupedThreadList(store.filteredActiveThreads)
-                        }
-
-                        // Ready threads group
-                        if !store.filteredReadyThreads.isEmpty {
-                            sectionHeader(title: l10n.t("inbox.sectionReady"), count: store.filteredReadyThreads.count)
-                            groupedThreadList(store.filteredReadyThreads)
-                        }
-
-                        if store.filteredActiveThreads.isEmpty && store.filteredReadyThreads.isEmpty {
-                            emptyThreadsCard
-                                .padding(.top, 18)
                         }
                     }
+
+                    if !store.filteredReadyThreads.isEmpty {
+                        Section {
+                            groupedThreadRows(store.filteredReadyThreads)
+                        } header: {
+                            sectionHeader(title: l10n.t("inbox.sectionReady"), count: store.filteredReadyThreads.count)
+                        }
+                    }
+
+                    if store.filteredActiveThreads.isEmpty && store.filteredReadyThreads.isEmpty {
+                        Section {
+                            emptyThreadsCard
+                        }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 108)
             }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(12)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .contentMargins(.bottom, 108, for: .scrollContent)
             .refreshable {
                 await store.refreshSnapshot(forceDiffs: true)
             }
@@ -206,16 +227,16 @@ public struct InboxView: View {
                 ApprovalGateHeroCard(
                     gate: gate,
                     onDecision: { decision in
-                        store.resolveApproval(id: gate.id, decision: decision)
+                        Task {
+                            await store.resolveApprovalWithAuth(id: gate.id, decision: decision)
+                        }
                     }
                 )
                 .padding(.bottom, 10)
             }
         } else if let resolved = store.approvals.first(where: { !$0.isPending }) {
-            ResolvedApprovalBar(gate: resolved) {
-                store.undoApproval(id: resolved.id)
-            }
-            .padding(.bottom, 10)
+            ResolvedApprovalBar(gate: resolved)
+                .padding(.bottom, 6)
         }
     }
 
@@ -229,70 +250,55 @@ public struct InboxView: View {
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(pal.textMuted)
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
+        .textCase(nil)
+        .padding(.bottom, 2)
     }
 
-    private func groupedThreadList(_ items: [AgentThread]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, thread in
-                CoveSwipeDeleteRow(
-                    rowID: thread.id,
-                    openRowID: $openSwipeRowID,
-                    onTapRow: {
-                        store.openThread(id: thread.id)
-                    },
-                    onDelete: {
-                        pendingDeleteThread = thread
-                    }
-                ) {
-                    threadRow(thread)
+    @ViewBuilder
+    private func groupedThreadRows(_ items: [AgentThread]) -> some View {
+        ForEach(items) { thread in
+            Button {
+                store.openThread(id: thread.id)
+            } label: {
+                threadRow(thread)
+            }
+            .buttonStyle(.plain)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(pal.surface)
+            .listRowSeparatorTint(pal.borderSubtle)
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                    pendingDeleteThread = thread
+                } label: {
+                    Label(l10n.t("inbox.delete"), systemImage: "trash")
                 }
-                .contextMenu {
-                    Button {
-                        store.openThread(id: thread.id, tab: .chat)
-                    } label: {
-                        Label(l10n.t("inbox.menuOpenChat"), systemImage: "bubble.left")
-                    }
-                    Button {
-                        store.openThread(id: thread.id, tab: .diff)
-                    } label: {
-                        Label(l10n.t("inbox.menuReviewDiff"), systemImage: "doc.text.magnifyingglass")
-                    }
-                    Button {
-                        UIPasteboard.general.string = thread.branch
-                        store.showToast(title: l10n.t("toast.copiedBranch"), subtitle: thread.branch)
-                    } label: {
-                        Label(l10n.t("inbox.menuCopyBranch"), systemImage: "doc.on.doc")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        pendingDeleteThread = thread
-                    } label: {
-                        Label(l10n.t("inbox.menuDelete"), systemImage: "trash")
-                    }
+                .tint(pal.danger)
+            }
+            .contextMenu {
+                Button {
+                    store.openThread(id: thread.id, tab: .chat)
+                } label: {
+                    Label(l10n.t("inbox.menuOpenChat"), systemImage: "bubble.left")
                 }
-
-                if index < items.count - 1 {
-                    Rectangle()
-                        .fill(pal.borderSubtle)
-                        .frame(height: 1)
-                        .padding(.leading, 56)
-                        .padding(.trailing, 14)
+                Button {
+                    store.openThread(id: thread.id, tab: .diff)
+                } label: {
+                    Label(l10n.t("inbox.menuReviewDiff"), systemImage: "doc.text.magnifyingglass")
+                }
+                Button {
+                    UIPasteboard.general.string = thread.branch
+                    store.showToast(title: l10n.t("toast.copiedBranch"), subtitle: thread.branch)
+                } label: {
+                    Label(l10n.t("inbox.menuCopyBranch"), systemImage: "doc.on.doc")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    pendingDeleteThread = thread
+                } label: {
+                    Label(l10n.t("inbox.menuDelete"), systemImage: "trash")
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(pal.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(pal.border, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(pal.isDark ? 0.28 : 0.04), radius: 6, y: 2)
-        )
     }
 
     private func threadRow(_ thread: AgentThread) -> some View {
@@ -514,13 +520,11 @@ public struct ApprovalGateHeroCard: View {
 
 public struct ResolvedApprovalBar: View {
     public let gate: ApprovalGate
-    public let onUndo: () -> Void
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
 
-    public init(gate: ApprovalGate, onUndo: @escaping () -> Void) {
+    public init(gate: ApprovalGate) {
         self.gate = gate
-        self.onUndo = onUndo
     }
 
     public var body: some View {
@@ -541,11 +545,6 @@ public struct ResolvedApprovalBar: View {
                 .lineLimit(1)
 
             Spacer(minLength: 4)
-
-            Button(l10n.t("approval.undo"), action: onUndo)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(pal.textMuted)
-                .buttonStyle(.plain)
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
