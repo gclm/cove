@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.Proxy
 import java.net.URLDecoder
 import java.time.Duration
 import java.time.Instant
@@ -53,13 +54,17 @@ class LiveCoveServeClient(
             isLenient = true
         }
 
+        // Bypass system HTTP proxy (e.g. Clash/Surge on phone or emulator) so direct
+        // LAN and Tailscale connections never get routed to an unreachable proxy or buffered.
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
             .build()
 
         fun defaultSSEClient(): OkHttpClient = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS) // Long-lived SSE stream
             .retryOnConnectionFailure(true)
