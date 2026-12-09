@@ -31,6 +31,8 @@ public protocol CoveBackendClient: Sendable {
     func resolveApproval(id: String, decision: ApprovalDecision) async throws
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String
     func createThread(draft: NewTaskDraft) async throws -> AgentThread
+    func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread
+    func deleteThread(threadID: String, removeWorktree: Bool) async throws
     func commitAndPush(threadID: String, message: String) async throws
     func createPullRequest(threadID: String, title: String) async throws -> String
     func pairHost(qrPayload: String) async throws -> HostProfile

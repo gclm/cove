@@ -19,19 +19,21 @@ public struct NewTaskSheet: View {
         store.enabledAgents
     }
 
+    private var hasPrompt: Bool {
+        !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var primaryButtonTitle: String {
-        if isSubmitting { return "正在启动…" }
+        if isSubmitting { return "正在创建…" }
         switch draft.workspaceMode {
-        case .worktree: return "创建 Worktree 并启动"
-        case .mainRepo: return "在主目录启动"
-        case .quick: return "开始快速对话"
+        case .worktree: return hasPrompt ? "创建 Worktree 并启动" : "创建 Worktree 空会话"
+        case .mainRepo: return hasPrompt ? "在主目录启动" : "在主目录创建空会话"
+        case .quick: return hasPrompt ? "开始快速对话" : "创建空白对话"
         }
     }
 
     private var canSubmit: Bool {
         guard !isSubmitting else { return false }
-        let hasPrompt = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !hasPrompt { return false }
         if draft.workspaceMode == .quick { return true }
         return !draft.repoPath.isEmpty || !draft.repoName.isEmpty
     }
@@ -66,38 +68,16 @@ public struct NewTaskSheet: View {
                         CoveSegmented(options: WorkspaceMode.allCases, selection: $draft.workspaceMode) { $0.title }
                     }
 
-                    // Target repo & remote Mac directory picker
+                    // Target repo dropdown & remote Mac directory picker
                     if draft.workspaceMode != .quick {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                fieldLabel("目标仓库 / 电脑目录")
-                                Spacer()
-                                Button {
-                                    showDirectoryPicker = true
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "folder.badge.plus")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                        Text("选择电脑目录…")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                    }
-                                    .foregroundStyle(pal.text)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 28)
-                                    .background(
-                                        Capsule()
-                                            .fill(pal.background)
-                                            .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
-                                    )
-                                }
-                                .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
-                            }
+                            fieldLabel("目标仓库 / 电脑目录")
 
-                            if !store.repos.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
+                            Menu {
+                                if !store.repos.isEmpty {
+                                    Section("已有项目") {
                                         ForEach(store.repos) { repo in
-                                            let selected = draft.repoPath == repo.path || (draft.repoPath.isEmpty && draft.repoName == repo.name)
+                                            let isSelected = draft.repoPath == repo.path || (draft.repoPath.isEmpty && draft.repoName == repo.name)
                                             Button {
                                                 withAnimation(CoveMotion.fast) {
                                                     draft.repoName = repo.name
@@ -105,61 +85,61 @@ public struct NewTaskSheet: View {
                                                     draft.baseBranch = repo.baseBranch
                                                 }
                                             } label: {
-                                                HStack(spacing: 6) {
-                                                    Image(systemName: "folder")
-                                                        .font(.system(size: 11.5))
-                                                        .foregroundStyle(selected ? pal.text : pal.textMuted)
-                                                    Text(repo.name)
-                                                        .font(.system(size: 13, weight: selected ? .semibold : .medium, design: .monospaced))
-                                                        .foregroundStyle(selected ? pal.text : pal.textSecondary)
+                                                if isSelected {
+                                                    Label(repo.name, systemImage: "checkmark")
+                                                } else {
+                                                    Label(repo.name, systemImage: "folder")
                                                 }
-                                                .padding(.horizontal, 12)
-                                                .frame(height: 38)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                        .fill(selected ? pal.surfaceMuted : pal.background)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                                .strokeBorder(selected ? pal.text : pal.border, lineWidth: 1)
-                                                        )
-                                                )
                                             }
-                                            .buttonStyle(CovePressButtonStyle(pressedScale: 0.97))
                                         }
                                     }
+                                    Divider()
                                 }
-                            }
 
-                            // Active directory path readout
-                            Button {
-                                showDirectoryPicker = true
+                                Button {
+                                    showDirectoryPicker = true
+                                } label: {
+                                    Label("选择电脑其他目录…", systemImage: "folder.badge.plus")
+                                }
                             } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "macbook")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(pal.textMuted)
-                                    Text(draft.repoPath.isEmpty ? "点击浏览并选择宿主机上的项目目录" : abbreviatedPath(draft.repoPath))
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(draft.repoPath.isEmpty ? pal.textMuted : pal.textSecondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                                HStack(spacing: 10) {
+                                    Image(systemName: "folder.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(draft.repoName.isEmpty ? pal.textMuted : pal.text)
+
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        Text(draft.repoName.isEmpty ? "选择项目或电脑目录" : draft.repoName)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(draft.repoName.isEmpty ? pal.textMuted : pal.text)
+                                            .lineLimit(1)
+                                        if !draft.repoPath.isEmpty {
+                                            Text(abbreviatedPath(draft.repoPath))
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(pal.textMuted)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                    }
+
                                     Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10.5, weight: .semibold))
+
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(pal.textMuted)
                                 }
-                                .padding(.horizontal, 12)
-                                .frame(height: 38)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         .fill(pal.background)
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                                 .strokeBorder(pal.border, lineWidth: 1)
                                         )
                                 )
                             }
-                            .buttonStyle(CovePressButtonStyle(pressedScale: 0.98))
+                            .buttonStyle(.plain)
                         }
                     }
 
@@ -205,9 +185,9 @@ public struct NewTaskSheet: View {
                         }
                     }
 
-                    // Task prompt
+                    // Task prompt (optional)
                     VStack(alignment: .leading, spacing: 7) {
-                        fieldLabel("任务指令")
+                        fieldLabel("任务指令（可选）")
                         TextEditor(text: $draft.prompt)
                             .font(.system(size: 14))
                             .foregroundStyle(pal.text)
@@ -224,7 +204,7 @@ public struct NewTaskSheet: View {
                             )
                             .overlay(alignment: .topLeading) {
                                 if draft.prompt.isEmpty {
-                                    Text("说明需求或粘贴报错，Agent 会在宿主机中直接开始执行…")
+                                    Text("可选：输入指令立即执行；留空则仅创建空会话，进聊天页再发…")
                                         .font(.system(size: 13.5))
                                         .foregroundStyle(pal.textMuted)
                                         .padding(.horizontal, 14)

@@ -347,6 +347,7 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: m.Label,
+			Models:       core.ConvertAgentModels(a.modelsForProvider(m.Provider)),
 		})
 	}
 
@@ -458,6 +459,8 @@ func (d *desktopRemoteAdapter) convertThreadLocked(th *Thread, repoNameByID map[
 		Workspace:    ws,
 		Provider:     string(th.Provider),
 		Model:        model,
+		ModelID:      th.ModelID,
+		Effort:       th.Effort,
 		SessionID:    th.SessionID,
 		Status:       status,
 		UpdatedAt:    updatedAt,
@@ -936,6 +939,71 @@ func (d *desktopRemoteAdapter) CreateThread(ctx context.Context, in core.CreateT
 
 	d.app.publishRemoteEvent("thread.created", map[string]string{"thread_id": created.ID})
 	return created, nil
+}
+
+func (d *desktopRemoteAdapter) UpdateThread(ctx context.Context, id string, in core.UpdateThreadInput) (core.Thread, error) {
+	var updated core.Thread
+	var found bool
+	if err := d.app.runOnUISync(ctx, true, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		th.ModelID = strings.TrimSpace(in.ModelID)
+		if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
+			th.ModelLabel = lbl
+		} else if th.ModelID != "" {
+			th.ModelLabel = th.ModelID
+		} else {
+			for _, m := range availableModels {
+				if m.Provider == th.Provider {
+					th.ModelLabel = m.Label
+					break
+				}
+			}
+		}
+		th.Effort = strings.TrimSpace(in.Effort)
+		d.app.rememberModelSelection(th.Provider, th.ModelID, th.Effort, true)
+		d.app.markChat()
+		d.app.markTabs()
+		d.app.markSidebar()
+		d.app.savePreferences()
+		updated = d.convertThreadLocked(th, nil, true)
+	}); err != nil {
+		return core.Thread{}, err
+	}
+	if !found {
+		return core.Thread{}, core.ErrThreadNotFound
+	}
+	d.app.publishRemoteEvent("thread.updated", map[string]string{"thread_id": id})
+	return updated, nil
+}
+
+func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, removeWorktree bool) error {
+	var found bool
+	if err := d.app.runOnUISync(ctx, true, func() {
+		th := d.app.threadByID(id)
+		if th == nil || th.IsDemo {
+			return
+		}
+		found = true
+		if removeWorktree {
+			d.app.deleteThreadByID(id)
+		} else {
+			d.app.deleteSessionOnly(id)
+		}
+		d.app.markSidebar()
+		d.app.markTabs()
+		d.app.markChat()
+	}); err != nil {
+		return err
+	}
+	if !found {
+		return core.ErrThreadNotFound
+	}
+	d.app.publishRemoteEvent("workspace.updated", map[string]string{"deleted_thread_id": id})
+	return nil
 }
 
 func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {

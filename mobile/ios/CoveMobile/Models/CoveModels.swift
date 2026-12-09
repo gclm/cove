@@ -308,8 +308,11 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var repoName: String
     public var branch: String
     public var baseBranch: String
+    public var workspace: String = "worktree"
     public var provider: AgentProvider
     public var model: String
+    public var modelID: String = ""
+    public var effort: String = ""
     public var status: ThreadStatus
     public var timeLabel: String
     public var added: Int
@@ -345,6 +348,20 @@ public struct HostRepo: Identifiable, Hashable, Codable, Sendable {
     public var branches: [String]
 }
 
+public struct HostModelOption: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var label: String
+    public var defaultEffort: String
+    public var efforts: [String]
+
+    public init(id: String, label: String, defaultEffort: String = "", efforts: [String] = []) {
+        self.id = id
+        self.label = label
+        self.defaultEffort = defaultEffort
+        self.efforts = efforts
+    }
+}
+
 public struct HostAgent: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public var provider: AgentProvider
@@ -353,6 +370,7 @@ public struct HostAgent: Identifiable, Hashable, Codable, Sendable {
     public var enabled: Bool
     public var installed: Bool
     public var defaultModel: String
+    public var models: [HostModelOption] = []
 }
 
 public struct HostDirEntry: Identifiable, Hashable, Codable, Sendable {

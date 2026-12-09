@@ -287,6 +287,30 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
+    public func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread {
+        let data = try await send(
+            method: "PATCH",
+            path: "api/v1/threads/\(threadID)",
+            body: [
+                "model_id": modelID,
+                "model_label": modelLabel,
+                "effort": effort
+            ]
+        )
+        let dto = try Self.makeDecoder().decode(ThreadDTO.self, from: data)
+        return dto.toDomain()
+    }
+
+    public func deleteThread(threadID: String, removeWorktree: Bool) async throws {
+        let query = removeWorktree ? [URLQueryItem(name: "remove_worktree", value: "1")] : []
+        _ = try await send(
+            method: "DELETE",
+            path: "api/v1/threads/\(threadID)",
+            queryItems: query,
+            body: nil
+        )
+    }
+
     public func commitAndPush(threadID: String, message: String) async throws {
         _ = try await send(
             method: "POST",
@@ -490,6 +514,22 @@ private struct RepoDTO: Decodable {
     }
 }
 
+private struct ModelOptionDTO: Decodable {
+    let id: String
+    let label: String
+    let default_effort: String?
+    let efforts: [String]?
+
+    func toDomain() -> HostModelOption {
+        HostModelOption(
+            id: id,
+            label: label.isEmpty ? id : label,
+            defaultEffort: default_effort ?? "",
+            efforts: efforts ?? []
+        )
+    }
+}
+
 private struct AgentInfoDTO: Decodable {
     let id: String
     let name: String
@@ -497,6 +537,7 @@ private struct AgentInfoDTO: Decodable {
     let enabled: Bool
     let installed: Bool
     let default_model: String?
+    let models: [ModelOptionDTO]?
 
     func toDomain() -> HostAgent {
         let prov = AgentProvider.from(apiID: id)
@@ -507,7 +548,8 @@ private struct AgentInfoDTO: Decodable {
             label: label.isEmpty ? prov.displayName : label,
             enabled: enabled,
             installed: installed,
-            defaultModel: (default_model?.isEmpty == false) ? default_model! : prov.defaultModel
+            defaultModel: (default_model?.isEmpty == false) ? default_model! : prov.defaultModel,
+            models: (models ?? []).map { $0.toDomain() }
         )
     }
 }
@@ -654,8 +696,11 @@ private struct ThreadDTO: Decodable {
     let snippet: String
     let branch: String
     let base_branch: String
+    let workspace: String?
     let provider: String
     let model: String
+    let model_id: String?
+    let effort: String?
     let status: String
     let updated_at: String?
     let added: Int
@@ -679,8 +724,11 @@ private struct ThreadDTO: Decodable {
             repoName: repo_name.isEmpty ? "快速对话" : repo_name,
             branch: branch.isEmpty ? "main" : branch,
             baseBranch: base_branch.isEmpty ? "main" : base_branch,
+            workspace: (workspace?.isEmpty == false) ? workspace! : "worktree",
             provider: prov,
             model: model.isEmpty ? prov.defaultModel : model,
+            modelID: model_id ?? "",
+            effort: effort ?? "",
             status: st,
             timeLabel: relTime.isEmpty ? "刚刚" : relTime,
             added: added,

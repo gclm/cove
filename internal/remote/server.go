@@ -36,6 +36,8 @@ func NewServer(engine WorkspaceBackend, auth *AuthStore) *Server {
 	mux.HandleFunc("POST /api/v1/repos", s.requireAuth(s.handleRegisterRepo))
 	mux.HandleFunc("POST /api/v1/threads", s.requireAuth(s.handleCreateThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}", s.requireAuth(s.handleGetThread))
+	mux.HandleFunc("PATCH /api/v1/threads/{id}", s.requireAuth(s.handleUpdateThread))
+	mux.HandleFunc("DELETE /api/v1/threads/{id}", s.requireAuth(s.handleDeleteThread))
 	mux.HandleFunc("GET /api/v1/threads/{id}/diff", s.requireAuth(s.handleGetThreadDiff))
 	mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.requireAuth(s.handleSendMessage))
 	mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.requireAuth(s.handleCancelThread))
@@ -173,6 +175,39 @@ func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ Paire
 		return
 	}
 	writeJSON(w, http.StatusOK, th)
+}
+
+func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	var in core.UpdateThreadInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	th, err := s.engine.UpdateThread(r.Context(), id, in)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, th)
+}
+
+func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	id := r.PathValue("id")
+	removeWT := r.URL.Query().Get("remove_worktree") == "1"
+	if err := s.engine.DeleteThread(r.Context(), id, removeWT); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, core.ErrThreadNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleGetThreadDiff(w http.ResponseWriter, r *http.Request, _ PairedDevice) {

@@ -87,6 +87,8 @@ type Thread struct {
 	Workspace    string     `json:"workspace,omitempty"` // "worktree", "main", "quick"
 	Provider     string     `json:"provider"`
 	Model        string     `json:"model"`
+	ModelID      string     `json:"model_id,omitempty"`
+	Effort       string     `json:"effort,omitempty"`
 	SessionID    string     `json:"session_id,omitempty"`
 	Status       string     `json:"status"` // "waiting", "running", "ready"
 	UpdatedAt    time.Time  `json:"updated_at"`
@@ -112,14 +114,23 @@ type Approval struct {
 	Decision             string    `json:"decision,omitempty"` // "", "approved", "always_allowed", "denied"
 }
 
+// ModelOption describes one selectable LLM model for a CLI agent provider.
+type ModelOption struct {
+	ID            string   `json:"id"`
+	Label         string   `json:"label"`
+	DefaultEffort string   `json:"default_effort,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+}
+
 // AgentInfo describes one CLI coding agent configured on the host.
 type AgentInfo struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Label        string `json:"label"`
-	Enabled      bool   `json:"enabled"`
-	Installed    bool   `json:"installed"`
-	DefaultModel string `json:"default_model,omitempty"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Label        string        `json:"label"`
+	Enabled      bool          `json:"enabled"`
+	Installed    bool          `json:"installed"`
+	DefaultModel string        `json:"default_model,omitempty"`
+	Models       []ModelOption `json:"models,omitempty"`
 }
 
 // DirEntry describes one subdirectory returned by the host directory browser.
@@ -164,6 +175,13 @@ type CreateThreadInput struct {
 	Provider      string `json:"provider"`
 	Model         string `json:"model,omitempty"`
 	Prompt        string `json:"prompt"`
+}
+
+// UpdateThreadInput updates editable thread settings such as model & thinking effort.
+type UpdateThreadInput struct {
+	ModelID    string `json:"model_id"`
+	ModelLabel string `json:"model_label,omitempty"`
+	Effort     string `json:"effort,omitempty"`
 }
 
 // SendMessageInput describes a follow-up prompt sent to an existing thread.

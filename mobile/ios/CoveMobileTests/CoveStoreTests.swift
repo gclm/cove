@@ -43,24 +43,36 @@ private struct SyntheticBackendClient: CoveBackendClient {
     }
 
     func createThread(draft: NewTaskDraft) async throws -> AgentThread {
-        AgentThread(
+        let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AgentThread(
             id: "th-new",
-            title: draft.prompt,
-            snippet: "starting",
+            title: prompt.isEmpty ? "新会话" : prompt,
+            snippet: prompt.isEmpty ? "已就绪" : "starting",
             repoName: draft.repoName.isEmpty ? "快速对话" : draft.repoName,
             branch: draft.workspaceMode == .worktree ? "feat/new" : draft.baseBranch,
             baseBranch: draft.baseBranch,
+            workspace: draft.workspaceMode.apiValue,
             provider: draft.provider,
             model: draft.provider.defaultModel,
-            status: .running,
+            status: prompt.isEmpty ? .ready : .running,
             timeLabel: "刚刚",
             added: 0,
             deleted: 0,
             prNumber: nil,
-            messages: [ChatTurn(role: .user, text: draft.prompt)],
+            messages: prompt.isEmpty ? [] : [ChatTurn(role: .user, text: prompt)],
             diffs: []
         )
     }
+
+    func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async throws -> AgentThread {
+        var th = snapshot.threads.first(where: { $0.id == threadID }) ?? snapshot.threads[0]
+        th.modelID = modelID
+        th.model = modelLabel
+        th.effort = effort
+        return th
+    }
+
+    func deleteThread(threadID: String, removeWorktree: Bool) async throws {}
 
     func commitAndPush(threadID: String, message: String) async throws {}
 
@@ -100,7 +112,19 @@ private struct SyntheticBackendClient: CoveBackendClient {
                 HostRepo(id: "r1", name: "sample-repo", path: "/synthetic/sample-repo", baseBranch: "main", branches: ["main"])
             ],
             agents: [
-                HostAgent(id: "claude", provider: .claude, name: "Claude", label: "Claude", enabled: true, installed: true, defaultModel: "Claude Code"),
+                HostAgent(
+                    id: "claude",
+                    provider: .claude,
+                    name: "Claude",
+                    label: "Claude",
+                    enabled: true,
+                    installed: true,
+                    defaultModel: "Claude Code",
+                    models: [
+                        HostModelOption(id: "", label: "Default (CLI)"),
+                        HostModelOption(id: "claude-opus-4-6", label: "Claude Opus 4.6", defaultEffort: "high", efforts: ["low", "medium", "high", "max"])
+                    ]
+                ),
                 HostAgent(id: "codex", provider: .codex, name: "Codex", label: "Codex", enabled: true, installed: true, defaultModel: "Codex"),
                 HostAgent(id: "opencode", provider: .opencode, name: "OpenCode", label: "OpenCode", enabled: true, installed: false, defaultModel: "OpenCode"),
                 HostAgent(id: "hermes", provider: .hermes, name: "Hermes", label: "Hermes", enabled: false, installed: false, defaultModel: "Hermes")
@@ -385,5 +409,27 @@ struct CoveStoreTests {
         store.host?.isOnline = true
         store.host?.sseConnected = true
         #expect(store.connectionState == .live)
+    }
+
+    @Test func switchModelCreateEmptyThreadAndDeleteThread() async {
+        let store = await makeLoadedStore()
+        #expect(store.models(for: .claude).count == 2)
+
+        await store.updateThreadModel(threadID: "t1", modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", effort: "max")
+        #expect(store.thread(id: "t1")?.modelID == "claude-opus-4-6")
+        #expect(store.thread(id: "t1")?.model == "Claude Opus 4.6")
+        #expect(store.thread(id: "t1")?.effort == "max")
+
+        // Creating a task with empty prompt creates a ready blank session.
+        await store.createNewTask(NewTaskDraft(repoName: "sample-repo", repoPath: "/synthetic/sample-repo", workspaceMode: .worktree, provider: .claude, prompt: ""))
+        #expect(store.threads[0].status == .ready)
+        #expect(store.threads[0].messages.isEmpty)
+
+        // Deleting a thread removes it and clears navigationPath if open.
+        let newID = store.threads[0].id
+        #expect(store.navigationPath == [newID])
+        await store.deleteThread(threadID: newID, removeWorktree: false)
+        #expect(store.thread(id: newID) == nil)
+        #expect(store.navigationPath.isEmpty)
     }
 }

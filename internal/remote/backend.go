@@ -19,6 +19,8 @@ type WorkspaceBackend interface {
 	ListDirectory(dir string) (core.DirListing, error)
 	RegisterRepo(ctx context.Context, path string) (core.Repo, error)
 	CreateThread(ctx context.Context, in core.CreateThreadInput) (core.Thread, error)
+	UpdateThread(ctx context.Context, id string, in core.UpdateThreadInput) (core.Thread, error)
+	DeleteThread(ctx context.Context, id string, removeWorktree bool) error
 	ThreadByID(id string) (core.Thread, error)
 	RefreshThreadDiffs(ctx context.Context, id string) ([]core.DiffFile, error)
 	ThreadFileDiff(ctx context.Context, id, file string) (core.DiffFile, error)

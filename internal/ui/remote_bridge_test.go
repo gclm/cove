@@ -178,4 +178,38 @@ func TestDesktopRemoteBidirectionalRealtimeSync(t *testing.T) {
 	if state != ApprovalApproved {
 		t.Fatalf("expected desktop ApprovalCard to become ApprovalApproved, got %v", state)
 	}
+
+	// 5. Mobile switches thread model via PATCH /api/v1/threads/{id}.
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/threads/th-live-1",
+		strings.NewReader(`{"model_id":"claude-opus-4-6","model_label":"Claude Opus 4.6","effort":"high"}`))
+	patchReq.Header.Set("Authorization", "Bearer "+token)
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := http.DefaultClient.Do(patchReq)
+	if err != nil || patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH thread model failed: %v %v", err, patchResp)
+	}
+	patchResp.Body.Close()
+
+	app.testMu.Lock()
+	gotModelID, gotModelLabel, gotEffort := app.Threads[0].ModelID, app.Threads[0].ModelLabel, app.Threads[0].Effort
+	app.testMu.Unlock()
+	if gotModelID != "claude-opus-4-6" || gotModelLabel != "Claude Opus 4.6" || gotEffort != "high" {
+		t.Fatalf("expected model updated on desktop, got id=%q label=%q effort=%q", gotModelID, gotModelLabel, gotEffort)
+	}
+
+	// 6. Mobile deletes thread via DELETE /api/v1/threads/{id}.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/threads/th-live-1", nil)
+	delReq.Header.Set("Authorization", "Bearer "+token)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE thread failed: %v %v", err, delResp)
+	}
+	delResp.Body.Close()
+
+	app.testMu.Lock()
+	remaining := len(app.Threads)
+	app.testMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected thread deleted from desktop App, still have %d", remaining)
+	}
 }

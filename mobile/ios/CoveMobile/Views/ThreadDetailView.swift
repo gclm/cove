@@ -568,6 +568,9 @@ public struct ThreadDetailView: View {
                 }
 
             HStack(spacing: 6) {
+                // Model & effort picker synced with desktop Cove's model catalog
+                modelPickerMenu(thread: thread)
+
                 Button {
                     withAnimation(CoveMotion.panel) {
                         showModePopover.toggle()
@@ -592,7 +595,7 @@ public struct ThreadDetailView: View {
                 }
                 .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button {
                     submitMessage(threadID: thread.id)
@@ -682,6 +685,97 @@ public struct ThreadDetailView: View {
                 .offset(y: -130)
                 .transition(.offset(y: 6).combined(with: .scale(scale: 0.97, anchor: .bottomLeading)).combined(with: .opacity))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func modelPickerMenu(thread: AgentThread) -> some View {
+        let options = store.models(for: thread.provider)
+        let activeTitle: String = {
+            let base = thread.model.isEmpty ? thread.provider.displayName : thread.model
+            return thread.effort.isEmpty ? base : "\(base) · \(effortDisplayLabel(thread.effort))"
+        }()
+
+        Menu {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                if !opt.efforts.isEmpty {
+                    Menu {
+                        ForEach(opt.efforts, id: \.self) { level in
+                            let isSelected = thread.modelID == opt.id && thread.effort.lowercased() == level.lowercased()
+                            Button {
+                                Task {
+                                    await store.updateThreadModel(
+                                        threadID: thread.id,
+                                        modelID: opt.id,
+                                        modelLabel: opt.label,
+                                        effort: level
+                                    )
+                                }
+                            } label: {
+                                if isSelected {
+                                    Label(effortDisplayLabel(level), systemImage: "checkmark")
+                                } else {
+                                    Text(effortDisplayLabel(level))
+                                }
+                            }
+                        }
+                    } label: {
+                        if thread.modelID == opt.id {
+                            Label(opt.label, systemImage: "checkmark")
+                        } else {
+                            Text(opt.label)
+                        }
+                    }
+                } else {
+                    let isSelected = thread.modelID == opt.id && (opt.id.isEmpty ? thread.modelID.isEmpty : true)
+                    Button {
+                        Task {
+                            await store.updateThreadModel(
+                                threadID: thread.id,
+                                modelID: opt.id,
+                                modelLabel: opt.label,
+                                effort: opt.defaultEffort
+                            )
+                        }
+                    } label: {
+                        if isSelected {
+                            Label(opt.label, systemImage: "checkmark")
+                        } else {
+                            Text(opt.label)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                ProviderBrandIcon(provider: thread.provider, size: 12)
+                Text(activeTitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(pal.textSecondary)
+            .padding(.horizontal, 9.5)
+            .frame(height: 28)
+            .background(
+                Capsule()
+                    .fill(pal.surface)
+                    .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func effortDisplayLabel(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "low": "Low"
+        case "medium": "Medium"
+        case "high": "High"
+        case "xhigh", "extra_high", "extra-high": "Extra High"
+        case "max": "Max"
+        case "ultra": "Ultra"
+        default: raw
         }
     }
 

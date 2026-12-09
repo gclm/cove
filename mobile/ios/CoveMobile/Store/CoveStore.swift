@@ -346,6 +346,13 @@ public final class CoveStore {
         }
     }
 
+    public func models(for provider: AgentProvider) -> [HostModelOption] {
+        if let match = agents.first(where: { $0.provider == provider }), !match.models.isEmpty {
+            return match.models
+        }
+        return [HostModelOption(id: "", label: "Default (CLI)")]
+    }
+
     public var pendingApprovals: [ApprovalGate] {
         approvals.filter(\.isPending)
     }
@@ -560,11 +567,64 @@ public final class CoveStore {
                 threads.insert(created, at: 0)
             }
             showNewTaskSheet = false
-            showToast(title: "新任务已启动", subtitle: "\(created.repoName) · \(created.provider.displayName) 正在后台运行")
+            let hasPrompt = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            showToast(
+                title: hasPrompt ? "新任务已启动" : "已创建会话",
+                subtitle: "\(created.repoName) · \(created.provider.displayName)"
+            )
             syncLiveActivity()
             openThread(id: created.id)
         } catch {
             showToast(title: "创建失败", subtitle: error.localizedDescription)
+        }
+    }
+
+    public func updateThreadModel(threadID: String, modelID: String, modelLabel: String, effort: String) async {
+        guard let activeClient = client else { return }
+        if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+            threads[idx].modelID = modelID
+            threads[idx].model = modelLabel.isEmpty ? threads[idx].provider.defaultModel : modelLabel
+            threads[idx].effort = effort
+        }
+        do {
+            let updated = try await activeClient.updateThreadModel(
+                threadID: threadID,
+                modelID: modelID,
+                modelLabel: modelLabel,
+                effort: effort
+            )
+            if let idx = threads.firstIndex(where: { $0.id == threadID }) {
+                var merged = updated
+                if merged.messages.isEmpty { merged.messages = threads[idx].messages }
+                if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
+                    merged.diffs = threads[idx].diffs
+                }
+                threads[idx] = merged
+            }
+            let suffix = effort.isEmpty ? "" : " · \(effort)"
+            showToast(title: "已切换模型", subtitle: "\(modelLabel)\(suffix)")
+        } catch {
+            showToast(title: "切换模型失败", subtitle: error.localizedDescription)
+        }
+    }
+
+    public func deleteThread(threadID: String, removeWorktree: Bool = false) async {
+        guard let activeClient = client else { return }
+        let title = thread(id: threadID)?.title ?? "会话"
+        do {
+            try await activeClient.deleteThread(threadID: threadID, removeWorktree: removeWorktree)
+            withAnimation(CoveMotion.disclosure) {
+                threads.removeAll { $0.id == threadID }
+                approvals.removeAll { $0.threadID == threadID }
+                if navigationPath.contains(threadID) {
+                    navigationPath.removeAll { $0 == threadID }
+                }
+            }
+            syncLiveActivity()
+            CoveHaptics.notify(.success)
+            showToast(title: removeWorktree ? "已删除会话与 Worktree" : "已删除会话", subtitle: title)
+        } catch {
+            showToast(title: "删除失败", subtitle: error.localizedDescription)
         }
     }
 

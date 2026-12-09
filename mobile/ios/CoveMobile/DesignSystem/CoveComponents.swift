@@ -367,3 +367,150 @@ private struct BannerPulse: ViewModifier {
         }
     }
 }
+
+/// Smooth horizontal swipe-to-reveal delete row for ScrollView-hosted inset cards.
+/// Supports both right-swipe (leading button) and left-swipe (trailing button) while
+/// yielding vertical drags immediately to the enclosing ScrollView.
+public struct CoveSwipeDeleteRow<Content: View>: View {
+    public let rowID: String
+    @Binding public var openRowID: String?
+    public let onTapRow: () -> Void
+    public let onDelete: () -> Void
+    @ViewBuilder public let content: () -> Content
+
+    @Environment(\.covePalette) private var pal
+    @State private var offsetX: CGFloat = 0
+    @State private var dragStartOffset: CGFloat? = nil
+    @State private var isHorizontalDrag: Bool? = nil
+
+    private let actionWidth: CGFloat = 82
+
+    public init(
+        rowID: String,
+        openRowID: Binding<String?>,
+        onTapRow: @escaping () -> Void,
+        onDelete: @escaping () -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.rowID = rowID
+        self._openRowID = openRowID
+        self.onTapRow = onTapRow
+        self.onDelete = onDelete
+        self.content = content
+    }
+
+    public var body: some View {
+        ZStack {
+            // Leading & trailing delete action backdrop
+            HStack(spacing: 0) {
+                if offsetX > 1 {
+                    deleteActionButton
+                        .frame(width: max(actionWidth, offsetX))
+                    Spacer(minLength: 0)
+                } else if offsetX < -1 {
+                    Spacer(minLength: 0)
+                    deleteActionButton
+                        .frame(width: max(actionWidth, -offsetX))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Foreground row surface
+            content()
+                .background(pal.surface)
+                .offset(x: offsetX)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if abs(offsetX) > 1 {
+                        closeRow()
+                    } else {
+                        onTapRow()
+                    }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if isHorizontalDrag == nil {
+                                // Only claim gesture when clearly horizontal so vertical scrolling stays native.
+                                if abs(dx) > abs(dy) * 1.25 {
+                                    isHorizontalDrag = true
+                                    dragStartOffset = offsetX
+                                    if openRowID != nil && openRowID != rowID {
+                                        openRowID = nil
+                                    }
+                                } else {
+                                    isHorizontalDrag = false
+                                }
+                            }
+                            guard isHorizontalDrag == true else { return }
+                            let base = dragStartOffset ?? 0
+                            let proposed = base + dx
+                            offsetX = min(actionWidth + 16, max(-(actionWidth + 16), proposed))
+                        }
+                        .onEnded { value in
+                            defer {
+                                isHorizontalDrag = nil
+                                dragStartOffset = nil
+                            }
+                            guard isHorizontalDrag == true else { return }
+                            let target: CGFloat
+                            if offsetX > actionWidth * 0.45 || value.predictedEndTranslation.width > actionWidth * 0.7 {
+                                target = actionWidth
+                                openRowID = rowID
+                                CoveHaptics.selection()
+                            } else if offsetX < -actionWidth * 0.45 || value.predictedEndTranslation.width < -actionWidth * 0.7 {
+                                target = -actionWidth
+                                openRowID = rowID
+                                CoveHaptics.selection()
+                            } else {
+                                target = 0
+                                if openRowID == rowID {
+                                    openRowID = nil
+                                }
+                            }
+                            withAnimation(CoveMotion.spring) {
+                                offsetX = target
+                            }
+                        }
+                )
+        }
+        .clipped()
+        .onChange(of: openRowID) { _, newOpen in
+            if newOpen != rowID && offsetX != 0 {
+                withAnimation(CoveMotion.spring) {
+                    offsetX = 0
+                }
+            }
+        }
+    }
+
+    private var deleteActionButton: some View {
+        Button {
+            closeRow()
+            onDelete()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("删除")
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(pal.danger)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func closeRow() {
+        if openRowID == rowID {
+            openRowID = nil
+        }
+        withAnimation(CoveMotion.spring) {
+            offsetX = 0
+        }
+    }
+}

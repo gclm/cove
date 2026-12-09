@@ -7,6 +7,9 @@ public struct InboxView: View {
     @Bindable var store: CoveStore
     @Environment(\.covePalette) private var pal
 
+    @State private var openSwipeRowID: String? = nil
+    @State private var pendingDeleteThread: AgentThread? = nil
+
     public init(store: CoveStore) {
         self.store = store
     }
@@ -142,6 +145,36 @@ public struct InboxView: View {
             }
         }
         .background(pal.stage)
+        .confirmationDialog(
+            pendingDeleteThread.map { "删除会话「\($0.title)」？" } ?? "删除会话",
+            isPresented: Binding(
+                get: { pendingDeleteThread != nil },
+                set: { if !$0 { pendingDeleteThread = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingDeleteThread {
+                Button("仅删除会话", role: .destructive) {
+                    let tid = target.id
+                    pendingDeleteThread = nil
+                    Task { await store.deleteThread(threadID: tid, removeWorktree: false) }
+                }
+                if target.workspace == "worktree" {
+                    Button("删除会话并移除 Worktree", role: .destructive) {
+                        let tid = target.id
+                        pendingDeleteThread = nil
+                        Task { await store.deleteThread(threadID: tid, removeWorktree: true) }
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    pendingDeleteThread = nil
+                }
+            }
+        } message: {
+            if let target = pendingDeleteThread {
+                Text(target.workspace == "worktree" ? "可选择保留本地分支文件，或连同 Worktree 目录一并清理。" : "删除后将同步移除电脑端该会话记录。")
+            }
+        }
     }
 
     @ViewBuilder
@@ -203,12 +236,18 @@ public struct InboxView: View {
     private func groupedThreadList(_ items: [AgentThread]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, thread in
-                Button {
-                    store.openThread(id: thread.id)
-                } label: {
+                CoveSwipeDeleteRow(
+                    rowID: thread.id,
+                    openRowID: $openSwipeRowID,
+                    onTapRow: {
+                        store.openThread(id: thread.id)
+                    },
+                    onDelete: {
+                        pendingDeleteThread = thread
+                    }
+                ) {
                     threadRow(thread)
                 }
-                .buttonStyle(.plain)
                 .contextMenu {
                     Button {
                         store.openThread(id: thread.id, tab: .chat)
@@ -226,6 +265,12 @@ public struct InboxView: View {
                     } label: {
                         Label("复制分支名", systemImage: "doc.on.doc")
                     }
+                    Divider()
+                    Button(role: .destructive) {
+                        pendingDeleteThread = thread
+                    } label: {
+                        Label("删除会话", systemImage: "trash")
+                    }
                 }
 
                 if index < items.count - 1 {
@@ -237,6 +282,7 @@ public struct InboxView: View {
                 }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(pal.surface)

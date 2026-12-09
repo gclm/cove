@@ -380,6 +380,7 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: defModel,
+			Models:       ConvertAgentModels(agent.DefaultModels(d.id)),
 		})
 	}
 	return out
@@ -476,7 +477,7 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 			}
 			desiredBranch := "feat/" + slug
 			desiredPath := filepath.Join(expandHomeDir(wtRoot), filepath.Base(targetRepo.Path), slug)
-			actualPath, actualBranch, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredPath, desiredBranch, baseBranch, runSetup)
+			actualBranch, actualPath, _, err := git.CreateWorktree(ctx, targetRepo.Path, desiredPath, desiredBranch, baseBranch, runSetup)
 			if err != nil {
 				return Thread{}, fmt.Errorf("create worktree: %w", err)
 			}
@@ -562,12 +563,17 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
 	}
 
+	runModel := th.ModelID
+	if runModel == "" {
+		runModel = th.Model
+	}
 	req := agent.RunRequest{
 		Provider:     normalizeProvider(th.Provider),
 		WorktreePath: th.WorktreePath,
 		Prompt:       promptForAgent,
 		SessionID:    th.SessionID,
-		Model:        th.Model,
+		Model:        runModel,
+		Effort:       th.Effort,
 		Mode:         parsePermissionMode(in.PermissionMode),
 		ThreadID:     th.ID,
 	}
@@ -640,6 +646,95 @@ func (e *Engine) CancelThread(threadID string) error {
 		"snippet":   "已取消运行",
 	})
 	return nil
+}
+
+// UpdateThread updates a thread's active model and thinking effort.
+func (e *Engine) UpdateThread(ctx context.Context, threadID string, in UpdateThreadInput) (Thread, error) {
+	e.mu.Lock()
+	th := e.findThreadLocked(threadID)
+	if th == nil {
+		e.mu.Unlock()
+		return Thread{}, ErrThreadNotFound
+	}
+	th.ModelID = strings.TrimSpace(in.ModelID)
+	if lbl := strings.TrimSpace(in.ModelLabel); lbl != "" {
+		th.Model = lbl
+	} else if th.ModelID != "" {
+		th.Model = th.ModelID
+	}
+	th.Effort = strings.TrimSpace(in.Effort)
+	th.UpdatedAt = time.Now().UTC()
+	e.persistLocked()
+	updated := cloneThread(th, true)
+	e.mu.Unlock()
+
+	e.bus.Publish("thread.updated", map[string]any{"thread_id": threadID})
+	return updated, nil
+}
+
+// DeleteThread deletes threadID from the workspace and removes its persisted
+// transcript file (and optionally its isolated Git worktree when removeWorktree is true).
+func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktree bool) error {
+	e.mu.Lock()
+	idx := -1
+	for i, th := range e.threads {
+		if th.ID == threadID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		e.mu.Unlock()
+		return ErrThreadNotFound
+	}
+	th := e.threads[idx]
+	h := e.activeRuns[threadID]
+	delete(e.activeRuns, threadID)
+	e.threads = append(e.threads[:idx], e.threads[idx+1:]...)
+
+	var repoPath string
+	for _, r := range e.repos {
+		if r.ID == th.RepoID {
+			repoPath = r.Path
+			break
+		}
+	}
+	wtPath, branch, isWT := th.WorktreePath, th.Branch, (th.Workspace == "" || th.Workspace == "worktree")
+	prefsPath := e.prefsPath
+	e.persistLocked()
+	e.mu.Unlock()
+
+	if h != nil {
+		h.Cancel()
+	}
+	if prefsPath != "" {
+		_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", threadID+".json"))
+	}
+	if removeWorktree && isWT && repoPath != "" && wtPath != "" {
+		_ = git.RemoveWorktree(ctx, repoPath, wtPath, branch)
+	}
+	e.bus.Publish("workspace.updated", map[string]any{"deleted_thread_id": threadID})
+	return nil
+}
+
+// ConvertAgentModels maps internal/agent.ModelChoice entries to mobile-friendly ModelOption DTOs.
+func ConvertAgentModels(choices []agent.ModelChoice) []ModelOption {
+	out := make([]ModelOption, 0, len(choices))
+	for _, ch := range choices {
+		var efforts []string
+		for _, ef := range ch.Efforts {
+			if ef.Level != "" {
+				efforts = append(efforts, ef.Level)
+			}
+		}
+		out = append(out, ModelOption{
+			ID:            ch.ID,
+			Label:         ch.Label,
+			DefaultEffort: ch.DefaultEffort,
+			Efforts:       efforts,
+		})
+	}
+	return out
 }
 
 // ResolveApproval answers an open PreToolUse hook or interactive runner approval gate.
