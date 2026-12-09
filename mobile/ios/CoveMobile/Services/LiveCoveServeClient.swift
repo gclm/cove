@@ -31,11 +31,65 @@ public enum CoveRemoteError: LocalizedError {
     }
 }
 
+/// Incremental byte-level Server-Sent Events parser.
+/// NOTE: Do NOT replace with `URLSession.AsyncBytes.lines` — Foundation's
+/// `AsyncLineSequence` omits blank lines, which silently swallows SSE `\n\n`
+/// event terminators and prevents frames from ever being emitted.
+public struct CoveSSEParser: Sendable {
+    private var lineBuffer: [UInt8] = []
+    private var currentID: UInt64
+    private var currentEvent: String = "message"
+    private var dataLines: [String] = []
+
+    public init(initialSeq: UInt64 = 0) {
+        self.currentID = initialSeq
+    }
+
+    public mutating func feed(_ byte: UInt8) -> CoveSSEFrame? {
+        if byte == 0x0A { // '\n'
+            if lineBuffer.last == 0x0D { // strip optional '\r'
+                lineBuffer.removeLast()
+            }
+            let line = String(decoding: lineBuffer, as: UTF8.self)
+            lineBuffer.removeAll(keepingCapacity: true)
+            return processLine(line)
+        }
+        lineBuffer.append(byte)
+        return nil
+    }
+
+    private mutating func processLine(_ line: String) -> CoveSSEFrame? {
+        if line.isEmpty {
+            guard !dataLines.isEmpty else { return nil }
+            let joined = dataLines.joined(separator: "\n")
+            let frame = CoveSSEFrame(seq: currentID, event: currentEvent, data: Data(joined.utf8))
+            currentEvent = "message"
+            dataLines.removeAll(keepingCapacity: true)
+            return frame
+        }
+        if line.hasPrefix(":") {
+            return nil // SSE comment / heartbeat ping
+        }
+        if line.hasPrefix("id:") {
+            let v = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+            if let parsed = UInt64(v) { currentID = parsed }
+        } else if line.hasPrefix("event:") {
+            currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        } else if line.hasPrefix("data:") {
+            var payload = line.dropFirst(5)
+            if payload.first == " " { payload = payload.dropFirst() }
+            dataLines.append(String(payload))
+        }
+        return nil
+    }
+}
+
 /// Real REST + SSE client connecting Cove Mobile directly to `cove serve` over LAN (or HTTPS).
 public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     public let credentials: PairedHostCredentials
     private let baseURL: URL
     private let session: URLSession
+    private let sseSession: URLSession
 
     public init(credentials: PairedHostCredentials, session: URLSession = .shared) throws {
         guard let url = Self.normalizeBaseURL(credentials.baseURL) else {
@@ -44,6 +98,12 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         self.credentials = credentials
         self.baseURL = url
         self.session = session
+
+        let sseCfg = URLSessionConfiguration.ephemeral
+        sseCfg.timeoutIntervalForRequest = .infinity
+        sseCfg.timeoutIntervalForResource = .infinity
+        sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.sseSession = URLSession(configuration: sseCfg)
     }
 
     // MARK: - URL & Pairing Helpers
@@ -276,38 +336,21 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
                     }
                     var req = URLRequest(url: comps.url!)
                     req.httpMethod = "GET"
-                    req.timeoutInterval = 60 * 60
+                    req.timeoutInterval = .infinity
+                    req.cachePolicy = .reloadIgnoringLocalCacheData
                     req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
 
-                    let (bytes, resp) = try await session.bytes(for: req)
+                    let (bytes, resp) = try await sseSession.bytes(for: req)
                     if let http = resp as? HTTPURLResponse, http.statusCode == 401 {
                         throw CoveRemoteError.unauthorized
                     }
 
-                    var curID: UInt64 = seq
-                    var curEvent = "message"
-                    var dataLines: [String] = []
-
-                    for try await line in bytes.lines {
+                    var parser = CoveSSEParser(initialSeq: seq)
+                    for try await byte in bytes {
                         if Task.isCancelled { break }
-                        if line.isEmpty {
-                            if !dataLines.isEmpty {
-                                let joined = dataLines.joined(separator: "\n")
-                                continuation.yield(CoveSSEFrame(seq: curID, event: curEvent, data: Data(joined.utf8)))
-                                curEvent = "message"
-                                dataLines.removeAll(keepingCapacity: true)
-                            }
-                            continue
-                        }
-                        if line.hasPrefix(":") { continue } // heartbeat ping
-                        if line.hasPrefix("id:") {
-                            let v = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                            if let parsed = UInt64(v) { curID = parsed }
-                        } else if line.hasPrefix("event:") {
-                            curEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data:") {
-                            dataLines.append(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
+                        if let frame = parser.feed(byte) {
+                            continuation.yield(frame)
                         }
                     }
                     continuation.finish()

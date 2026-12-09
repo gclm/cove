@@ -345,4 +345,27 @@ struct CoveStoreTests {
         #expect(parsed?.code == "AB12CD34")
         #expect(LiveCoveServeClient.parsePairingURI("https://example.com") == nil)
     }
+
+    @Test func sseByteParserEmitsFramesAcrossBlankLineDelimiters() {
+        let stream =
+            ": ping\n\n" +
+            "id: 7\nevent: message.delta\ndata: {\"thread_id\":\"t1\"}\n\n" +
+            "id: 8\r\nevent: thread.finished\r\ndata: {\"thread_id\":\"t1\",\"text\":\"完成\"}\r\n\r\n"
+
+        var parser = CoveSSEParser()
+        var frames: [CoveSSEFrame] = []
+        for b in stream.utf8 {
+            if let f = parser.feed(b) {
+                frames.append(f)
+            }
+        }
+
+        #expect(frames.count == 2)
+        #expect(frames[0].seq == 7)
+        #expect(frames[0].event == "message.delta")
+        #expect(String(data: frames[0].data, encoding: .utf8) == "{\"thread_id\":\"t1\"}")
+        #expect(frames[1].seq == 8)
+        #expect(frames[1].event == "thread.finished")
+        #expect(String(data: frames[1].data, encoding: .utf8) == "{\"thread_id\":\"t1\",\"text\":\"完成\"}")
+    }
 }

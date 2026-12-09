@@ -78,6 +78,7 @@ public final class CoveStore {
     private var toastDismissTask: Task<Void, Never>?
     private var sseTask: Task<Void, Never>?
     private var sseSyncTask: Task<Void, Never>?
+    private var pendingSSENeedsThread = false
     private var pendingSSENeedsSnapshot = false
     private var pendingSSENeedsDiffs = false
     private var lastEventSeq: UInt64 = 0
@@ -197,9 +198,19 @@ public final class CoveStore {
         }
     }
 
+    public func handleSceneBecameActive() async {
+        guard isLiveMode else { return }
+        await refreshSnapshot(silent: true)
+        if let openID = navigationPath.last {
+            await loadThreadDetailIfLive(id: openID)
+        }
+    }
+
     private func handleSSEFrame(_ frame: CoveSSEFrame) async {
-        // Fast path: coalesce rapid streaming frames onto a single non-blocking sync worker
-        // so the SSE stream never stalls and streaming tokens render in real time.
+        // Coalesce rapid streaming frames onto a single non-blocking sync worker
+        // so the SSE stream never stalls and every trailing delta or completion
+        // event is guaranteed to trigger a follow-up fetch.
+        pendingSSENeedsThread = true
         let isLightDelta = (frame.event == "message.delta")
         if !isLightDelta || navigationPath.isEmpty {
             pendingSSENeedsSnapshot = true
@@ -215,12 +226,14 @@ public final class CoveStore {
             guard let self else { return }
             defer { self.sseSyncTask = nil }
             repeat {
+                let needThread = self.pendingSSENeedsThread
                 let needSnap = self.pendingSSENeedsSnapshot
                 let needDiffs = self.pendingSSENeedsDiffs
+                self.pendingSSENeedsThread = false
                 self.pendingSSENeedsSnapshot = false
                 self.pendingSSENeedsDiffs = false
 
-                if let openID = self.navigationPath.last {
+                if needThread, let openID = self.navigationPath.last {
                     if needDiffs {
                         await self.loadThreadDetailIfLive(id: openID)
                     } else {
@@ -231,10 +244,10 @@ public final class CoveStore {
                     await self.refreshSnapshot(silent: true)
                 }
                 // Short coalesce window if another delta arrived while fetching.
-                if self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs {
-                    try? await Task.sleep(for: .milliseconds(60))
+                if self.pendingSSENeedsThread || self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs {
+                    try? await Task.sleep(for: .milliseconds(50))
                 }
-            } while !Task.isCancelled && (self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs)
+            } while !Task.isCancelled && (self.pendingSSENeedsThread || self.pendingSSENeedsSnapshot || self.pendingSSENeedsDiffs)
         }
     }
 
@@ -600,6 +613,7 @@ public final class CoveStore {
         sseTask = nil
         sseSyncTask?.cancel()
         sseSyncTask = nil
+        pendingSSENeedsThread = false
         pendingSSENeedsSnapshot = false
         pendingSSENeedsDiffs = false
         liveClient = nil

@@ -35,6 +35,7 @@ struct CoveMobileApp: App {
 private struct CoveRootContainer: View {
     @Bindable var store: CoveStore
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     private var effectiveColorScheme: ColorScheme {
         switch store.themeMode {
@@ -48,6 +49,13 @@ private struct CoveRootContainer: View {
         RootTabView(store: store)
             .environment(\.covePalette, CovePalette(colorScheme: effectiveColorScheme))
             .preferredColorScheme(preferredScheme)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task {
+                        await store.handleSceneBecameActive()
+                    }
+                }
+            }
     }
 
     private var preferredScheme: ColorScheme? {
