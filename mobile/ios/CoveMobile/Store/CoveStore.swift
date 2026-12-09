@@ -846,11 +846,13 @@ public final class CoveStore {
         defer { isPairingInProgress = false }
 
         do {
-            let deviceName = UIDevice.current.name
+            let deviceName = Self.readableDeviceName()
+            let clientID = UIDevice.current.identifierForVendor?.uuidString ?? ""
             let (creds, pairedHost) = try await LiveCoveServeClient.pair(
                 rawHost: rawHost,
                 code: code,
-                deviceName: deviceName
+                deviceName: deviceName,
+                clientID: clientID
             )
             let live = try LiveCoveServeClient(credentials: creds)
             CoveKeychainStore.save(creds)
@@ -971,5 +973,38 @@ public final class CoveStore {
                 }
             }
         }
+    }
+
+    private static func readableDeviceName() -> String {
+        let raw = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw != "iPhone" && raw != "iPad" {
+            return raw
+        }
+        var sys = utsname()
+        uname(&sys)
+        let id = withUnsafePointer(to: &sys.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        let known: [String: String] = [
+            "iPhone15,2": "iPhone 14 Pro",
+            "iPhone15,3": "iPhone 14 Pro Max",
+            "iPhone15,4": "iPhone 15",
+            "iPhone15,5": "iPhone 15 Plus",
+            "iPhone16,1": "iPhone 15 Pro",
+            "iPhone16,2": "iPhone 15 Pro Max",
+            "iPhone17,1": "iPhone 16 Pro",
+            "iPhone17,2": "iPhone 16 Pro Max",
+            "iPhone17,3": "iPhone 16",
+            "iPhone17,4": "iPhone 16 Plus",
+            "iPhone17,5": "iPhone 16e",
+            "iPhone18,1": "iPhone 17 Pro",
+            "iPhone18,2": "iPhone 17 Pro Max",
+            "iPhone18,3": "iPhone 17",
+            "iPhone18,4": "iPhone Air"
+        ]
+        if let mapped = known[id] {
+            return mapped
+        }
+        return raw.isEmpty ? "iPhone" : raw
     }
 }

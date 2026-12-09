@@ -26,6 +26,7 @@ var (
 // the issued bearer token is persisted on disk.
 type PairedDevice struct {
 	ID                    string    `json:"id"`
+	ClientID              string    `json:"client_id,omitempty"`
 	Name                  string    `json:"name"`
 	TokenHash             string    `json:"token_hash"`
 	APNSDeviceToken       string    `json:"apns_device_token,omitempty"`
@@ -102,6 +103,13 @@ func (s *AuthStore) CreatePairingCode(ttl time.Duration) string {
 // ExchangePairingCode validates and consumes code, issuing a new long-lived
 // bearer token and persisting the hashed device record.
 func (s *AuthStore) ExchangePairingCode(code, deviceName string) (PairedDevice, string, error) {
+	return s.ExchangePairingCodeForClient(code, deviceName, "")
+}
+
+// ExchangePairingCodeForClient validates code and replaces any previous paired
+// record matching clientID so re-pairing the same physical phone never creates
+// duplicate ghost entries.
+func (s *AuthStore) ExchangePairingCodeForClient(code, deviceName, clientID string) (PairedDevice, string, error) {
 	norm := strings.ToUpper(strings.TrimSpace(code))
 	now := time.Now().UTC()
 
@@ -120,8 +128,17 @@ func (s *AuthStore) ExchangePairingCode(code, deviceName string) (PairedDevice, 
 	if name == "" {
 		name = "iPhone"
 	}
+	cid := strings.TrimSpace(clientID)
+	if cid != "" {
+		for id, existing := range s.devices {
+			if existing.ClientID == cid {
+				delete(s.devices, id)
+			}
+		}
+	}
 	dev := &PairedDevice{
 		ID:         "dev-" + randomTokenHex(4),
+		ClientID:   cid,
 		Name:       name,
 		TokenHash:  hashToken(rawToken),
 		PairedAt:   now,

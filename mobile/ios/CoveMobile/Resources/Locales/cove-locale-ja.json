@@ -76,7 +76,7 @@
   "host.metricChannel": "リアルタイム",
   "host.metricLatency": "レイテンシ",
   "host.notifyApprovals": "承認アラート",
-  "host.notifyApprovalsDesc": "コマンド待機時にロック画面へ通知",
+  "host.notifyApprovalsDesc": "Agent の承認リクエストや完了時にすぐ通知します",
   "host.pushChannel": "通知チャネル",
   "host.reconnectNow": "今すぐ再接続",
   "host.revokeConfirmTitle": "「{name}」のアクセスを取り消しますか？",

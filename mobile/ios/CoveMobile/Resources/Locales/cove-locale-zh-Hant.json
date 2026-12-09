@@ -76,7 +76,7 @@
   "host.metricChannel": "即時通道",
   "host.metricLatency": "往返延遲",
   "host.notifyApprovals": "PreToolUse 核准提醒",
-  "host.notifyApprovalsDesc": "指令阻塞時透過 APNs 立即推播至鎖定畫面",
+  "host.notifyApprovalsDesc": "Agent 請求審批或完成任務時立即發送通知",
   "host.pushChannel": "通知通道",
   "host.reconnectNow": "立即重連",
   "host.revokeConfirmTitle": "移除裝置「{name}」的存取權限？",

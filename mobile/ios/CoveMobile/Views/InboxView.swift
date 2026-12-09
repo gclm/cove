@@ -167,13 +167,12 @@ public struct InboxView: View {
             }
         }
         .background(pal.stage)
-        .confirmationDialog(
+        .alert(
             pendingDeleteThread.map { l10n.tf("inbox.deleteConfirmTitle", ["title": $0.title]) } ?? l10n.t("inbox.menuDelete"),
             isPresented: Binding(
                 get: { pendingDeleteThread != nil },
                 set: { if !$0 { pendingDeleteThread = nil } }
-            ),
-            titleVisibility: .visible
+            )
         ) {
             if let target = pendingDeleteThread {
                 Button(l10n.t("inbox.deleteSessionOnly"), role: .destructive) {

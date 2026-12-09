@@ -98,12 +98,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code       string `json:"code"`
 		DeviceName string `json:"device_name"`
+		ClientID   string `json:"client_id"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	dev, token, err := s.auth.ExchangePairingCode(body.Code, body.DeviceName)
+	dev, token, err := s.auth.ExchangePairingCodeForClient(body.Code, body.DeviceName, body.ClientID)
 	if err != nil {
 		writeJSONError(w, http.StatusUnauthorized, err.Error())
 		return

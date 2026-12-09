@@ -143,6 +143,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         rawHost: String,
         code: String,
         deviceName: String,
+        clientID: String = "",
         session: URLSession = .shared
     ) async throws -> (PairedHostCredentials, HostProfile) {
         guard let base = normalizeBaseURL(rawHost) else {
@@ -158,10 +159,14 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        var payload: [String: Any] = [
             "code": cleanCode,
             "device_name": deviceName
-        ])
+        ]
+        if !clientID.isEmpty {
+            payload["client_id"] = clientID
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let start = Date()
         let (data, resp) = try await session.data(for: req)

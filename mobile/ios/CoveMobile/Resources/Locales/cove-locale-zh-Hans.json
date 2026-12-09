@@ -76,7 +76,7 @@
   "host.metricChannel": "实时通道",
   "host.metricLatency": "往返延迟",
   "host.notifyApprovals": "PreToolUse 审批提醒",
-  "host.notifyApprovalsDesc": "命令阻塞时通过 APNs 立刻推送至锁屏",
+  "host.notifyApprovalsDesc": "Agent 请求审批或完成任务时立即发送通知",
   "host.pushChannel": "通知通道",
   "host.reconnectNow": "立即重连",
   "host.revokeConfirmTitle": "移除设备“{name}”的访问权限？",

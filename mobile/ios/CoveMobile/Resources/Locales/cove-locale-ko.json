@@ -76,7 +76,7 @@
   "host.metricChannel": "Live Channel",
   "host.metricLatency": "Latency",
   "host.notifyApprovals": "Approval alerts",
-  "host.notifyApprovalsDesc": "Send lock-screen APNs alerts when commands block",
+  "host.notifyApprovalsDesc": "Agent가 승인을 요청하거나 작업을 완료하면 즉시 알림",
   "host.pushChannel": "Push Channel",
   "host.reconnectNow": "지금 재연결",
   "host.revokeConfirmTitle": "'{name}' 기기의 접근 권한을 해제할까요?",

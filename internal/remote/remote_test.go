@@ -318,3 +318,36 @@ func TestAPNSDirectClientSignsValidES256JWTAndSendsAlertAndLiveActivity(t *testi
 		t.Fatal("ES256 JWT signature failed cryptographic verification")
 	}
 }
+
+func TestRePairingSameClientIDDeduplicatesDevice(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "devices.json")
+	auth, err := NewAuthStore(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c1 := auth.CreatePairingCode(5 * time.Minute)
+	dev1, tok1, err := auth.ExchangePairingCodeForClient(c1, "iPhone 17 Pro", "client-uuid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c2 := auth.CreatePairingCode(5 * time.Minute)
+	dev2, tok2, err := auth.ExchangePairingCodeForClient(c2, "iPhone 17 Pro", "client-uuid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if dev1.ID == dev2.ID {
+		t.Fatalf("expected fresh device ID on re-pair")
+	}
+	if devs := auth.ListDevices(); len(devs) != 1 || devs[0].ID != dev2.ID {
+		t.Fatalf("expected deduplicated single device, got %+v", devs)
+	}
+	if _, err := auth.Authenticate(tok1); err == nil {
+		t.Fatalf("expected previous token from same client to be revoked")
+	}
+	if _, err := auth.Authenticate(tok2); err != nil {
+		t.Fatalf("expected new token to authenticate, got %v", err)
+	}
+}

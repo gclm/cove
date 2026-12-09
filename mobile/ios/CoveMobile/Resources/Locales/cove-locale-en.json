@@ -76,7 +76,7 @@
   "host.metricChannel": "Live Channel",
   "host.metricLatency": "Latency",
   "host.notifyApprovals": "Approval alerts",
-  "host.notifyApprovalsDesc": "Send lock-screen APNs alerts when commands block",
+  "host.notifyApprovalsDesc": "Notify immediately when an Agent requests approval or finishes",
   "host.pushChannel": "Push Channel",
   "host.reconnectNow": "Reconnect Now",
   "host.revokeConfirmTitle": "Revoke access for “{name}”?",

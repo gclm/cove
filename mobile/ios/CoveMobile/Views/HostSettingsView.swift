@@ -187,13 +187,12 @@ public struct HostSettingsView: View {
                 await store.refreshDevices()
             }
         }
-        .confirmationDialog(
+        .alert(
             pendingRevokeDevice.map { l10n.tf("host.revokeConfirmTitle", ["name": $0.name]) } ?? l10n.t("host.revokeDevice"),
             isPresented: Binding(
                 get: { pendingRevokeDevice != nil },
                 set: { if !$0 { pendingRevokeDevice = nil } }
-            ),
-            titleVisibility: .visible
+            )
         ) {
             if let dev = pendingRevokeDevice {
                 Button(l10n.t("host.revokeDevice"), role: .destructive) {
