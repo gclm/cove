@@ -5,6 +5,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val coveVersionName = (project.findProperty("coveVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "0.1.0"
+val coveVersionCode = (project.findProperty("coveVersionCode") as String?)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
 android {
     namespace = "dev.cove.mobile"
     compileSdk = 36
@@ -13,15 +16,36 @@ android {
         applicationId = "dev.cove.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = coveVersionCode
+        versionName = coveVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val hasReleaseKeystore = releaseKeystorePath != null && file(releaseKeystorePath).exists()
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Always sign release APKs so GitHub Release downloads are directly installable
+            // on Android devices even before a production keystore secret is configured.
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -245,6 +245,48 @@ jobs:
             dist/*.msi
           if-no-files-found: error
 
+  build-android:
+    name: Package Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: mobile/android/**/*.gradle*
+
+      - name: Ensure Android SDK 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Test and build Android release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          chmod +x scripts/package-android.sh
+          ./scripts/package-android.sh "${{ needs.verify.outputs.tag }}" dist
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: cove-android
+          path: dist/*.apk
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
     needs:
@@ -252,6 +294,7 @@ jobs:
       - build-macos
       - build-linux
       - build-windows
+      - build-android
     runs-on: ubuntu-latest
     steps:
       - name: Download all release artifacts
