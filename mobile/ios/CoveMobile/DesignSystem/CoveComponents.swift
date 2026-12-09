@@ -370,9 +370,9 @@ private struct BannerPulse: ViewModifier {
     }
 }
 
-/// Smooth horizontal swipe-to-reveal delete row for ScrollView-hosted inset cards.
-/// Supports both right-swipe (leading button) and left-swipe (trailing button) while
-/// yielding vertical drags immediately to the enclosing ScrollView.
+/// Smooth right-swipe-to-reveal delete row for ScrollView-hosted inset cards.
+/// Only right-swipe (`dx > 0`) opens the leading delete action; left-swipe only
+/// closes an already-open row and yields vertical drags to the ScrollView.
 public struct CoveSwipeDeleteRow<Content: View>: View {
     public let rowID: String
     @Binding public var openRowID: String?
@@ -404,16 +404,12 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
 
     public var body: some View {
         ZStack {
-            // Leading & trailing delete action backdrop
+            // Leading delete action backdrop (revealed on right swipe only)
             HStack(spacing: 0) {
                 if offsetX > 1 {
                     deleteActionButton
                         .frame(width: max(actionWidth, offsetX))
                     Spacer(minLength: 0)
-                } else if offsetX < -1 {
-                    Spacer(minLength: 0)
-                    deleteActionButton
-                        .frame(width: max(actionWidth, -offsetX))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -424,7 +420,7 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
                 .offset(x: offsetX)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if abs(offsetX) > 1 {
+                    if offsetX > 1 {
                         closeRow()
                     } else {
                         onTapRow()
@@ -436,10 +432,11 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
                             let dx = value.translation.width
                             let dy = value.translation.height
                             if isHorizontalDrag == nil {
-                                // Only claim gesture when clearly horizontal so vertical scrolling stays native.
-                                if abs(dx) > abs(dy) * 1.25 {
+                                // Only claim clearly horizontal drags (and ignore leftward drag when closed).
+                                let base = offsetX
+                                if abs(dx) > abs(dy) * 1.25 && (dx > 0 || base > 0) {
                                     isHorizontalDrag = true
-                                    dragStartOffset = offsetX
+                                    dragStartOffset = base
                                     if openRowID != nil && openRowID != rowID {
                                         openRowID = nil
                                     }
@@ -450,7 +447,7 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
                             guard isHorizontalDrag == true else { return }
                             let base = dragStartOffset ?? 0
                             let proposed = base + dx
-                            offsetX = min(actionWidth + 16, max(-(actionWidth + 16), proposed))
+                            offsetX = min(actionWidth + 16, max(0, proposed))
                         }
                         .onEnded { value in
                             defer {
@@ -461,10 +458,6 @@ public struct CoveSwipeDeleteRow<Content: View>: View {
                             let target: CGFloat
                             if offsetX > actionWidth * 0.45 || value.predictedEndTranslation.width > actionWidth * 0.7 {
                                 target = actionWidth
-                                openRowID = rowID
-                                CoveHaptics.selection()
-                            } else if offsetX < -actionWidth * 0.45 || value.predictedEndTranslation.width < -actionWidth * 0.7 {
-                                target = -actionWidth
                                 openRowID = rowID
                                 CoveHaptics.selection()
                             } else {
