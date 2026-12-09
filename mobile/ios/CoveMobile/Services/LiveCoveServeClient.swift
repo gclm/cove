@@ -100,8 +100,9 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         self.session = session
 
         let sseCfg = URLSessionConfiguration.ephemeral
-        sseCfg.timeoutIntervalForRequest = .infinity
-        sseCfg.timeoutIntervalForResource = .infinity
+        // Apple's CFNetwork rejects Double.infinity as an immediate timeout; use a finite 24h ceiling.
+        sseCfg.timeoutIntervalForRequest = 86_400
+        sseCfg.timeoutIntervalForResource = 86_400
         sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.sseSession = URLSession(configuration: sseCfg)
     }
@@ -326,7 +327,10 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     // MARK: - Real SSE Event Stream
 
     /// Opens `GET /api/v1/events?since=<seq>` and yields parsed SSE frames until canceled.
-    public func streamEvents(since seq: UInt64) -> AsyncThrowingStream<CoveSSEFrame, Error> {
+    public func streamEvents(
+        since seq: UInt64,
+        onConnected: (@Sendable () -> Void)? = nil
+    ) -> AsyncThrowingStream<CoveSSEFrame, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -336,15 +340,21 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
                     }
                     var req = URLRequest(url: comps.url!)
                     req.httpMethod = "GET"
-                    req.timeoutInterval = .infinity
+                    req.timeoutInterval = 86_400
                     req.cachePolicy = .reloadIgnoringLocalCacheData
                     req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
 
                     let (bytes, resp) = try await sseSession.bytes(for: req)
-                    if let http = resp as? HTTPURLResponse, http.statusCode == 401 {
-                        throw CoveRemoteError.unauthorized
+                    if let http = resp as? HTTPURLResponse {
+                        if http.statusCode == 401 {
+                            throw CoveRemoteError.unauthorized
+                        }
+                        if http.statusCode >= 300 {
+                            throw CoveRemoteError.httpError(http.statusCode, "SSE connect failed")
+                        }
                     }
+                    onConnected?()
 
                     var parser = CoveSSEParser(initialSeq: seq)
                     for try await byte in bytes {

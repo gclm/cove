@@ -368,4 +368,22 @@ struct CoveStoreTests {
         #expect(frames[1].event == "thread.finished")
         #expect(String(data: frames[1].data, encoding: .utf8) == "{\"thread_id\":\"t1\",\"text\":\"完成\"}")
     }
+
+    @Test func connectionStateUnifiesOnlineAndSSEStatus() async {
+        let unpaired = CoveStore()
+        #expect(unpaired.connectionState == .disconnected)
+
+        let store = await makeLoadedStore()
+        #expect(store.connectionState == .live)
+
+        store.host?.sseConnected = false
+        #expect(store.connectionState == .reconnecting)
+
+        store.host?.isOnline = false
+        #expect(store.connectionState == .offline)
+
+        store.host?.isOnline = true
+        store.host?.sseConnected = true
+        #expect(store.connectionState == .live)
+    }
 }

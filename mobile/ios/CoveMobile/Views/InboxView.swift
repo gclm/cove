@@ -23,21 +23,47 @@ public struct InboxView: View {
                 Spacer()
 
                 Button {
-                    if store.isLiveMode {
+                    switch store.connectionState {
+                    case .disconnected:
+                        store.showQRPairingSheet = true
+                    case .reconnecting, .offline:
+                        Task { await store.reconnectNow() }
+                    case .live:
                         withAnimation(CoveMotion.spring) {
                             store.activeTab = .host
                         }
-                    } else {
-                        store.showQRPairingSheet = true
                     }
                 } label: {
+                    let conn = store.connectionState
+                    let dotColor: Color = switch conn {
+                    case .live: pal.success
+                    case .reconnecting: pal.warning
+                    case .offline: pal.danger
+                    case .disconnected: pal.borderStrong
+                    }
+                    let pillText: String = switch conn {
+                    case .live:
+                        store.host.map { "\($0.name) · \($0.latencyMs)ms" } ?? "已连接"
+                    case .reconnecting:
+                        "实时重连中…"
+                    case .offline:
+                        "宿主机离线"
+                    case .disconnected:
+                        "未连接 · 点击配对"
+                    }
+                    let textColor: Color = switch conn {
+                    case .reconnecting: pal.warning
+                    case .offline: pal.danger
+                    case .live, .disconnected: pal.textSecondary
+                    }
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(store.host.map { $0.isOnline ? pal.success : pal.danger } ?? pal.borderStrong)
+                            .fill(dotColor)
                             .frame(width: 7, height: 7)
-                        Text(store.host.map { "\($0.name) · \($0.latencyMs)ms" } ?? "未连接 · 点击配对")
+                            .opacity(conn == .reconnecting ? 0.9 : 1)
+                        Text(pillText)
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(pal.textSecondary)
+                            .foregroundStyle(textColor)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 11)
@@ -45,7 +71,12 @@ public struct InboxView: View {
                     .background(
                         Capsule()
                             .fill(pal.surface)
-                            .overlay(Capsule().strokeBorder(pal.border, lineWidth: 1))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    conn == .reconnecting ? pal.warningBorder : pal.border,
+                                    lineWidth: 1
+                                )
+                            )
                     )
                     .shadow(color: .black.opacity(pal.isDark ? 0.25 : 0.04), radius: 3, y: 1)
                 }

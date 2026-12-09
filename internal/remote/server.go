@@ -346,6 +346,10 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request, _ Paire
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// Flush an immediate comment frame so mobile URLSession.bytes resolves HTTP 200
+	// headers right away instead of blocking until the first 15s heartbeat.
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
 
 	if resync {
 		_, _ = fmt.Fprintf(w, "event: resync_required\ndata: {\"latest_seq\":%d}\n\n", s.engine.Bus().Seq())

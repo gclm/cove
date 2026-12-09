@@ -298,3 +298,72 @@ public struct CoveSecondaryButton: View {
         .buttonStyle(CovePressButtonStyle(pressedScale: 0.97, haptic: true))
     }
 }
+
+/// Compact top status strip shown inside Chat/Diff views only when the live
+/// SSE stream is reconnecting or the host is offline (auto-hides when live).
+public struct CoveConnectionBanner: View {
+    public let state: HostConnectionState
+    public let onAction: () -> Void
+
+    @Environment(\.covePalette) private var pal
+
+    public init(state: HostConnectionState, onAction: @escaping () -> Void) {
+        self.state = state
+        self.onAction = onAction
+    }
+
+    public var body: some View {
+        if state == .reconnecting || state == .offline {
+            let isOffline = state == .offline
+            let accent = isOffline ? pal.danger : pal.warning
+            let bg = isOffline ? pal.dangerBg : pal.warningBg
+            let message = isOffline ? "与电脑连接已断开" : "实时通道重连中，回复可能延迟"
+            let actionTitle = isOffline ? "重试" : "刷新"
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 6.5, height: 6.5)
+                    .modifier(BannerPulse(active: !isOffline))
+
+                Text(message)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button(action: onAction) {
+                    Text(actionTitle)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background(
+                            Capsule()
+                                .strokeBorder(accent.opacity(0.45), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(CovePressButtonStyle(pressedScale: 0.94))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(bg)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(accent.opacity(0.18)).frame(height: 1)
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
+private struct BannerPulse: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        if active {
+            content.coveLivePulse()
+        } else {
+            content
+        }
+    }
+}

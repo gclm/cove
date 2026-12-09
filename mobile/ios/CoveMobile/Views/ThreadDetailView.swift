@@ -33,6 +33,10 @@ public struct ThreadDetailView: View {
                 VStack(spacing: 0) {
                     headerBar(thread)
 
+                    CoveConnectionBanner(state: store.connectionState) {
+                        Task { await store.reconnectNow() }
+                    }
+
                     ZStack(alignment: .bottom) {
                         if store.detailTab == .chat {
                             chatBody(thread)
@@ -42,6 +46,7 @@ public struct ThreadDetailView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .animation(CoveMotion.panel, value: store.connectionState)
                 .background(pal.background.ignoresSafeArea())
             } else {
                 ContentUnavailableView("会话不存在", systemImage: "bubble.left.and.exclamationmark.bubble.right")
@@ -71,10 +76,21 @@ public struct ThreadDetailView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(pal.text)
                         .lineLimit(1)
-                    Text("\(thread.repoName) · \(thread.branch) · \(thread.provider.displayName) \(thread.model)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(pal.textMuted)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        let dotColor: Color = switch store.connectionState {
+                        case .live: pal.success
+                        case .reconnecting: pal.warning
+                        case .offline: pal.danger
+                        case .disconnected: pal.borderStrong
+                        }
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 6, height: 6)
+                        Text("\(thread.repoName) · \(thread.branch) · \(thread.provider.displayName) \(thread.model)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(pal.textMuted)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 6)

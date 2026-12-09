@@ -127,6 +127,11 @@ public final class CoveStore {
             if history.count >= 10 { history.removeFirst() }
             history.append(Double(updatedHost.latencyMs))
             updatedHost.latencyHistory = history
+            // When connected via LiveCoveServeClient, only the live SSE loop owns
+            // `sseConnected`; REST snapshot refreshes must not mask a broken stream.
+            if liveClient != nil {
+                updatedHost.sseConnected = host?.sseConnected ?? false
+            }
             host = updatedHost
             repos = snap.repos
             agents = snap.agents
@@ -171,6 +176,22 @@ public final class CoveStore {
         startSSELoop(live)
     }
 
+    public var connectionState: HostConnectionState {
+        guard isLiveMode, let host else { return .disconnected }
+        if !host.isOnline { return .offline }
+        return host.sseConnected ? .live : .reconnecting
+    }
+
+    public func reconnectNow() async {
+        if let live = liveClient {
+            startSSELoop(live)
+        }
+        await refreshSnapshot(silent: false)
+        if let openID = navigationPath.last {
+            await loadThreadDetailIfLive(id: openID)
+        }
+    }
+
     private func startSSELoop(_ live: LiveCoveServeClient) {
         sseTask?.cancel()
         sseTask = Task { [weak self] in
@@ -179,16 +200,24 @@ public final class CoveStore {
                 guard let self else { return }
                 let since = self.lastEventSeq
                 do {
-                    self.host?.sseConnected = true
-                    self.host?.isOnline = true
-                    backoffMs = 500
-                    for try await frame in live.streamEvents(since: since) {
+                    let stream = live.streamEvents(since: since) { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.host?.sseConnected = true
+                            self.host?.isOnline = true
+                        }
+                    }
+                    for try await frame in stream {
                         if Task.isCancelled { break }
+                        backoffMs = 500
+                        self.host?.sseConnected = true
+                        self.host?.isOnline = true
                         if frame.seq > self.lastEventSeq {
                             self.lastEventSeq = frame.seq
                         }
                         await self.handleSSEFrame(frame)
                     }
+                    self.host?.sseConnected = false
                 } catch {
                     self.host?.sseConnected = false
                 }

@@ -136,24 +136,40 @@ public struct HostSettingsView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    let conn = store.connectionState
+                    let badgeDot: Color = switch conn {
+                    case .live: pal.success
+                    case .reconnecting: pal.warning
+                    case .offline, .disconnected: pal.danger
+                    }
+                    let badgeText: String = switch conn {
+                    case .live: "实时在线"
+                    case .reconnecting: "实时重连中"
+                    case .offline, .disconnected: "连接中断"
+                    }
+                    let badgeBg: Color = switch conn {
+                    case .live: pal.successBg
+                    case .reconnecting: pal.warningBg
+                    case .offline, .disconnected: pal.dangerBg
+                    }
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(host.isOnline ? pal.success : pal.danger)
+                            .fill(badgeDot)
                             .frame(width: 7, height: 7)
-                        Text(host.isOnline ? "局域网直连" : "连接中断")
+                        Text(badgeText)
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(host.isOnline ? pal.success : pal.danger)
+                    .foregroundStyle(badgeDot)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(host.isOnline ? pal.successBg : pal.dangerBg))
+                    .background(Capsule().fill(badgeBg))
                 }
 
                 HStack(spacing: 8) {
                     metricBox(label: "往返延迟", value: "\(host.latencyMs)ms", accent: pal.text, mono: true)
                     metricBox(
                         label: "实时通道",
-                        value: host.sseConnected ? "SSE 在线" : "重连中",
+                        value: host.sseConnected ? "SSE 已连接" : "重连中",
                         accent: host.sseConnected ? pal.success : pal.warning,
                         mono: false
                     )
@@ -162,7 +178,7 @@ public struct HostSettingsView: View {
 
                 // Latency sparkline
                 HStack {
-                    Text(host.isOnline ? "局域网连接正常" : "正在尝试重新连接宿主机")
+                    Text(store.connectionState == .live ? "局域网实时通道正常" : (store.connectionState == .reconnecting ? "HTTP 可达，正在重连 SSE 实时推送…" : "正在尝试重新连接宿主机"))
                         .font(.system(size: 11))
                         .foregroundStyle(pal.textMuted)
                     Spacer()
@@ -179,7 +195,7 @@ public struct HostSettingsView: View {
                             if idx == 0 { path.move(to: CGPoint(x: x, y: y)) }
                             else { path.addLine(to: CGPoint(x: x, y: y)) }
                         }
-                        ctx.stroke(path, with: .color(host.isOnline ? pal.success : pal.danger), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                        ctx.stroke(path, with: .color(store.connectionState == .live ? pal.success : (store.connectionState == .reconnecting ? pal.warning : pal.danger)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
                     }
                     .frame(width: 106, height: 18)
                 }
@@ -195,8 +211,14 @@ public struct HostSettingsView: View {
                 )
 
                 HStack(spacing: 8) {
-                    CovePrimaryButton("切换主机") {
-                        store.showQRPairingSheet = true
+                    if store.connectionState != .live {
+                        CovePrimaryButton("立即重连") {
+                            Task { await store.reconnectNow() }
+                        }
+                    } else {
+                        CovePrimaryButton("切换主机") {
+                            store.showQRPairingSheet = true
+                        }
                     }
                     CoveSecondaryButton("断开连接") {
                         store.disconnectHost()

@@ -319,6 +319,13 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var diffs: [DiffFile]
 }
 
+public enum HostConnectionState: Equatable, Sendable {
+    case disconnected
+    case live
+    case reconnecting
+    case offline
+}
+
 public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public var name: String
