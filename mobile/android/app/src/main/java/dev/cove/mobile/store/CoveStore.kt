@@ -47,7 +47,10 @@ data class CoveUiState(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val notifyApprovals: Boolean = true,
-    val requireBiometrics: Boolean = true
+    val requireBiometrics: Boolean = true,
+
+    val appVersion: String = "0.1.0",
+    val updateState: AppUpdateState = AppUpdateState.Idle
 ) {
     val connectionState: HostConnectionState
         get() {
@@ -104,6 +107,9 @@ class CoveStore(
     private val prefs: CovePrefsStore = InMemoryPrefsStore(),
     private val authenticator: CoveBiometricAuthenticator,
     private val notifier: CoveNotifier = NoOpNotifier(),
+    private val updater: CoveAppUpdater = CoveAppUpdater(),
+    private val appVersion: String = "0.1.0",
+    private val updatesDirProvider: () -> java.io.File = { java.io.File(System.getProperty("java.io.tmpdir"), "cove-updates") },
     private val l10nFactory: (AppLanguage) -> CoveL10n,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) {
@@ -126,7 +132,8 @@ class CoveStore(
             language = prefs.language,
             notifyApprovals = prefs.notifyApprovals,
             requireBiometrics = prefs.requireBiometrics,
-            permissionMode = prefs.permissionMode
+            permissionMode = prefs.permissionMode,
+            appVersion = appVersion
         )
     )
     val state: StateFlow<CoveUiState> = _state.asStateFlow()
@@ -812,6 +819,51 @@ class CoveStore(
             )
         }
         showToast(l10n.t("toast.testPushTitle"), l10n.t("toast.testPushDesc"))
+    }
+
+    // MARK: - In-App Software Updates
+
+    suspend fun checkForAppUpdate(manual: Boolean = true) {
+        if (_state.value.updateState is AppUpdateState.Checking || _state.value.updateState is AppUpdateState.Downloading) {
+            return
+        }
+        _state.update { it.copy(updateState = AppUpdateState.Checking) }
+        try {
+            val found = updater.checkForUpdate(_state.value.appVersion)
+            if (found != null) {
+                _state.update { it.copy(updateState = AppUpdateState.Available(found)) }
+                if (manual) {
+                    showToast(l10n.tf("update.availableTitle", mapOf("version" to found.version)), found.tag)
+                }
+            } else {
+                _state.update { it.copy(updateState = AppUpdateState.UpToDate(_state.value.appVersion)) }
+                if (manual) {
+                    showToast(l10n.t("update.upToDate"), "v${_state.value.appVersion}")
+                }
+            }
+        } catch (e: Exception) {
+            val msg = e.message ?: l10n.t("update.checkFail")
+            _state.update { it.copy(updateState = AppUpdateState.Error(msg)) }
+            if (manual) {
+                showToast(l10n.t("update.checkFail"), msg)
+            }
+        }
+    }
+
+    suspend fun downloadAppUpdate(release: AppReleaseInfo): java.io.File? {
+        _state.update { it.copy(updateState = AppUpdateState.Downloading(release, 0f)) }
+        return try {
+            val file = updater.downloadAndVerify(release, updatesDirProvider()) { pct ->
+                _state.update { it.copy(updateState = AppUpdateState.Downloading(release, pct)) }
+            }
+            _state.update { it.copy(updateState = AppUpdateState.ReadyToInstall(release, file)) }
+            file
+        } catch (e: Exception) {
+            val msg = e.message ?: l10n.t("update.checkFail")
+            _state.update { it.copy(updateState = AppUpdateState.Error(msg)) }
+            showToast(l10n.t("update.checkFail"), msg)
+            null
+        }
     }
 
     fun showToast(title: String, subtitle: String, targetThreadId: String? = null) {

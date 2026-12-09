@@ -18,6 +18,7 @@ android {
         targetSdk = 35
         versionCode = coveVersionCode
         versionName = coveVersionName
+        buildConfigField("String", "GITHUB_REPO", "\"murongg/cove\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -64,6 +65,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

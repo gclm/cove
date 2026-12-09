@@ -433,4 +433,91 @@ class CoveMobileUnitTests {
             server.shutdown()
         }
     }
+
+    @Test
+    fun appUpdaterSelectsHighestApkReleaseAndVerifiesSha256() = runTest {
+        assertTrue(CoveSemVer.isNewer("v0.2.0", "0.1.0"))
+        assertTrue(CoveSemVer.isNewer("android-v0.2.5", "0.2.0"))
+        assertTrue(CoveSemVer.isNewer("mobile-v0.3.0", "0.3.0-rc.1"))
+        assertFalse(CoveSemVer.isNewer("v0.2.0-beta.1", "0.2.0"))
+
+        val fakeApkBytes = "synthetic-apk-payload-v0.2.5".toByteArray(Charsets.UTF_8)
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fakeApkBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            // 1. Releases listing: includes desktop-only v0.3.0 (no APK), prerelease v0.4.0-rc.1,
+            //    bundled v0.2.0, and standalone android-v0.2.5 -> updater MUST pick android-v0.2.5!
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {
+                        "tag_name": "v0.4.0-rc.1",
+                        "prerelease": true,
+                        "assets": [{"name": "Cove-v0.4.0-rc.1-android.apk", "size": 10, "browser_download_url": "$base/pre.apk"}]
+                      },
+                      {
+                        "tag_name": "v0.3.0",
+                        "prerelease": false,
+                        "assets": [{"name": "Cove-v0.3.0-macos-arm64.zip", "size": 10, "browser_download_url": "$base/mac.zip"}]
+                      },
+                      {
+                        "tag_name": "android-v0.2.5",
+                        "prerelease": false,
+                        "body": "Android fix",
+                        "html_url": "https://example.com/rel/android-v0.2.5",
+                        "assets": [
+                          {"name": "Cove-android-v0.2.5-android.apk", "size": ${fakeApkBytes.size}, "browser_download_url": "$base/dl/android-v0.2.5.apk"},
+                          {"name": "SHA256SUMS.txt", "size": 90, "browser_download_url": "$base/dl/SHA256SUMS.txt"}
+                        ]
+                      },
+                      {
+                        "tag_name": "v0.2.0",
+                        "prerelease": false,
+                        "assets": [{"name": "Cove-v0.2.0-android.apk", "size": 10, "browser_download_url": "$base/old.apk"}]
+                      }
+                    ]
+                    """.trimIndent()
+                )
+            )
+            // 2. Valid SHA256SUMS.txt + valid APK download
+            server.enqueue(MockResponse().setResponseCode(200).setBody("$expectedSha  Cove-android-v0.2.5-android.apk\n"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(fakeApkBytes)))
+            // 3. Mismatched SHA256SUMS.txt + APK download -> must throw SecurityException
+            server.enqueue(MockResponse().setResponseCode(200).setBody("${"0".repeat(64)}  Cove-android-v0.2.5-android.apk\n"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(fakeApkBytes)))
+
+            val updater = CoveAppUpdater(repoSlug = "synthetic/cove", apiBaseUrl = base)
+            val found = updater.checkForUpdate("0.1.0")
+            assertNotNull(found)
+            assertEquals("android-v0.2.5", found!!.tag)
+            assertEquals("0.2.5", found.version)
+
+            val tmpDir = kotlin.io.path.createTempDirectory("cove-upd-test").toFile()
+            try {
+                var lastPct = 0f
+                val apkFile = updater.downloadAndVerify(found, tmpDir) { lastPct = it }
+                assertTrue(apkFile.exists())
+                assertEquals(1f, lastPct, 0.001f)
+                assertArrayEquals(fakeApkBytes, apkFile.readBytes())
+
+                var failedWithSecurity = false
+                try {
+                    updater.downloadAndVerify(found, tmpDir) {}
+                } catch (_: SecurityException) {
+                    failedWithSecurity = true
+                }
+                assertTrue("Expected SHA-256 mismatch to throw SecurityException", failedWithSecurity)
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
 }

@@ -105,8 +105,10 @@ Cove uses **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`) with Git tags as 
   - macOS: `Cove-<tag>-macos-<arm64|amd64>.zip` (in-app updater target, stapled when notarized) and `Cove-<tag>-macos-<arm64|amd64>.dmg` (manual installer)
   - Linux: `Cove-<tag>-linux-<amd64|arm64>.tar.gz`
   - Windows: `Cove-<tag>-windows-amd64.zip` (portable archive & in-app updater target), `Cove-<tag>-windows-amd64-setup.exe` (Inno Setup installer), and `Cove-<tag>-windows-amd64.msi` (WiX v5 MSI installer)
-  - Android: `Cove-<tag>-android.apk` (Kotlin Jetpack Compose companion app built by `scripts/package-android.sh`)
-  - Checksums: `SHA256SUMS.txt` (required; the in-app updater verifies SHA-256 before staging)
+  - Android: `Cove-<tag>-android.apk` (Kotlin Jetpack Compose companion app built by `scripts/package-android.sh`, scanned by Android's in-app `CoveAppUpdater`)
+  - iOS: `Cove-<tag>-ios.ipa` (signed + optional TestFlight upload when Apple Distribution & App Store Connect API secrets are configured) or `Cove-<tag>-ios-unsigned.ipa` (sideload fallback), built by `scripts/package-ios.sh`
+  - Mobile-only releases: `.github/workflows/release-mobile.yml` (`mobile-v*.*.*`, `android-v*.*.*`, `ios-v*.*.*`, or manual dispatch) publishes with `make_latest: false` so desktop `/releases/latest` is never hijacked; desktop `v*.*.*` releases in `.github/workflows/release.yml` automatically skip unchanged `mobile/android/` or `mobile/ios/` targets via `git diff`.
+  - Checksums: `SHA256SUMS.txt` (required; desktop and Android in-app updaters verify SHA-256 before staging)
 
 ### Cutting a Release
 

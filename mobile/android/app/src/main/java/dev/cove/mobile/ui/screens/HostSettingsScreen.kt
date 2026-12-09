@@ -25,11 +25,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cove.mobile.data.AppUpdateState
+import dev.cove.mobile.data.CoveAppUpdater
 import dev.cove.mobile.model.*
 import dev.cove.mobile.store.CoveStore
 import dev.cove.mobile.store.CoveUiState
@@ -298,6 +301,9 @@ fun HostSettingsScreen(
                     }
                 }
             }
+
+            SettingsSectionTitle(l10n.t("update.sectionTitle"))
+            AppUpdateCard(store = store, state = state)
         }
     }
 
@@ -553,5 +559,99 @@ private fun SettingsToggleRow(
                 uncheckedBorderColor = Color.Transparent
             )
         )
+    }
+}
+
+@Composable
+private fun AppUpdateCard(store: CoveStore, state: CoveUiState) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    SettingsGroupCard {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val title = when (val u = state.updateState) {
+                        is AppUpdateState.Available -> l10n.tf("update.availableTitle", mapOf("version" to u.release.version))
+                        is AppUpdateState.Downloading -> l10n.tf("update.downloading", mapOf("pct" to "${(u.progress * 100).toInt()}"))
+                        is AppUpdateState.ReadyToInstall -> l10n.tf("update.availableTitle", mapOf("version" to u.release.version))
+                        is AppUpdateState.UpToDate -> l10n.t("update.upToDate")
+                        else -> l10n.t("update.sectionTitle")
+                    }
+                    val subtitle = when (val u = state.updateState) {
+                        is AppUpdateState.Error -> u.message
+                        else -> l10n.tf("update.currentVersion", mapOf("version" to state.appVersion))
+                    }
+                    Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = pal.text)
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (state.updateState is AppUpdateState.Error) pal.danger else pal.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                when (val u = state.updateState) {
+                    is AppUpdateState.Checking -> {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = pal.text)
+                    }
+                    is AppUpdateState.Available -> {
+                        CovePrimaryButton(l10n.t("update.downloadInstall"), minHeight = 36.dp) {
+                            scope.launch {
+                                val file = store.downloadAppUpdate(u.release)
+                                if (file != null) {
+                                    val launched = CoveAppUpdater.launchApkInstaller(context, file)
+                                    if (!launched) {
+                                        store.showToast(l10n.t("update.permRequiredTitle"), l10n.t("update.permRequiredDesc"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is AppUpdateState.Downloading -> {
+                        Text(
+                            text = "${(u.progress * 100).toInt()}%",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.text
+                        )
+                    }
+                    is AppUpdateState.ReadyToInstall -> {
+                        CovePrimaryButton(l10n.t("update.installNow"), minHeight = 36.dp) {
+                            val launched = CoveAppUpdater.launchApkInstaller(context, u.apkFile)
+                            if (!launched) {
+                                store.showToast(l10n.t("update.permRequiredTitle"), l10n.t("update.permRequiredDesc"))
+                            }
+                        }
+                    }
+                    else -> {
+                        CoveSecondaryButton(l10n.t("update.checkNow"), icon = Icons.Rounded.Refresh, minHeight = 36.dp) {
+                            scope.launch { store.checkForAppUpdate(manual = true) }
+                        }
+                    }
+                }
+            }
+
+            if (state.updateState is AppUpdateState.Downloading) {
+                LinearProgressIndicator(
+                    progress = { (state.updateState as AppUpdateState.Downloading).progress },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    color = pal.primaryBg,
+                    trackColor = pal.surfaceMuted
+                )
+            }
+        }
     }
 }

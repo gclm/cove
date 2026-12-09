@@ -16,9 +16,11 @@ if [[ "${OUT_ABS}" != /* ]]; then
 fi
 mkdir -p "${OUT_ABS}"
 
-# Derive Android versionName (strip leading "v") and monotonic integer versionCode
-# from SemVer vMAJOR.MINOR.PATCH[-prerelease].
-VERSION_NAME="${TAG#v}"
+# Derive Android versionName (strip leading "android-v", "mobile-v", or "v") and
+# monotonic integer versionCode from SemVer vMAJOR.MINOR.PATCH[-prerelease].
+CLEAN_TAG="${TAG#android-}"
+CLEAN_TAG="${CLEAN_TAG#mobile-}"
+VERSION_NAME="${CLEAN_TAG#v}"
 CORE_VER="${VERSION_NAME%%-*}"
 VERSION_CODE=1
 if [[ "${CORE_VER}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
