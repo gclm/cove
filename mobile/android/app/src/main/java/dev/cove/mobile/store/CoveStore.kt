@@ -210,7 +210,7 @@ class CoveStore(
                     if (prev != null) {
                         incoming.copy(
                             messages = if (incoming.messages.isEmpty()) prev.messages else incoming.messages,
-                            queuedMessages = prev.queuedMessages,
+                            queuedMessages = incoming.queuedMessages ?: prev.queuedMessages,
                             diffs = if (incoming.diffs.all { it.lines.isEmpty() } && prev.diffs.isNotEmpty()) prev.diffs else incoming.diffs
                         )
                     } else incoming
@@ -295,7 +295,7 @@ class CoveStore(
 
     private fun handleSSEFrame(frame: CoveSSEFrame) {
         pendingThreadSync = true
-        val isLightDelta = frame.event == "message.delta" || frame.event == "thread.queue"
+        val isLightDelta = frame.event == "message.delta"
         if (!isLightDelta || _state.value.activeThreadId == null) {
             pendingSnapshotSync = true
         }
@@ -793,7 +793,7 @@ class CoveStore(
                     if (th.id != threadId) th
                     else updated.copy(
                         messages = if (updated.messages.isEmpty()) th.messages else updated.messages,
-                        queuedMessages = th.queuedMessages,
+                        queuedMessages = updated.queuedMessages ?: th.queuedMessages,
                         diffs = if (updated.diffs.all { it.lines.isEmpty() } && th.diffs.isNotEmpty()) th.diffs else updated.diffs
                     )
                 })

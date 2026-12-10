@@ -767,7 +767,7 @@ private data class ThreadDTO(
             prNumber = prNumber.ifEmpty { null },
             messages = messages.orEmpty().map { it.toDomain() },
             diffs = diffs.orEmpty().map { it.toDomain() },
-            queuedMessages = queuedMessages.orEmpty().map { it.toDomain() },
+            queuedMessages = queuedMessages?.map { it.toDomain() },
             unread = unread
         )
     }
