@@ -16,6 +16,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
@@ -129,6 +130,8 @@ type App struct {
 	NotifyComplete    bool
 	HookPort          string
 	MobileSyncEnabled bool
+	// MobileSyncNetwork is "" (prefer Tailscale when detected) or "lan".
+	MobileSyncNetwork string
 	MobileQRModalOpen bool
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
@@ -164,12 +167,16 @@ type App struct {
 	UserMDOpts            markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner             agent.Runner
-	HookServer         *agent.HookServer
-	CLIStatus          map[agent.Provider]agent.CLIStatus
-	CLIAuth            map[agent.Provider]agent.AuthStatus
-	AgentUpdater       *agent.CLIUpdater
-	remote             remoteSyncState
+	Runner       agent.Runner
+	HookServer   *agent.HookServer
+	CLIStatus    map[agent.Provider]agent.CLIStatus
+	CLIAuth      map[agent.Provider]agent.AuthStatus
+	AgentUpdater *agent.CLIUpdater
+	remote       remoteSyncState
+	// tailscaleDetect probes the system tailscale CLI for the given listen
+	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
+	// so unit tests never exec external binaries.
+	tailscaleDetect    func(port string) remote.TailscaleStatus
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
 
@@ -292,6 +299,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
 	a.MobileSyncEnabled = p.MobileSyncOn()
+	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -893,6 +901,7 @@ func (a *App) savePreferences() {
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
 		MobileSyncEnabled: &mobileSyncOn,
+		MobileSyncNetwork: a.MobileSyncNetwork,
 	}
 
 	a.enqueuePersist(func() {

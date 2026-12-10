@@ -666,7 +666,14 @@
   "settings.general.mobileSyncNewCode": "Nouveau code",
   "settings.general.mobileSyncCopy": "Copier l'URL",
   "settings.general.mobileSyncShowQR": "Afficher le QR",
-  "settings.general.mobileSyncQRTitle": "Associer un iPhone en LAN",
+  "settings.general.mobileSyncQRTitle": "Associer un téléphone",
   "settings.general.mobileSyncQRHint": "Ouvrez Cove sur votre iPhone et scannez ce code QR sur le même Wi-Fi.",
-  "settings.general.mobileSyncClose": "Terminé"
+  "settings.general.mobileSyncClose": "Terminé",
+  "settings.general.mobileSyncVia": "Associer via",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "LAN",
+  "settings.general.mobileSyncTailscaleMissing": "Tailscale introuvable. Le téléphone doit être sur le même Wi-Fi.",
+  "settings.general.mobileSyncDetect": "Détecter à nouveau",
+  "settings.general.mobileSyncServeTip": "Astuce : exécutez \"tailscale serve --bg {port}\" sur cet ordinateur pour passer en HTTPS.",
+  "settings.general.mobileSyncQRHintTailscale": "Activez Tailscale sur votre téléphone avec le même compte, puis scannez ce code QR dans Cove. Fonctionne depuis n’importe quel réseau."
 }

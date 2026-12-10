@@ -668,5 +668,12 @@
   "settings.general.mobileSyncShowQR": "显示二维码",
   "settings.general.mobileSyncQRTitle": "扫码配对手机",
   "settings.general.mobileSyncQRHint": "在同一局域网下，打开 iPhone 上的 Cove 并点击扫码配对。",
-  "settings.general.mobileSyncClose": "完成"
+  "settings.general.mobileSyncClose": "完成",
+  "settings.general.mobileSyncVia": "配对方式",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "局域网",
+  "settings.general.mobileSyncTailscaleMissing": "未检测到 Tailscale，手机需与电脑连接同一 Wi-Fi。",
+  "settings.general.mobileSyncDetect": "重新检测",
+  "settings.general.mobileSyncServeTip": "提示：在本机运行 \"tailscale serve --bg {port}\" 即可切换为 HTTPS。",
+  "settings.general.mobileSyncQRHintTailscale": "在手机上用同一账号打开 Tailscale，再用 Cove 扫描此二维码，任何网络下都能连接。"
 }

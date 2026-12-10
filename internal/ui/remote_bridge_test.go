@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -314,5 +315,132 @@ func TestMobileSyncTogglePersistenceAndQRModal(t *testing.T) {
 	}
 	if saved.MobileSyncOn() {
 		t.Fatalf("expected persisted MobileSyncOn()=false after toggling off")
+	}
+}
+
+func TestMobileSyncAdvertisesTailscaleURLAndLANSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	prefsPath := filepath.Join(tmp, "preferences.json")
+	devicesPath := filepath.Join(tmp, "remote-devices.json")
+
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = prefsPath
+	defer app.Close()
+	// Synthetic detector: headless tests must never exec the real tailscale CLI.
+	app.tailscaleDetect = func(port string) remote.TailscaleStatus {
+		return remote.TailscaleStatus{Available: true, DNSName: "devbox.example-tailnet.ts.net", IPv4: "100.101.102.103"}
+	}
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", devicesPath); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	app.refreshTailscaleStatus()
+
+	_, port, _ := strings.Cut(app.RemoteLANURL()[len("http://"):], ":")
+	wantTS := "http://100.101.102.103:" + port
+	if got := app.RemoteTailscaleURL(); got != wantTS {
+		t.Fatalf("RemoteTailscaleURL=%q want %q", got, wantTS)
+	}
+	if got := app.RemotePairingURL(); got != wantTS {
+		t.Fatalf("expected pairing URL to prefer Tailscale, got %q", got)
+	}
+	if uri := app.RemotePairingURI(); !strings.Contains(uri, url.QueryEscape(wantTS)) || !strings.Contains(uri, app.RemotePairingCode()) {
+		t.Fatalf("pairing URI should embed Tailscale URL and code, got %q", uri)
+	}
+	snap := (&desktopRemoteAdapter{app: app}).Snapshot()
+	if snap.Host.TailscaleHost != "100.101.102.103:"+port {
+		t.Fatalf("snapshot TailscaleHost=%q", snap.Host.TailscaleHost)
+	}
+
+	app.OpenSettings()
+	tester.Frame()
+	if !tester.HasExactText(wantTS) {
+		t.Fatalf("expected Settings to show Tailscale URL %q", wantTS)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-tailscale-light.png"), tester.Image())
+	}
+
+	codeBefore := app.RemotePairingCode()
+	if err := tester.Click("LAN"); err != nil {
+		t.Fatalf("click LAN segment: %v", err)
+	}
+	tester.Frame()
+	if app.MobileSyncNetwork != mobileSyncNetworkLAN {
+		t.Fatalf("expected MobileSyncNetwork=lan, got %q", app.MobileSyncNetwork)
+	}
+	if got := app.RemotePairingURL(); got != app.RemoteLANURL() {
+		t.Fatalf("expected LAN pairing URL after switching, got %q", got)
+	}
+	if app.RemotePairingCode() != codeBefore || !strings.Contains(app.RemotePairingURI(), url.QueryEscape(app.RemoteLANURL())) {
+		t.Fatalf("switching network must keep the code and swap the URI host, got %q", app.RemotePairingURI())
+	}
+	app.persistWG.Wait()
+	saved, err := config.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("load saved prefs: %v", err)
+	}
+	if saved.MobileSyncNetwork != mobileSyncNetworkLAN {
+		t.Fatalf("expected persisted mobile_sync_network=lan, got %q", saved.MobileSyncNetwork)
+	}
+
+	// A re-detection must not override the user's explicit LAN choice.
+	app.refreshTailscaleStatus()
+	if got := app.RemotePairingURL(); got != app.RemoteLANURL() {
+		t.Fatalf("re-detect overrode LAN choice: %q", got)
+	}
+
+	if err := tester.Click("Tailscale"); err != nil {
+		t.Fatalf("click Tailscale segment: %v", err)
+	}
+	tester.Frame()
+	if got := app.RemotePairingURL(); got != wantTS {
+		t.Fatalf("expected Tailscale URL after switching back, got %q", got)
+	}
+
+	if err := tester.Click("Show QR"); err != nil {
+		t.Fatalf("open QR modal: %v", err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	if !tester.HasText(app.t("settings.general.mobileSyncQRHintTailscale")) {
+		t.Fatalf("expected Tailscale-specific QR hint in modal")
+	}
+	app.ThemeMode = 2
+	app.Sync()
+	tester.Frame()
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "mobile-qr-modal-tailscale-dark.png"), tester.Image())
+	}
+}
+
+func TestMobileSyncWithoutTailscaleShowsHintAndUsesLAN(t *testing.T) {
+	tmp := t.TempDir()
+	app, tester := newHeadlessApp(false, "en")
+	app.PrefsPath = filepath.Join(tmp, "preferences.json")
+	defer app.Close()
+	detectCalls := 0
+	app.tailscaleDetect = func(port string) remote.TailscaleStatus {
+		detectCalls++
+		return remote.TailscaleStatus{}
+	}
+
+	if err := app.setMobileSyncEnabledAt(true, "127.0.0.1:0", filepath.Join(tmp, "remote-devices.json")); err != nil {
+		t.Fatalf("enable mobile sync: %v", err)
+	}
+	app.refreshTailscaleStatus()
+	if app.RemoteTailscaleURL() != "" || app.RemotePairingURL() != app.RemoteLANURL() {
+		t.Fatalf("expected LAN-only pairing without Tailscale, ts=%q pair=%q", app.RemoteTailscaleURL(), app.RemotePairingURL())
+	}
+
+	app.OpenSettings()
+	tester.Frame()
+	if !tester.HasText(app.t("settings.general.mobileSyncTailscaleMissing")) {
+		t.Fatalf("expected Tailscale-missing hint in Settings")
+	}
+	if tester.HasExactText("LAN") {
+		t.Fatalf("network switch should be hidden when Tailscale is unavailable")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "settings-mobile-sync-no-tailscale-light.png"), tester.Image())
 	}
 }

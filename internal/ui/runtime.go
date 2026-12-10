@@ -19,6 +19,7 @@ import (
 	"cove/internal/git"
 	"cove/internal/i18n"
 	"cove/internal/process"
+	"cove/internal/remote"
 
 	"github.com/egoist/mygo"
 )
@@ -33,6 +34,9 @@ func (a *App) EnableLiveRuntime() {
 		a.Runner = agent.NewExecRunner()
 	}
 	a.RefreshCLIStatus()
+	if a.tailscaleDetect == nil {
+		a.tailscaleDetect = remote.DetectTailscaleSystem
+	}
 	if a.HookServer == nil {
 		if hs, err := agent.StartHookServer(a.HookPort, a.handleHookEvent); err == nil {
 			a.HookServer = hs

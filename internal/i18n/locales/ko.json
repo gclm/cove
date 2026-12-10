@@ -666,7 +666,14 @@
   "settings.general.mobileSyncNewCode": "새 코드",
   "settings.general.mobileSyncCopy": "주소 복사",
   "settings.general.mobileSyncShowQR": "QR 보기",
-  "settings.general.mobileSyncQRTitle": "LAN으로 iPhone 페어링",
+  "settings.general.mobileSyncQRTitle": "휴대폰 페어링",
   "settings.general.mobileSyncQRHint": "같은 Wi-Fi에서 iPhone의 Cove 앱을 열고 이 QR 코드를 스캔하세요.",
-  "settings.general.mobileSyncClose": "완료"
+  "settings.general.mobileSyncClose": "완료",
+  "settings.general.mobileSyncVia": "페어링 방식",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "LAN",
+  "settings.general.mobileSyncTailscaleMissing": "Tailscale을 찾을 수 없습니다. 휴대폰을 같은 Wi-Fi에 연결하세요.",
+  "settings.general.mobileSyncDetect": "다시 감지",
+  "settings.general.mobileSyncServeTip": "팁: 이 컴퓨터에서 \"tailscale serve --bg {port}\"를 실행하면 HTTPS로 전환됩니다.",
+  "settings.general.mobileSyncQRHintTailscale": "휴대폰에서 같은 계정으로 Tailscale을 켠 뒤 Cove에서 이 QR 코드를 스캔하세요. 어떤 네트워크에서도 연결됩니다."
 }

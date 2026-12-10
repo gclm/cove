@@ -666,7 +666,14 @@
   "settings.general.mobileSyncNewCode": "コード再発行",
   "settings.general.mobileSyncCopy": "URL をコピー",
   "settings.general.mobileSyncShowQR": "QR を表示",
-  "settings.general.mobileSyncQRTitle": "LAN 経由で iPhone をペアリング",
+  "settings.general.mobileSyncQRTitle": "スマートフォンとペアリング",
   "settings.general.mobileSyncQRHint": "同じ Wi-Fi 上で iPhone の Cove を開き、この QR コードをスキャンしてください。",
-  "settings.general.mobileSyncClose": "完了"
+  "settings.general.mobileSyncClose": "完了",
+  "settings.general.mobileSyncVia": "ペアリング方法",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "LAN",
+  "settings.general.mobileSyncTailscaleMissing": "Tailscale が見つかりません。スマートフォンを同じ Wi-Fi に接続してください。",
+  "settings.general.mobileSyncDetect": "再検出",
+  "settings.general.mobileSyncServeTip": "ヒント: このコンピューターで \"tailscale serve --bg {port}\" を実行すると HTTPS に切り替わります。",
+  "settings.general.mobileSyncQRHintTailscale": "スマートフォンで同じアカウントの Tailscale をオンにし、Cove でこの QR コードをスキャンしてください。どのネットワークからでも接続できます。"
 }

@@ -24,18 +24,23 @@ import (
 // remoteSyncState holds the embedded LAN HTTP + SSE server so mobile clients
 // share live in-process state and real-time streaming updates with Desktop Cove.
 type remoteSyncState struct {
-	mu          sync.RWMutex
-	bus         *core.EventBus
-	auth        *remote.AuthStore
-	server      *http.Server
-	listener    net.Listener
-	listenAddr  string
-	lanURL      string
-	pairingCode string
-	pairingURI  string
-	qrSVGURI    string
-	qrSVG       *ui.SVG
-	errMsg      string
+	mu         sync.RWMutex
+	bus        *core.EventBus
+	auth       *remote.AuthStore
+	server     *http.Server
+	listener   net.Listener
+	listenAddr string
+	lanURL     string
+	// tailscaleURL is the detected tailnet base URL ("" when Tailscale is
+	// unavailable); pairingURL is whichever of lanURL / tailscaleURL the
+	// pairing QR currently advertises.
+	tailscaleURL string
+	pairingURL   string
+	pairingCode  string
+	pairingURI   string
+	qrSVGURI     string
+	qrSVG        *ui.SVG
+	errMsg       string
 
 	lastDeltaMu sync.Mutex
 	lastDeltaAt map[string]time.Time
@@ -75,7 +80,6 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	advHost := remote.DetectLANAddress(actualAddr)
 	lanURL := remote.AdvertisedBaseURL(advHost)
 	pairCode := auth.CreatePairingCode(10 * time.Minute)
-	pairURI := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(lanURL), url.QueryEscape(pairCode))
 
 	bus := a.ensureRemoteBus()
 	_ = bus
@@ -91,12 +95,10 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	a.remote.listener = ln
 	a.remote.listenAddr = actualAddr
 	a.remote.lanURL = lanURL
-	a.remote.pairingCode = pairCode
-	a.remote.pairingURI = pairURI
-	a.remote.qrSVGURI = ""
-	a.remote.qrSVG = nil
+	a.remote.tailscaleURL = ""
 	a.remote.errMsg = ""
 	a.remote.mu.Unlock()
+	a.setRemotePairing(pairCode)
 
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -104,6 +106,9 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 		}
 	}()
 
+	if a.tailscaleDetect != nil {
+		go a.refreshTailscaleStatus()
+	}
 	a.markSettings()
 	return nil
 }
@@ -262,24 +267,137 @@ func (a *App) RemotePairedDeviceCount() int {
 
 // RegenerateRemotePairingCode mints a fresh 10-minute one-time pairing code.
 func (a *App) RegenerateRemotePairingCode() string {
-	a.remote.mu.Lock()
+	a.remote.mu.RLock()
 	auth := a.remote.auth
-	lanURL := a.remote.lanURL
-	a.remote.mu.Unlock()
+	a.remote.mu.RUnlock()
 	if auth == nil {
 		return ""
 	}
 	code := auth.CreatePairingCode(10 * time.Minute)
-	uri := fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(lanURL), url.QueryEscape(code))
+	a.setRemotePairing(code)
+	a.markSettings()
+	a.markOverlays()
+	// Networks change (Tailscale toggled, Wi-Fi switched); re-probe so the
+	// fresh code is paired with a reachable host.
+	a.refreshTailscaleAsync()
+	return code
+}
+
+// mobileSyncNetworkLAN pins pairing to the Wi-Fi address even when Tailscale
+// is available (for phones that do not run Tailscale).
+const mobileSyncNetworkLAN = "lan"
+
+func normalizeMobileSyncNetwork(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), mobileSyncNetworkLAN) {
+		return mobileSyncNetworkLAN
+	}
+	return ""
+}
+
+// setRemotePairing rebuilds the advertised base URL and `cove://pair` URI for
+// code from the current LAN/Tailscale URLs and the user's network choice, and
+// invalidates the cached QR code. Must run on the UI thread because it reads
+// MobileSyncNetwork.
+func (a *App) setRemotePairing(code string) {
 	a.remote.mu.Lock()
+	base := a.remote.lanURL
+	if a.remote.tailscaleURL != "" && a.MobileSyncNetwork != mobileSyncNetworkLAN {
+		base = a.remote.tailscaleURL
+	}
+	a.remote.pairingURL = base
 	a.remote.pairingCode = code
-	a.remote.pairingURI = uri
+	a.remote.pairingURI = fmt.Sprintf("cove://pair?host=%s&code=%s", url.QueryEscape(base), url.QueryEscape(code))
 	a.remote.qrSVGURI = ""
 	a.remote.qrSVG = nil
 	a.remote.mu.Unlock()
+}
+
+// refreshTailscaleStatus probes Tailscale synchronously (blocking on the CLI)
+// and applies the result on the UI thread. Never call it from the UI thread
+// in live mode; use refreshTailscaleAsync instead.
+func (a *App) refreshTailscaleStatus() {
+	detect := a.tailscaleDetect
+	if detect == nil {
+		return
+	}
+	a.remote.mu.RLock()
+	running := a.remote.server != nil
+	listenAddr := a.remote.listenAddr
+	a.remote.mu.RUnlock()
+	if !running {
+		return
+	}
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return
+	}
+	tsURL := detect(port).BaseURL(port)
+	a.runOnUI(func() {
+		a.remote.mu.Lock()
+		// The server may have been stopped/restarted on another port while
+		// the CLI probe was running; drop stale results.
+		stale := a.remote.server == nil || a.remote.listenAddr != listenAddr
+		changed := !stale && a.remote.tailscaleURL != tsURL
+		if changed {
+			a.remote.tailscaleURL = tsURL
+		}
+		code := a.remote.pairingCode
+		a.remote.mu.Unlock()
+		if !changed {
+			return
+		}
+		a.setRemotePairing(code)
+		a.markSettings()
+		a.markOverlays()
+	})
+}
+
+// refreshTailscaleAsync re-probes Tailscale on a background goroutine.
+func (a *App) refreshTailscaleAsync() {
+	if a.tailscaleDetect == nil || !a.RemoteRunning() {
+		return
+	}
+	go a.refreshTailscaleStatus()
+}
+
+// SetMobileSyncNetwork switches the pairing QR between Tailscale ("") and
+// LAN ("lan") without rotating the pairing code, and persists the choice.
+func (a *App) SetMobileSyncNetwork(network string) {
+	network = normalizeMobileSyncNetwork(network)
+	if a.MobileSyncNetwork == network {
+		return
+	}
+	a.MobileSyncNetwork = network
+	a.setRemotePairing(a.RemotePairingCode())
+	a.savePreferences()
 	a.markSettings()
 	a.markOverlays()
-	return code
+}
+
+// remoteListenPort returns the embedded server's TCP port (e.g. "8420").
+func (a *App) remoteListenPort() string {
+	a.remote.mu.RLock()
+	addr := a.remote.listenAddr
+	a.remote.mu.RUnlock()
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "8420"
+	}
+	return port
+}
+
+// RemoteTailscaleURL returns the detected tailnet base URL, or "".
+func (a *App) RemoteTailscaleURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.tailscaleURL
+}
+
+// RemotePairingURL returns the base URL currently embedded in the pairing QR.
+func (a *App) RemotePairingURL() string {
+	a.remote.mu.RLock()
+	defer a.remote.mu.RUnlock()
+	return a.remote.pairingURL
 }
 
 // publishRemoteEvent broadcasts an immediate real-time SSE update to all paired phones.
@@ -380,11 +498,14 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 		hostName = remote.DefaultHostname()
 	}
 
-	lanURL := a.RemoteLANURL()
+	advertised := a.RemoteTailscaleURL()
+	if advertised == "" {
+		advertised = a.RemoteLANURL()
+	}
 	hostInfo := core.HostInfo{
 		ID:            "host-" + strings.ToLower(strings.ReplaceAll(hostName, " ", "-")),
 		Name:          hostName,
-		TailscaleHost: strings.TrimPrefix(strings.TrimPrefix(lanURL, "http://"), "https://"),
+		TailscaleHost: strings.TrimPrefix(strings.TrimPrefix(advertised, "http://"), "https://"),
 		Version:       a.currentAppVersion(),
 		Online:        true,
 	}

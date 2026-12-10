@@ -40,6 +40,7 @@ func RunServeCLI(args []string, version string) error {
 	apnsBundleID := fs.String("apns-bundle-id", "dev.cove.mobile", "iOS App Bundle Identifier")
 	apnsSandbox := fs.Bool("apns-sandbox", true, "Use APNs sandbox endpoint (true for Xcode debug builds)")
 	printLaunchd := fs.Bool("print-launchd", false, "Print a ready-to-use macOS launchd plist and exit")
+	noTailscale := fs.Bool("no-tailscale", false, "Do not auto-advertise the Tailscale address in the pairing QR (LAN only)")
 	var repos multiFlag
 	fs.Var(&repos, "repo", "Register a local Git repository path (repeatable)")
 
@@ -64,10 +65,13 @@ func RunServeCLI(args []string, version string) error {
 		return fmt.Errorf("resolve devices path: %w", err)
 	}
 
-	advHost := strings.TrimSpace(*publicHost)
-	if advHost == "" {
-		advHost = DetectLANAddress(*addr)
+	_, listenPort, _ := net.SplitHostPort(*addr)
+	lanHost := DetectLANAddress(*addr)
+	var tsStatus TailscaleStatus
+	if strings.TrimSpace(*publicHost) == "" && !*noTailscale {
+		tsStatus = DetectTailscaleSystem(listenPort)
 	}
+	advHost, viaTailscale := resolveServeAdvertisedHost(*publicHost, lanHost, tsStatus, *noTailscale, listenPort)
 
 	auth, err := NewAuthStore(devicesPath)
 	if err != nil {
@@ -121,7 +125,13 @@ func RunServeCLI(args []string, version string) error {
 	} else {
 		fmt.Printf("APNs Direct Push: disabled (set --apns-key, --apns-key-id, --apns-team-id to enable)\n")
 	}
-	fmt.Printf("\nLAN address for iPhone (same Wi-Fi):\n  %s\n", baseURL)
+	fmt.Printf("\nLAN address (same Wi-Fi):\n  %s\n", AdvertisedBaseURL(lanHost))
+	if tsURL := tsStatus.BaseURL(listenPort); tsURL != "" {
+		fmt.Printf("Tailscale address (any network):\n  %s\n", tsURL)
+	}
+	if viaTailscale {
+		fmt.Printf("Pairing QR advertises Tailscale (use --no-tailscale for LAN only).\n")
+	}
 	fmt.Printf("\nOne-time mobile pairing code (valid 10m): %s\n", pairCode)
 	fmt.Printf("Pairing URI: %s\n\n", pairURI)
 
@@ -237,4 +247,20 @@ func preferredLANIPv4() string {
 		}
 	}
 	return fallback
+}
+
+// resolveServeAdvertisedHost picks the host/URL embedded in `cove serve`'s
+// pairing URI: an explicit --public-host, then the detected Tailscale URL
+// (reachable from any network), then the LAN address. viaTailscale reports
+// whether the Tailscale URL was chosen.
+func resolveServeAdvertisedHost(publicHost, lanHost string, ts TailscaleStatus, noTailscale bool, port string) (string, bool) {
+	if h := strings.TrimSpace(publicHost); h != "" {
+		return h, false
+	}
+	if !noTailscale {
+		if u := ts.BaseURL(port); u != "" {
+			return u, true
+		}
+	}
+	return lanHost, false
 }

@@ -164,6 +164,9 @@ type Preferences struct {
 	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
 	SkippedVersion    string            `json:"skipped_version,omitempty"`
 	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
+	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
+	// "" auto-prefers Tailscale when detected, "lan" forces the Wi-Fi address.
+	MobileSyncNetwork string `json:"mobile_sync_network,omitempty"`
 }
 
 // MobileSyncOn reports whether embedded LAN mobile sync should auto-start (default true).

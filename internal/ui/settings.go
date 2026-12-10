@@ -265,7 +265,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	mobileDesc := a.t("settings.general.mobileSyncOffline")
 	if a.RemoteRunning() {
 		mobileDesc = a.tf("settings.general.mobileSyncDesc", map[string]any{
-			"url":     a.RemoteLANURL(),
+			"url":     a.RemotePairingURL(),
 			"code":    a.RemotePairingCode(),
 			"devices": fmt.Sprintf("%d", a.RemotePairedDeviceCount()),
 		})
@@ -279,7 +279,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
-	showMobile := matchesQuery(q, mobileTitle, mobileDesc, "mobile", "iphone", "lan", "sync", "pair", "手机", "同步", "局域网", "配对")
+	showMobile := matchesQuery(q, mobileTitle, mobileDesc, "mobile", "iphone", "lan", "sync", "pair", "tailscale", "remote", "手机", "同步", "局域网", "配对", "远程")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
 	if !showName && !showLang && !showEd && !showUpd && !showAutoUpd && !showMobile && !showOb {
 		return false
@@ -409,56 +409,60 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 					s.Padding(10, 12),
 					s.Margin(8, 0, 8, 0),
 				).Children(func() {
-					ui.Row().Style(
-						s.Width(s.Fill),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(12),
-					).Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
-							ui.Box().Style(
-								s.Width(7),
-								s.Height(7),
-								s.Radius(components.RadiusPill),
-								s.Background(pal.Success),
-								s.NoShrink(true),
-							)
-							ui.Text(a.RemoteLANURL()).Style(
-								s.Font(pal.EffectiveMonoFont()),
-								s.FontSize(11),
-								s.TextColor(pal.TextSecondary),
-								s.SingleLine(true),
-							)
-							ui.Box().Style(
-								s.Padding(2, 7),
-								s.Radius(components.RadiusPill),
-								s.Background(pal.Surface),
-								s.BorderWidth(1),
-								s.BorderColor(pal.BorderSubtle),
-								s.NoShrink(true),
-							).Children(func() {
-								ui.Text(a.RemotePairingCode()).Style(
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(12),
+						).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+								ui.Box().Style(
+									s.Width(7),
+									s.Height(7),
+									s.Radius(components.RadiusPill),
+									s.Background(pal.Success),
+									s.NoShrink(true),
+								)
+								ui.Text(a.RemotePairingURL()).Style(
 									s.Font(pal.EffectiveMonoFont()),
 									s.FontSize(11),
-									s.FontWeight(components.WeightMedium),
-									s.TextColor(pal.Text),
+									s.TextColor(pal.TextSecondary),
 									s.SingleLine(true),
 								)
+								ui.Box().Style(
+									s.Padding(2, 7),
+									s.Radius(components.RadiusPill),
+									s.Background(pal.Surface),
+									s.BorderWidth(1),
+									s.BorderColor(pal.BorderSubtle),
+									s.NoShrink(true),
+								).Children(func() {
+									ui.Text(a.RemotePairingCode()).Style(
+										s.Font(pal.EffectiveMonoFont()),
+										s.FontSize(11),
+										s.FontWeight(components.WeightMedium),
+										s.TextColor(pal.Text),
+										s.SingleLine(true),
+									)
+								})
+							})
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+								components.SecondaryButton(pal, a.t("settings.general.mobileSyncShowQR"), icons.qrCode).Key("set-mobile-qr").OnClick(func() {
+									a.MobileQRModalOpen = true
+									a.markOverlays()
+									a.refreshTailscaleAsync()
+								})
+								components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("set-mobile-copy").OnClick(func() {
+									c.WriteClipboard(a.RemotePairingURL())
+									c.Toast(a.RemotePairingURL())
+								})
+								components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-newcode").OnClick(func() {
+									a.RegenerateRemotePairingCode()
+								})
 							})
 						})
-						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-							components.SecondaryButton(pal, a.t("settings.general.mobileSyncShowQR"), icons.qrCode).Key("set-mobile-qr").OnClick(func() {
-								a.MobileQRModalOpen = true
-								a.markOverlays()
-							})
-							components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("set-mobile-copy").OnClick(func() {
-								c.WriteClipboard(a.RemoteLANURL())
-								c.Toast(a.RemoteLANURL())
-							})
-							components.SecondaryButton(pal, a.t("settings.general.mobileSyncNewCode"), icons.refresh).Key("set-mobile-newcode").OnClick(func() {
-								a.RegenerateRemotePairingCode()
-							})
-						})
+						a.renderMobileSyncNetworkRow(pal, "set-mobile-net")
 					})
 				})
 			} else if a.MobileSyncEnabled && a.RemoteError() != "" {
@@ -1420,4 +1424,49 @@ func (a *App) renderSettingsNotifications(pal components.Palette, q string) bool
 		}
 	})
 	return true
+}
+
+// renderMobileSyncNetworkRow shows the Tailscale / LAN pairing switch when a
+// tailnet address was detected, or a hint with a re-detect action otherwise.
+// keyPrefix scopes widget keys because Settings and the QR modal render this
+// row at the same time.
+func (a *App) renderMobileSyncNetworkRow(pal components.Palette, keyPrefix string) {
+	tsURL := a.RemoteTailscaleURL()
+	if tsURL == "" {
+		ui.Row().Key(keyPrefix+"-missing").Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			ui.Text(a.t("settings.general.mobileSyncTailscaleMissing")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Grow(1), s.MinWidth(0))
+			components.GhostButton(pal, a.t("settings.general.mobileSyncDetect"), icons.refresh, pal.TextSecondary, false).Key(keyPrefix + "-detect").OnClick(func() {
+				a.refreshTailscaleAsync()
+			})
+		})
+		return
+	}
+
+	ui.Column().Key(keyPrefix).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			ui.Text(a.t("settings.general.mobileSyncVia")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+			idx := 0
+			if a.MobileSyncNetwork == mobileSyncNetworkLAN {
+				idx = 1
+			}
+			netSeg := ui.NewSignal(idx)
+			ui.Watch(netSeg.Get, func(next, _ int) {
+				if next == 1 {
+					a.SetMobileSyncNetwork(mobileSyncNetworkLAN)
+				} else {
+					a.SetMobileSyncNetwork("")
+				}
+			})
+			components.Segmented(pal, netSeg, false,
+				a.t("settings.general.mobileSyncViaTailscale"),
+				a.t("settings.general.mobileSyncViaLAN"),
+			)
+		})
+		// Plain-HTTP tailnet URLs work, but HTTPS via `tailscale serve` avoids
+		// iOS ATS edge cases, so nudge users toward it until it is detected.
+		if a.MobileSyncNetwork != mobileSyncNetworkLAN && strings.HasPrefix(tsURL, "http://") {
+			ui.Text(a.tf("settings.general.mobileSyncServeTip", map[string]any{"port": a.remoteListenPort()})).
+				Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+		}
+	})
 }

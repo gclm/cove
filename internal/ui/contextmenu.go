@@ -240,7 +240,11 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 			a.sig.overlayRev.Get()
 			a.sig.settingsRev.Get()
 
-			ui.Text(a.t("settings.general.mobileSyncQRHint")).
+			hintKey := "settings.general.mobileSyncQRHint"
+			if ts := a.RemoteTailscaleURL(); ts != "" && a.RemotePairingURL() == ts {
+				hintKey = "settings.general.mobileSyncQRHintTailscale"
+			}
+			ui.Text(a.t(hintKey)).
 				Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
 
 			// Render the QR code on an explicit pure-white matte card so iOS camera
@@ -262,7 +266,7 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 			components.Inset(pal).Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(a.RemoteLANURL()).Style(
+						ui.Text(a.RemotePairingURL()).Style(
 							s.Font(pal.EffectiveMonoFont()),
 							s.FontSize(11),
 							s.TextColor(pal.TextSecondary),
@@ -276,6 +280,7 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 							s.SingleLine(true),
 						)
 					})
+					a.renderMobileSyncNetworkRow(pal, "mobile-qr-net")
 				})
 			})
 
@@ -285,8 +290,8 @@ func (a *App) renderMobileQRModal(pal components.Palette) {
 						a.RegenerateRemotePairingCode()
 					})
 					components.SecondaryButton(pal, a.t("settings.general.mobileSyncCopy"), icons.copyIcon).Key("mobile-qr-copy").OnClick(func() {
-						c.WriteClipboard(a.RemoteLANURL())
-						c.Toast(a.RemoteLANURL())
+						c.WriteClipboard(a.RemotePairingURL())
+						c.Toast(a.RemotePairingURL())
 					})
 				})
 				components.PrimaryButton(pal, a.t("settings.general.mobileSyncClose"), nil).Key("mobile-qr-close").OnClick(func() {
