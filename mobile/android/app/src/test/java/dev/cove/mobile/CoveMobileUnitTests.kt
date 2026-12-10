@@ -520,4 +520,43 @@ class CoveMobileUnitTests {
             server.shutdown()
         }
     }
+
+    @Test
+    fun appUpdaterPaginatesPastDesktopOnlyReleases() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().trimEnd('/')
+            // Page 1: full page of desktop-only releases (no .apk assets).
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {"tag_name": "v0.15.0", "prerelease": false, "assets": [{"name": "Cove-v0.15.0-macos-arm64.zip", "size": 10, "browser_download_url": "$base/m15.zip"}]},
+                      {"tag_name": "v0.14.0", "prerelease": false, "assets": [{"name": "Cove-v0.14.0-macos-arm64.zip", "size": 10, "browser_download_url": "$base/m14.zip"}]}
+                    ]
+                    """.trimIndent()
+                )
+            )
+            // Page 2: standalone Android release discovered past the desktop releases.
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {"tag_name": "android-v0.2.0", "prerelease": false, "assets": [{"name": "Cove-android-v0.2.0-android.apk", "size": 42, "browser_download_url": "$base/a020.apk"}]}
+                    ]
+                    """.trimIndent()
+                )
+            )
+
+            val updater = CoveAppUpdater(repoSlug = "synthetic/cove", apiBaseUrl = base, perPage = 2, maxPages = 3)
+            val found = updater.checkForUpdate("0.1.0")
+            assertNotNull(found)
+            assertEquals("android-v0.2.0", found!!.tag)
+            assertEquals("0.2.0", found.version)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

@@ -10,24 +10,6 @@ on:
         description: "Release version tag (e.g. v0.2.0)"
         required: true
         type: string
-      include_android:
-        description: "Package Android APK (auto = only when mobile/android changed)"
-        required: false
-        default: auto
-        type: choice
-        options:
-          - auto
-          - always
-          - never
-      include_ios:
-        description: "Package iOS IPA / TestFlight (auto = only when mobile/ios changed)"
-        required: false
-        default: auto
-        type: choice
-        options:
-          - auto
-          - always
-          - never
 
 permissions:
   contents: write
@@ -46,19 +28,17 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
-      build_android: ${{ steps.meta.outputs.build_android }}
-      build_ios: ${{ steps.meta.outputs.build_ios }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Resolve release metadata & changed mobile targets
+      - name: Resolve release metadata
         id: meta
         shell: bash
         run: |
           set -euo pipefail
+          # Mobile apps (iOS & Android) are intentionally decoupled from desktop
+          # v*.*.* releases and ship exclusively via .github/workflows/release-mobile.yml.
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           if [[ "${TAG}" == *-* ]]; then
@@ -66,44 +46,6 @@ jobs:
           else
             echo "prerelease=false" >> "${GITHUB_OUTPUT}"
           fi
-
-          # Find the most recent prior v*.*.* tag (excluding the current tag) to detect mobile/ changes.
-          PREV_TAG="$(git tag -l 'v*.*.*' --sort=-v:refname | grep -Fxv "${TAG}" | head -n 1 || true)"
-
-          should_build_mobile() {
-            local mode="$1"
-            local dir="$2"
-            if [[ "${mode}" == "always" ]]; then
-              echo "true"
-              return
-            fi
-            if [[ "${mode}" == "never" ]]; then
-              echo "false"
-              return
-            fi
-            if [[ ! -d "${dir}" ]]; then
-              echo "false"
-              return
-            fi
-            if [[ -z "${PREV_TAG}" ]]; then
-              echo "true"
-              return
-            fi
-            if ! git diff --quiet "${PREV_TAG}..HEAD" -- "${dir}"; then
-              echo "true"
-            else
-              echo "false"
-            fi
-          }
-
-          ANDROID_MODE="${{ github.event_name == 'workflow_dispatch' && inputs.include_android || 'auto' }}"
-          IOS_MODE="${{ github.event_name == 'workflow_dispatch' && inputs.include_ios || 'auto' }}"
-
-          BUILD_ANDROID="$(should_build_mobile "${ANDROID_MODE}" "mobile/android")"
-          BUILD_IOS="$(should_build_mobile "${IOS_MODE}" "mobile/ios")"
-          echo "Previous tag: ${PREV_TAG:-<none>} | build_android=${BUILD_ANDROID} | build_ios=${BUILD_IOS}"
-          echo "build_android=${BUILD_ANDROID}" >> "${GITHUB_OUTPUT}"
-          echo "build_ios=${BUILD_IOS}" >> "${GITHUB_OUTPUT}"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -306,80 +248,6 @@ jobs:
             dist/*.msi
           if-no-files-found: error
 
-  build-android:
-    name: Package Android APK
-    needs: verify
-    if: needs.verify.outputs.build_android == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: gradle
-          cache-dependency-path: mobile/android/**/*.gradle*
-
-      - name: Ensure Android SDK 36
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "${SDKMANAGER}" --licenses >/dev/null || true
-          "${SDKMANAGER}" "platforms;android-36" "build-tools;36.0.0"
-
-      - name: Test and build Android release APK
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        shell: bash
-        run: |
-          chmod +x scripts/package-android.sh
-          ./scripts/package-android.sh "${{ needs.verify.outputs.tag }}" dist
-
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: cove-android
-          path: dist/*.apk
-          if-no-files-found: error
-
-  build-ios:
-    name: Package iOS IPA / TestFlight
-    needs: verify
-    if: needs.verify.outputs.build_ios == 'true'
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Test, archive, and package iOS app
-        env:
-          IOS_CERTIFICATE_P12: ${{ secrets.IOS_CERTIFICATE_P12 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
-          UPLOAD_TESTFLIGHT: "true"
-        shell: bash
-        run: |
-          chmod +x scripts/package-ios.sh
-          ./scripts/package-ios.sh "${{ needs.verify.outputs.tag }}" dist
-
-      - name: Upload iOS IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: cove-ios
-          path: dist/*.ipa
-          if-no-files-found: error
-
   publish:
     name: Publish GitHub Release
     needs:
@@ -387,16 +255,6 @@ jobs:
       - build-macos
       - build-linux
       - build-windows
-      - build-android
-      - build-ios
-    if: >-
-      always() &&
-      needs.verify.result == 'success' &&
-      needs.build-macos.result == 'success' &&
-      needs.build-linux.result == 'success' &&
-      needs.build-windows.result == 'success' &&
-      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
-      (needs.build-ios.result == 'success' || needs.build-ios.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - name: Download all release artifacts

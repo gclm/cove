@@ -108,9 +108,9 @@ object CoveSemVer {
 
 /**
  * GitHub Releases updater for Cove Android.
- * Queries `/releases?per_page=20` (not `/releases/latest`) so both bundled desktop
- * releases (`v*.*.*`) and standalone non-latest mobile releases (`mobile-v*.*.*` /
- * `android-v*.*.*`) containing an Android `.apk` are discovered accurately.
+ * Queries `/releases?per_page=100` (not `/releases/latest`) and paginates past
+ * desktop-only (`v*.*.*`) releases so standalone Android releases (`android-v*.*.*` /
+ * `mobile-v*.*.*`) remain discoverable even when desktop ships frequently.
  */
 class CoveAppUpdater(
     private val repoSlug: String = "murongg/cove",
@@ -120,51 +120,62 @@ class CoveAppUpdater(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
-        .build()
+        .build(),
+    private val perPage: Int = 100,
+    private val maxPages: Int = 5
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun checkForUpdate(currentVersion: String): AppReleaseInfo? = withContext(Dispatchers.IO) {
-        val url = "${apiBaseUrl.trimEnd('/')}/repos/$repoSlug/releases?per_page=20"
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "CoveAndroid/$currentVersion")
-            .get()
-            .build()
-
-        val body = httpClient.newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (resp.code !in 200..299) {
-                throw IllegalStateException("GitHub API HTTP ${resp.code}")
-            }
-            text
-        }
-
-        val releases = json.decodeFromString<List<GhReleaseDTO>>(body)
         var best: Pair<CoveSemVer.Parsed, AppReleaseInfo>? = null
+        var sawStableApkRelease = false
 
-        for (rel in releases) {
-            if (rel.draft || rel.prerelease) continue
-            val apkAsset = rel.assets.firstOrNull {
-                it.name.endsWith("-android.apk", ignoreCase = true) || it.name.endsWith(".apk", ignoreCase = true)
-            } ?: continue
-            val parsedVer = CoveSemVer.parse(rel.tagName) ?: continue
-            if (!CoveSemVer.isNewer(rel.tagName, currentVersion)) continue
+        for (page in 1..maxPages) {
+            val url = "${apiBaseUrl.trimEnd('/')}/repos/$repoSlug/releases?per_page=$perPage&page=$page"
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "CoveAndroid/$currentVersion")
+                .get()
+                .build()
 
-            val checksumAsset = rel.assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
-            val info = AppReleaseInfo(
-                tag = rel.tagName,
-                version = CoveSemVer.normalize(rel.tagName),
-                assetName = apkAsset.name,
-                apkDownloadUrl = apkAsset.browserDownloadUrl,
-                apkSizeBytes = apkAsset.size,
-                checksumsUrl = checksumAsset?.browserDownloadUrl,
-                releaseNotes = rel.body.orEmpty().trim(),
-                htmlUrl = rel.htmlUrl
-            )
-            if (best == null || parsedVer > best.first) {
-                best = parsedVer to info
+            val body = httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (resp.code !in 200..299) {
+                    throw IllegalStateException("GitHub API HTTP ${resp.code}")
+                }
+                text
+            }
+
+            val releases = json.decodeFromString<List<GhReleaseDTO>>(body)
+            for (rel in releases) {
+                if (rel.draft || rel.prerelease) continue
+                val apkAsset = rel.assets.firstOrNull {
+                    it.name.endsWith("-android.apk", ignoreCase = true) || it.name.endsWith(".apk", ignoreCase = true)
+                } ?: continue
+                sawStableApkRelease = true
+                val parsedVer = CoveSemVer.parse(rel.tagName) ?: continue
+                if (!CoveSemVer.isNewer(rel.tagName, currentVersion)) continue
+
+                val checksumAsset = rel.assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
+                val info = AppReleaseInfo(
+                    tag = rel.tagName,
+                    version = CoveSemVer.normalize(rel.tagName),
+                    assetName = apkAsset.name,
+                    apkDownloadUrl = apkAsset.browserDownloadUrl,
+                    apkSizeBytes = apkAsset.size,
+                    checksumsUrl = checksumAsset?.browserDownloadUrl,
+                    releaseNotes = rel.body.orEmpty().trim(),
+                    htmlUrl = rel.htmlUrl
+                )
+                if (best == null || parsedVer > best.first) {
+                    best = parsedVer to info
+                }
+            }
+            // GitHub returns releases newest-first; once we've seen a stable APK
+            // release (or hit the last page), older pages won't hold a newer build.
+            if (sawStableApkRelease || releases.size < perPage) {
+                break
             }
         }
         best?.second

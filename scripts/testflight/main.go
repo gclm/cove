@@ -6,6 +6,9 @@
 // Usage (credentials come from the same secrets as scripts/package-ios.sh):
 //
 //	APPLE_API_KEY_P8=... APPLE_API_KEY_ID=... APPLE_API_ISSUER_ID=... \
+//	  go run ./scripts/testflight -next-build
+//
+//	APPLE_API_KEY_P8=... APPLE_API_KEY_ID=... APPLE_API_ISSUER_ID=... \
 //	  go run ./scripts/testflight -version 0.1.1 -build 101 \
 //	    -whats-new-file notes.txt [-groups "Public Beta,Friends"]
 package main
@@ -23,6 +26,7 @@ import (
 
 func main() {
 	bundleID := flag.String("bundle-id", "dev.cove.mobile", "App bundle identifier")
+	nextBuild := flag.Bool("next-build", false, "Print the next monotonic build number from App Store Connect and exit")
 	version := flag.String("version", "", "Marketing version (CFBundleShortVersionString)")
 	build := flag.String("build", "", "Build number (CFBundleVersion)")
 	groups := flag.String("groups", os.Getenv("TESTFLIGHT_GROUPS"), "Comma-separated external group names (default: all external groups)")
@@ -30,12 +34,27 @@ func main() {
 	timeout := flag.Duration("timeout", 45*time.Minute, "Max wait for build processing")
 	flag.Parse()
 
-	if *version == "" || *build == "" {
-		log.Fatal("-version and -build are required")
-	}
 	signer, err := NewTokenSigner(os.Getenv("APPLE_API_KEY_P8"), os.Getenv("APPLE_API_KEY_ID"), os.Getenv("APPLE_API_ISSUER_ID"))
 	if err != nil {
 		log.Fatal(err)
+	}
+	client := &Client{
+		BaseURL: "https://api.appstoreconnect.apple.com",
+		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		Signer:  signer,
+	}
+
+	if *nextBuild {
+		n, err := NextBuildNumber(context.Background(), client, *bundleID)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(n)
+		return
+	}
+
+	if *version == "" || *build == "" {
+		log.Fatal("-version and -build are required")
 	}
 	notes := ""
 	if *notesFile != "" {
@@ -52,11 +71,6 @@ func main() {
 		}
 	}
 
-	client := &Client{
-		BaseURL: "https://api.appstoreconnect.apple.com",
-		HTTP:    &http.Client{Timeout: 60 * time.Second},
-		Signer:  signer,
-	}
 	res, err := Distribute(context.Background(), client, Options{
 		BundleID: *bundleID,
 		Version:  *version,

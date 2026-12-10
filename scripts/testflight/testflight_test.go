@@ -277,3 +277,69 @@ func TestTokenSignerProducesVerifiableES256JWT(t *testing.T) {
 		t.Fatalf("expected error for invalid key")
 	}
 }
+
+func TestNextBuildNumberPaginatesAndComparesNumerically(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/apps":
+			io.WriteString(w, `{"data":[{"id":"APP1","attributes":{"bundleId":"dev.example.app"}}]}`)
+		case r.URL.Path == "/v1/builds" && r.URL.Query().Get("cursor") == "":
+			if r.URL.Query().Get("filter[app]") != "APP1" {
+				t.Errorf("expected app filter, got %q", r.URL.RawQuery)
+			}
+			// Include "99" > "102" lexicographically and a non-numeric value to
+			// verify numeric comparison and graceful skipping.
+			io.WriteString(w, `{"data":[`+
+				`{"id":"B1","attributes":{"version":"99"}},`+
+				`{"id":"B2","attributes":{"version":"not-a-number"}},`+
+				`{"id":"B3","attributes":{"version":"2"}}`+
+				`],"links":{"next":"`+srv.URL+`/v1/builds?cursor=page2"}}`)
+		case r.URL.Path == "/v1/builds" && r.URL.Query().Get("cursor") == "page2":
+			io.WriteString(w, `{"data":[`+
+				`{"id":"B4","attributes":{"version":"102"}},`+
+				`{"id":"B5","attributes":{"version":"101"}}`+
+				`],"links":{}}`)
+		default:
+			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := NextBuildNumber(context.Background(), newTestClient(t, srv), "dev.example.app")
+	if err != nil {
+		t.Fatalf("NextBuildNumber: %v", err)
+	}
+	if got != 103 {
+		t.Fatalf("NextBuildNumber = %d, want 103", got)
+	}
+}
+
+func TestNextBuildNumberStartsAtOneWhenNoBuildsExist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/apps":
+			io.WriteString(w, `{"data":[{"id":"APP1","attributes":{"bundleId":"dev.example.app"}}]}`)
+		case "/v1/builds":
+			io.WriteString(w, `{"data":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := NextBuildNumber(context.Background(), newTestClient(t, srv), "dev.example.app")
+	if err != nil {
+		t.Fatalf("NextBuildNumber: %v", err)
+	}
+	if got != 1 {
+		t.Fatalf("NextBuildNumber = %d, want 1", got)
+	}
+}

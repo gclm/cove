@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -95,6 +96,20 @@ func (e *APIError) Error() string {
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	u := strings.TrimRight(c.BaseURL, "/") + path
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		base, err := url.Parse(c.BaseURL)
+		if err != nil {
+			return err
+		}
+		target, err := url.Parse(path)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(base.Host, target.Host) {
+			return fmt.Errorf("refusing to follow pagination link to unexpected host %q", target.Host)
+		}
+		u = path
+	}
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
@@ -140,7 +155,49 @@ type resource struct {
 }
 
 type listResponse struct {
-	Data []resource `json:"data"`
+	Data  []resource `json:"data"`
+	Links struct {
+		Next string `json:"next"`
+	} `json:"links"`
+}
+
+// NextBuildNumber scans every uploaded build of bundleID in App Store Connect
+// and returns (highest numeric CFBundleVersion) + 1 (or 1 if none exist).
+// Numeric comparison across all pages avoids Apple's lexicographic string sort
+// ("99" > "102") and lets multiple TestFlight betas share one marketing version.
+func NextBuildNumber(ctx context.Context, c *Client, bundleID string) (int, error) {
+	appID, _, err := findApp(ctx, c, bundleID)
+	if err != nil {
+		return 0, err
+	}
+	path := "/v1/builds"
+	query := url.Values{
+		"filter[app]":    {appID},
+		"fields[builds]": {"version"},
+		"limit":          {"200"},
+	}
+	maxBuild := 0
+	for page := 0; page < 50; page++ {
+		var out listResponse
+		if err := c.do(ctx, http.MethodGet, path, query, nil, &out); err != nil {
+			return 0, fmt.Errorf("list builds: %w", err)
+		}
+		for _, r := range out.Data {
+			var a struct {
+				Version string `json:"version"`
+			}
+			_ = json.Unmarshal(r.Attributes, &a)
+			if n, err := strconv.Atoi(strings.TrimSpace(a.Version)); err == nil && n > maxBuild {
+				maxBuild = n
+			}
+		}
+		if out.Links.Next == "" {
+			break
+		}
+		path = out.Links.Next
+		query = nil
+	}
+	return maxBuild + 1, nil
 }
 
 // Options configures one TestFlight distribution run.

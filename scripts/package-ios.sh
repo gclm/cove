@@ -12,10 +12,14 @@ set -euo pipefail
 #      SideStore / AltStore / Sideloadly / TrollStore without blocking releases.
 #
 # Usage: ./scripts/package-ios.sh <tag> [out_dir]
-# Example: ./scripts/package-ios.sh v0.2.0 dist
+# Example: ./scripts/package-ios.sh ios-v0.2.0-beta.1 dist
 
 TAG="${1:-dev}"
 OUT_DIR="${2:-dist}"
+# Used only for App Store Connect API lookups (next build number); never passed
+# as PRODUCT_BUNDLE_IDENTIFIER to xcodebuild so the Live Activity extension keeps
+# its own bundle ID.
+BUNDLE_ID="${IOS_BUNDLE_ID:-dev.cove.mobile}"
 UPLOAD_TESTFLIGHT="${UPLOAD_TESTFLIGHT:-false}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,24 +30,52 @@ if [[ "${OUT_ABS}" != /* ]]; then
 fi
 mkdir -p "${OUT_ABS}"
 
-# Derive numeric MARKETING_VERSION (X.Y.Z) and monotonic CURRENT_PROJECT_VERSION
-# from vX.Y.Z / mobile-vX.Y.Z / ios-vX.Y.Z (stripping any prerelease suffix for Apple).
+HAS_SIGNED_CREDS=false
+if [[ -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_API_KEY_P8:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER_ID:-}" ]]; then
+  HAS_SIGNED_CREDS=true
+fi
+
+# Derive numeric MARKETING_VERSION (X.Y.Z) from ios-vX.Y.Z(-beta.N) / mobile-vX.Y.Z
+# (stripping any prerelease suffix so multiple TestFlight betas can share one
+# marketing version until App Store submission).
 CLEAN_TAG="${TAG#ios-}"
 CLEAN_TAG="${CLEAN_TAG#mobile-}"
 CLEAN_TAG="${CLEAN_TAG#v}"
 CORE_VER="${CLEAN_TAG%%-*}"
 
 MARKETING_VERSION="0.1.0"
-BUILD_NUMBER="1"
+FALLBACK_BUILD="1"
 if [[ "${CORE_VER}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   MAJOR=$((10#${BASH_REMATCH[1]}))
   MINOR=$((10#${BASH_REMATCH[2]}))
   PATCH=$((10#${BASH_REMATCH[3]}))
   MARKETING_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-  BUILD_NUMBER=$((MAJOR * 10000 + MINOR * 100 + PATCH))
-  if (( BUILD_NUMBER < 1 )); then
-    BUILD_NUMBER=1
+  FALLBACK_BUILD=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+  if (( FALLBACK_BUILD < 1 )); then
+    FALLBACK_BUILD=1
   fi
+fi
+
+# Resolve monotonic CURRENT_PROJECT_VERSION:
+#   1. Explicit IOS_BUILD_NUMBER override (if provided).
+#   2. Signed mode: query App Store Connect for (max existing build) + 1 so
+#      multiple -beta.N builds under the same MARKETING_VERSION never collide.
+#   3. Unsigned sideload fallback: numeric formula from tag.
+if [[ -n "${IOS_BUILD_NUMBER:-}" ]]; then
+  if [[ ! "${IOS_BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "IOS_BUILD_NUMBER must be a positive integer, got: ${IOS_BUILD_NUMBER}" >&2
+    exit 1
+  fi
+  BUILD_NUMBER="${IOS_BUILD_NUMBER}"
+elif [[ "${HAS_SIGNED_CREDS}" == "true" ]]; then
+  echo "Querying App Store Connect for next build number (${BUNDLE_ID})..."
+  BUILD_NUMBER="$(cd "${ROOT_DIR}" && CGO_ENABLED=0 go run ./scripts/testflight -bundle-id "${BUNDLE_ID}" -next-build)"
+  if [[ ! "${BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Failed to resolve numeric next build number from App Store Connect (got: ${BUILD_NUMBER})" >&2
+    exit 1
+  fi
+else
+  BUILD_NUMBER="${FALLBACK_BUILD}"
 fi
 
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cove-ios-pkg.XXXXXX")"
@@ -86,11 +118,6 @@ for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
 fi
 
 ARCHIVE_PATH="${WORK_TMP}/CoveMobile.xcarchive"
-
-HAS_SIGNED_CREDS=false
-if [[ -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_API_KEY_P8:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER_ID:-}" ]]; then
-  HAS_SIGNED_CREDS=true
-fi
 
 echo "Building Cove iOS ${TAG} (MARKETING_VERSION=${MARKETING_VERSION}, BUILD=${BUILD_NUMBER}, signed=${HAS_SIGNED_CREDS})..."
 
