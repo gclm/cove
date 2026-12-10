@@ -250,6 +250,7 @@ class LiveCoveServeClient(
             put("base_branch", draft.baseBranch)
             put("provider", draft.provider.apiId)
             put("prompt", draft.prompt)
+            if (draft.permissionMode.wireValue.isNotEmpty()) put("permission_mode", draft.permissionMode.wireValue)
             if (draft.repoPath.isNotEmpty()) put("repo_path", draft.repoPath)
             if (draft.repoName.isNotEmpty()) put("repo_name", draft.repoName)
         }
@@ -456,6 +457,11 @@ private data class ModelOptionDTO(
 }
 
 @Serializable
+private data class PermissionOptionDTO(val id: String, val label: String) {
+    fun toDomain() = PermissionMode.native(id, label)
+}
+
+@Serializable
 private data class AgentInfoDTO(
     val id: String = "",
     val name: String = "",
@@ -463,7 +469,8 @@ private data class AgentInfoDTO(
     val enabled: Boolean = true,
     val installed: Boolean = false,
     @SerialName("default_model") val defaultModel: String = "",
-    val models: List<ModelOptionDTO>? = null
+    val models: List<ModelOptionDTO>? = null,
+    val permissions: List<PermissionOptionDTO>? = null
 ) {
     fun toDomain(): HostAgent {
         val prov = AgentProvider.fromApiId(id)
@@ -475,7 +482,8 @@ private data class AgentInfoDTO(
             enabled = enabled,
             installed = installed,
             defaultModel = defaultModel.ifEmpty { prov.defaultModel },
-            models = models.orEmpty().map { it.toDomain() }
+            models = models.orEmpty().map { it.toDomain() },
+            permissions = permissions?.map { it.toDomain() }
         )
     }
 }
@@ -648,6 +656,7 @@ private data class ThreadDTO(
     @SerialName("model_id") val modelId: String = "",
     val model: String = "",
     val effort: String = "",
+    @SerialName("permission_mode") val permissionMode: String? = null,
     val status: String = "ready",
     @SerialName("updated_at") val updatedAt: String = "",
     val added: Int = 0,
@@ -671,6 +680,7 @@ private data class ThreadDTO(
             modelID = modelId,
             model = model.ifEmpty { prov.defaultModel },
             effort = effort,
+            hostPermissionMode = permissionMode,
             status = ThreadStatus.fromApi(status),
             timeLabel = ts,
             added = added,
