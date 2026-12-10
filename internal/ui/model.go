@@ -164,6 +164,7 @@ type ToolCallItem struct {
 	Target   string           // Clean primary subject (path, pattern · scope, unwrapped command, URL, role, etc.)
 	Summary  string           // Optional human-readable intent (e.g. Bash description / run_command toolSummary)
 	Label    string
+	HookName string
 	Meta     string
 	Approval string // "", "approved", "denied"
 	Running  bool
@@ -178,6 +179,8 @@ type ToolCallItem struct {
 	afterBlock string // Text position anchor, including for activities without a provider block.
 	blockID    string // Provider content order, when supplied.
 	groupOpen  *bool  // Nil uses the group's default for the current turn state.
+
+	hookGroupOpen bool
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.

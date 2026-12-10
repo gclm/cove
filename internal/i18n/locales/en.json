@@ -172,6 +172,8 @@
   "chat.denyStatus": "denied",
   "chat.toolStopped": "stopped",
   "chat.toolFailed": "Failed",
+  "chat.hookFailures": "{count} failed",
+  "chat.hookRunCount": "{count} runs",
   "chat.planTitle": "Plan",
   "chat.createdPR": "Created {pr}",
   "chat.thinkingTokensUsed": "{count} reasoning tokens",

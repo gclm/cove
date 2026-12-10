@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,135 @@ func TestCodexHookShowsEventAndSource(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "cove-codex-hook-"+locale+".png"), tester.Image())
 			}
 		})
+	}
+}
+
+func TestCodexHookRowsCollapseAdjacentRuns(t *testing.T) {
+	for _, tc := range []struct{ locale, count, failure, failed string }{
+		{"en", "2 runs", "1 failed", "Failed"},
+		{"zh-Hans", "2 次", "1 次失败", "失败"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.locale == "zh-Hans", tc.locale)
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			msg := &Message{ID: "synthetic-turn", WorkOpen: true}
+			th.Messages = []*Message{msg}
+			th.Status = StatusReady
+			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			const pre = "PreToolUse · hooks.json"
+			const post = "PostToolUse · hooks.json"
+			const project = "/mock/project/hooks.json"
+			const plugin = "/mock/plugin/hooks.json"
+			grouped := "PreToolUse " + tc.count
+			hook := func(id, label, path, detail string) agent.Event {
+				return agent.Event{Kind: agent.EventToolEnd, ToolKind: "status", ToolID: id, ToolLabel: label, ToolTarget: path, ToolDetail: detail}
+			}
+			first := hook("codex-hook-1", pre, project, "Synthetic approval output")
+			second := hook("codex-hook-2", "PreToolUse · sample-plugin", plugin, "Synthetic plugin error")
+			for _, run := range []agent.Event{first, second} {
+				run.Kind = agent.EventToolStart
+				run.ToolDetail = ""
+				emit(run)
+			}
+			emit(first)
+			failed := second
+			failed.ToolError = true
+			emit(failed)
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "command", ToolKind: "command", ToolLabel: "Run sample"})
+			emit(hook("codex-hook-3", pre, project, "After the command"))
+			// Older transcripts have the source and configured ID only in the details.
+			emit(hook("codex-hook-4", post, "", project+"\nlegacy-hook"))
+			emit(hook("codex-hook-5", post, "", plugin+"\nanother-legacy-hook"))
+			emit(hook("codex-hook-6", pre, project, "After PostToolUse"))
+			tester.Frame()
+			var rows []string
+			for _, node := range tester.AccessAll() {
+				if node.Role == ui.RoleButton && (strings.HasPrefix(node.Name, "PreToolUse") || strings.HasPrefix(node.Name, "PostToolUse")) {
+					rows = append(rows, node.Name)
+				}
+			}
+			if want := []string{grouped, pre, "PostToolUse " + tc.count, pre}; !slices.Equal(rows, want) {
+				t.Fatalf("hook rows = %q, want %q", rows, want)
+			}
+			if !tester.HasExactText("PreToolUse") || !tester.HasExactText(tc.count) {
+				t.Fatal("the event name and localized run count should be shown separately")
+			}
+			if !tester.HasExactText(tc.failure) || tester.HasExactText(project) || tester.HasExactText(plugin) {
+				t.Fatal("collapsed group should show the failure count and keep individual sources hidden")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-codex-hook-group-"+tc.locale+".png"), tester.Image())
+			}
+			if err := tester.Click(grouped); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasExactText(project) || !tester.HasExactText(plugin) || !tester.HasExactText(tc.failed) || tester.HasText("Synthetic plugin error") {
+				t.Fatal("expanding the group should show both sources and the failed run before opening its output")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-codex-hook-group-expanded-"+tc.locale+".png"), tester.Image())
+			}
+			if err := tester.Click(plugin); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if !tester.HasText("Synthetic plugin error") || tester.HasText("Synthetic approval output") {
+				t.Fatal("opening an individual run should show only that run's output")
+			}
+		})
+	}
+}
+
+func TestClaudeHookRowsCollapseAdjacentRuns(t *testing.T) {
+	a, tester := newHeadlessApp(true, "en")
+	th := a.activeThread()
+	th.Provider = ProviderClaude
+	th.Status = StatusReady
+	msg := &Message{ID: "synthetic-claude-turn", WorkOpen: true}
+	th.Messages = []*Message{msg}
+	const name = "PreToolUse:Bash"
+	emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+	for _, id := range []string{"hook-1", "hook-2"} {
+		emit(agent.Event{Kind: agent.EventToolStart, ToolID: id, ToolKind: "status", ToolLabel: name, ToolHookName: name})
+	}
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-2", ToolError: true, ToolDetail: "Second hook failed"})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-1", ToolDetail: "First hook passed"})
+	emit(agent.Event{Kind: agent.EventStatus, Text: name})
+	emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "hook-3", ToolKind: "status", ToolLabel: name, ToolHookName: name})
+	tester.Frame()
+	countRows := func(label string) []ui.AccessInfo {
+		var rows []ui.AccessInfo
+		for _, node := range tester.AccessAll() {
+			if node.Role == ui.RoleButton && node.Name == label {
+				rows = append(rows, node)
+			}
+		}
+		return rows
+	}
+	group := name + " 2 runs"
+	if len(countRows(group)) != 1 || len(countRows(name)) != 2 || !tester.HasExactText("1 failed") {
+		t.Fatal("expected only the first two hook runs to be grouped, with one failed run")
+	}
+	if err := tester.Click(group); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(260 * time.Millisecond)
+	rows := countRows(name)
+	if len(rows) != 4 || tester.HasExactText("First hook passed") || tester.HasExactText("Second hook failed") {
+		t.Fatal("expected two independently expandable runs and both ungrouped rows")
+	}
+	for _, i := range []int{1, 0} {
+		bounds := rows[i].Bounds
+		tester.ClickAt(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
+		tester.Advance(260 * time.Millisecond)
+	}
+	if !tester.HasText("First hook passed") || !tester.HasText("Second hook failed") {
+		t.Fatal("expected both original outputs after opening the individual runs")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-claude-hook-group-expanded.png"), tester.Image())
 	}
 }
 
@@ -584,9 +714,10 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 			ID: "example-message", Text: "Synthetic reply",
 			PlanSteps: []PlanStep{{Title: "Inspect example", Status: "done"}},
 			Usage:     &MessageUsage{TotalTokens: 100, ThinkingTokens: 10},
-			Tools: &ToolCallGroup{Items: []*ToolCallItem{{
-				ID: "child", ParentID: "parent", Failed: true, Approval: "denied",
-			}}},
+			Tools: &ToolCallGroup{Items: []*ToolCallItem{
+				{ID: "child", ParentID: "parent", Failed: true, Approval: "denied"},
+				{ID: "example-hook", Kind: "status", Label: "PreToolUse:Bash", HookName: "PreToolUse:Bash"},
+			}},
 			Approvals: []*ApprovalCard{
 				{ID: "ap-1", State: ApprovalDenied, Headline: "Synthetic request"},
 				{ID: "ap-2", State: ApprovalPending, Headline: "Pending request"},
@@ -611,6 +742,9 @@ func TestStreamHistoryRoundTrip(t *testing.T) {
 	row := msg.Tools.Items[0]
 	if row.ParentID != "parent" || !row.Failed || row.Approval != "denied" {
 		t.Fatalf("tool history lost: %+v", row)
+	}
+	if row := msg.Tools.Items[1]; row.HookName != "PreToolUse:Bash" {
+		t.Fatalf("hook name lost after reloading history: %+v", row)
 	}
 	if len(msg.Approvals) != 1 || msg.Approvals[0].State != ApprovalDenied {
 		t.Fatalf("approval history lost or pending request reactivated: %+v", msg.Approvals)
