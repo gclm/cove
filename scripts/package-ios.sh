@@ -94,6 +94,16 @@ fi
 
 echo "Building Cove iOS ${TAG} (MARKETING_VERSION=${MARKETING_VERSION}, BUILD=${BUILD_NUMBER}, signed=${HAS_SIGNED_CREDS})..."
 
+# Expose the derived identifiers so later workflow steps (TestFlight external
+# distribution) target exactly the build uploaded here.
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  {
+    echo "marketing_version=${MARKETING_VERSION}"
+    echo "build_number=${BUILD_NUMBER}"
+    echo "signed=${HAS_SIGNED_CREDS}"
+  } >> "${GITHUB_OUTPUT}"
+fi
+
 if [[ "${HAS_SIGNED_CREDS}" == "true" ]]; then
   if [[ -n "${IOS_CERTIFICATE_P12:-}" ]]; then
     # Import Apple Distribution .p12 into an isolated temporary keychain.
