@@ -375,6 +375,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
     public var tools: [ToolCallRecord]
     public var isStreaming: Bool
     public var questions: [AgentQuestionnaire]?
+    public var changedFiles: [DiffFile]?
     public var images: [ChatImage]?
     public var timeline: [ChatTimelineEntry]?
 
@@ -392,7 +393,8 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         isStreaming: Bool = false,
         questions: [AgentQuestionnaire]? = nil,
         timeline: [ChatTimelineEntry]? = nil,
-        images: [ChatImage]? = nil
+        images: [ChatImage]? = nil,
+        changedFiles: [DiffFile]? = nil
     ) {
         self.id = id
         self.role = role
@@ -406,6 +408,7 @@ public struct ChatTurn: Identifiable, Hashable, Codable, Sendable {
         self.questions = questions
         self.timeline = timeline
         self.images = images
+        self.changedFiles = changedFiles
     }
 }
 

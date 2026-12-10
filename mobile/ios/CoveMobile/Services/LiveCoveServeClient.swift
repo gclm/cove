@@ -733,6 +733,7 @@ private struct MessageDTO: Decodable {
     let questions: [AgentQuestionnaire]?
     let timeline: [ChatTimelineEntryDTO]?
     let images: [ChatImage]?
+    let changed_files: [DiffFileDTO]?
 
     func toDomain() -> ChatTurn {
         ChatTurn(
@@ -747,7 +748,8 @@ private struct MessageDTO: Decodable {
             isStreaming: is_streaming ?? false,
             questions: questions,
             timeline: timeline?.compactMap { $0.toDomain() },
-            images: images
+            images: images,
+            changedFiles: changed_files?.map { $0.toDomain() }
         )
     }
 }

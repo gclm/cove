@@ -1405,9 +1405,14 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 					Action:       agent.ToolAction(tl.Action),
 				})
 			}
+			var changedFiles []DiffFile
 			if len(sm.ChangedFiles) > 0 {
 				savedAdd, savedDel = 0, 0
 				for _, cf := range sm.ChangedFiles {
+					changedFiles = append(changedFiles, DiffFile{
+						ID: cf.Path, Name: cf.Name, Path: cf.Path, ChangeKind: cf.ChangeKind,
+						Added: cf.Added, Deleted: cf.Deleted,
+					})
 					savedAdd += cf.Added
 					savedDel += cf.Deleted
 				}
@@ -1420,6 +1425,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 				ID:                sm.ID,
 				Role:              role,
 				Text:              sm.Text,
+				ChangedFiles:      changedFiles,
 				ReasoningDuration: sm.ReasoningDuration,
 				ReasoningSteps:    slices.Clone(sm.ReasoningSteps),
 				PlanSteps:         plan,
@@ -1562,10 +1568,19 @@ func (e *Engine) persistThreadMessagesLocked(th *Thread) {
 				Action:     string(tl.Action),
 			})
 		}
+		// Headless hosts can load and rewrite transcripts created by the desktop.
+		var changedFiles []config.SavedChangedFile
+		for _, file := range m.ChangedFiles {
+			changedFiles = append(changedFiles, config.SavedChangedFile{
+				Name: file.Name, Path: file.Path, ChangeKind: file.ChangeKind,
+				Added: file.Added, Deleted: file.Deleted,
+			})
+		}
 		saved = append(saved, config.SavedMessage{
 			ID:                m.ID,
 			IsUser:            m.Role == "user",
 			Text:              m.Text,
+			ChangedFiles:      changedFiles,
 			ReasoningDuration: m.ReasoningDuration,
 			ReasoningSteps:    slices.Clone(m.ReasoningSteps),
 			Plan:              plan,
