@@ -921,7 +921,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				Open: true,
 			}
 		}
-		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" {
+		if n := len(msg.Tools.Items); n > 0 && msg.Tools.Items[n-1].Kind == "reasoning" && msg.Tools.Items[n-1].textOffset == len(msg.Text) {
 			last := msg.Tools.Items[n-1]
 			// Always concatenate contiguous streaming thinking chunks verbatim;
 			// separate reasoning phases after tool calls create a new item below.
@@ -932,7 +932,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.Reasoning.Steps = append(msg.Reasoning.Steps, last.Detail)
 			}
 		} else {
-			msg.Tools.Items = append(msg.Tools.Items, &ToolCallItem{
+			msg.appendActivity(&ToolCallItem{
 				ID:     a.nextID("rs"),
 				Kind:   "reasoning",
 				Label:  "Reasoning",
@@ -940,9 +940,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				Open:   false,
 			})
 			msg.Reasoning.Steps = append(msg.Reasoning.Steps, ev.Text)
-		}
-		if strings.TrimSpace(msg.Text) != "" {
-			msg.textNeedsBreak = true
 		}
 		if !th.StartedAt.IsZero() {
 			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
@@ -984,7 +981,6 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				return
 			}
 			// Some providers emit a file change only when it completes.
-			msg.textNeedsBreak = strings.TrimSpace(msg.Text) != ""
 			if msg.Tools == nil {
 				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
 			}
@@ -995,6 +991,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
 				Meta:     "running",
 				Running:  true,
+				blockID:  ev.BlockID,
 			}
 			if target.ID == "" {
 				target.ID = a.nextID("tc")
@@ -1002,7 +999,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			if target.Kind == "" {
 				target.Kind = "file"
 			}
-			msg.Tools.Items = append(msg.Tools.Items, target)
+			msg.appendActivity(target)
 		}
 		if ev.ToolKind != "" {
 			target.Kind = ev.ToolKind
@@ -1285,11 +1282,6 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 		return
 	}
 	a.addStatusItem(msg, text, "")
-	// Preserve a paragraph break when a standalone status event (such as a Codex
-	// ::browser-complete item) arrives between two separate agent_message items.
-	if strings.TrimSpace(msg.Text) != "" {
-		msg.textNeedsBreak = true
-	}
 }
 
 func (m *Message) finishStream() {

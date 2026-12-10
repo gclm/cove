@@ -105,13 +105,211 @@ func TestCodexHookShowsEventAndSource(t *testing.T) {
 	}
 }
 
-func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
+func TestChatInterleavesProseAndActivity(t *testing.T) {
 	for _, tc := range []struct {
-		locale, firstVerb, firstTarget, summary, worked string
-		dark                                            bool
+		locale, read, command string
+		dark                  bool
 	}{
-		{locale: "en", firstVerb: "Read", firstTarget: "example.txt", summary: "Used 1 tool, read 1 file", worked: "Worked for 1s", dark: true},
-		{locale: "zh-Hans", firstVerb: "读取", firstTarget: "example.txt", summary: "已使用 1 个工具、已读取 1 个文件", worked: "工作了 1s"},
+		{"en", "Read 1 file", "Ran 1 command", false},
+		{"zh-Hans", "已读取 1 个文件", "已运行 1 条命令", true},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, tc.locale)
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			th.Status = StatusRunning
+			msg := &Message{ID: "mock-timeline", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
+			emit(agent.Event{Kind: agent.EventText, Text: "I’ll check "})
+			emit(agent.Event{Kind: agent.EventText, Text: "the sample."})
+			tester.Frame()
+			emit(agent.Event{Kind: agent.EventThinking, Text: "Sample reasoning summary."})
+			emit(agent.Event{Kind: agent.EventToolStart, ToolID: "read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"})
+			emit(agent.Event{Kind: agent.EventText, Text: "The sample looks valid."})
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read", ToolDetail: "Sample file contents."})
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "check", ToolAction: agent.ToolActionCommand, ToolTarget: "check-sample", ToolDetail: "Sample command output."})
+			emit(agent.Event{Kind: agent.EventText, Text: "All checks passed."})
+			emit(agent.Event{Kind: agent.EventDone})
+			tester.Advance(time.Second)
+
+			assertOrder := func(labels ...string) {
+				t.Helper()
+				var previousY float32 = -1
+				for _, label := range labels {
+					r, found := tester.Find(label)
+					if !found || r.Y <= previousY {
+						t.Fatalf("%q missing or out of order (found=%v, y=%v, previous y=%v)", label, found, r.Y, previousY)
+					}
+					previousY = r.Y
+				}
+			}
+			assertDefaults := func() {
+				t.Helper()
+				assertOrder("I’ll check the sample.", tc.read, "The sample looks valid.", tc.command, "check-sample", "All checks passed.")
+				if tester.HasText("sample.txt") {
+					t.Fatal("expected the earlier activity group to start collapsed")
+				}
+			}
+			assertDefaults()
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-chat-timeline-"+tc.locale+".png"), tester.Image())
+			}
+			if err := tester.Click(tc.read); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if err := tester.Click(a.t("chat.reasoning")); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			assertOrder(tc.read, "Sample reasoning summary.", "sample.txt", "The sample looks valid.", tc.command)
+			if !tester.HasText("check-sample") {
+				t.Fatal("opening the first group should leave the latest group open")
+			}
+
+			dir := t.TempDir()
+			a.ApplyPreferences("", config.Preferences{
+				Onboarded: true,
+				Locale:    tc.locale,
+				Repos:     []config.SavedRepo{{ID: "mock-repo", Name: "sample", Path: dir}},
+				Threads: []config.SavedThread{{
+					ID: "mock-thread", RepoID: "mock-repo", Provider: string(ProviderCodex), WorktreePath: dir,
+					Messages: buildSavedMessages(th),
+				}},
+			})
+			a.selectThread("mock-thread")
+			tester.Advance(time.Second)
+			assertDefaults()
+		})
+	}
+}
+
+func TestChatInterleavesActivityAfterQuestion(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	th.Provider = ProviderCodex
+	msg := &Message{ID: "mock-question-activity", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, Text: "I need a choice.\n\nWhich sample?\n- Alpha\n- Beta\n\nI’ll check the catalog."},
+		{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+		{Kind: agent.EventText, Text: "The catalog is available."},
+		{Kind: agent.EventDone},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	tester.Advance(time.Second)
+	var previousY float32 = -1
+	for _, label := range []string{"I need a choice.", "Which sample?", "I’ll check the catalog.", "Read 1 file", "The catalog is available."} {
+		rect, found := tester.Find(label)
+		if !found || rect.Y <= previousY {
+			t.Fatalf("%q missing or out of order (found=%v, y=%v, previous y=%v)", label, found, rect.Y, previousY)
+		}
+		previousY = rect.Y
+	}
+}
+
+func TestChatQuestionPrecedesNextActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name, question, followup string
+	}{
+		{"follow-up", "Which sample?\n- Alpha\n- Beta", "Follow-up text."},
+		{"trailing activity", "Which sample?\n- Alpha\n- Beta", ""},
+		{"CRLF", "Which sample?\r\n- Alpha\r\n- Beta", "\r\n\r\nFollow-up text.\r\n\r\nNext paragraph."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tester := newHeadlessApp(false, "en")
+			th := a.activeThread()
+			th.Provider = ProviderCodex
+			msg := &Message{ID: "mock-question-boundary", ThinkingLive: true}
+			th.Messages = []*Message{msg}
+			for _, ev := range []agent.Event{
+				{Kind: agent.EventText, Text: tc.question},
+				{Kind: agent.EventToolEnd, ToolID: "mock-read", ToolAction: agent.ToolActionRead, ToolTarget: "sample.txt"},
+				{Kind: agent.EventText, Text: tc.followup},
+				{Kind: agent.EventDone},
+			} {
+				a.applyAgentEvent(th, msg, ev, nil, false)
+			}
+			tester.Advance(time.Second)
+			question, hasQuestion := tester.Find("Which sample?")
+			activity, hasActivity := tester.Find("Read 1 file")
+			if !hasQuestion || !hasActivity || question.Y >= activity.Y {
+				t.Fatalf("expected question before its following activity, got question y=%g, activity y=%g", question.Y, activity.Y)
+			}
+			if tc.followup != "" {
+				followup, found := tester.Find("Follow-up text.")
+				if !found || followup.Y <= activity.Y {
+					t.Fatal("expected follow-up text below the activity")
+				}
+			}
+		})
+	}
+}
+
+func TestChatActivityKeepsCodeFenceTogether(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	msg := &Message{ID: "mock-fenced-activity", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, Text: "Sample output.\n\n```text\nFirst line.\n"},
+		{Kind: agent.EventStatus, Text: "Sample status"},
+		{Kind: agent.EventText, Text: "Second line.\n```\n\nPlain sample follows."},
+		{Kind: agent.EventDone},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	tester.Advance(time.Second)
+	var previousY float32 = -1
+	for _, label := range []string{"Sample output.", "Activity", "Copy code", "Plain sample follows."} {
+		rect, found := tester.Find(label)
+		if !found || rect.Y <= previousY {
+			t.Fatalf("%q missing or out of order (found=%v, y=%v, previous y=%v)", label, found, rect.Y, previousY)
+		}
+		previousY = rect.Y
+	}
+	if err := tester.Click("Copy code"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(tester.Clipboard()); got != "First line.\nSecond line." {
+		t.Fatalf("the activity split the fenced code: %q", got)
+	}
+}
+
+func TestChatActivityKeepsTableTogether(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	msg := &Message{ID: "mock-table-activity", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, Text: "Sample results.\n\n| Item | Value |\n| --- | --- |\n| Alpha | 1 |\n"},
+		{Kind: agent.EventStatus, Text: "Sample notice"},
+		{Kind: agent.EventText, Text: "| Beta | 2 |\n\nPlain sample follows."},
+		{Kind: agent.EventDone},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	tester.Advance(time.Second)
+	activity, hasActivity := tester.Find("Activity")
+	alpha, hasAlpha := tester.Find("Alpha")
+	beta, hasBeta := tester.Find("Beta")
+	if !hasActivity || !hasAlpha || !hasBeta || !tester.HasExactText("Beta") || activity.Y >= alpha.Y || alpha.Y >= beta.Y {
+		t.Fatalf("expected activity above both table rows, got content %q", tester.Texts())
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "cove-timeline-table.png"), tester.Image())
+	}
+}
+
+func TestLatestActivityOpensUntilManuallyCollapsed(t *testing.T) {
+	for _, tc := range []struct {
+		locale, read, command string
+		dark                  bool
+	}{
+		{locale: "en", read: "Read 1 file", command: "Ran 1 command", dark: true},
+		{locale: "zh-Hans", read: "已读取 1 个文件", command: "已运行 1 条命令"},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
 			a, tester := newHeadlessApp(tc.dark, tc.locale)
@@ -120,23 +318,32 @@ func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 			th.Messages = []*Message{msg}
 			th.Status = StatusRunning
 			emit := func(ev agent.Event) { a.applyAgentEvent(th, msg, ev, nil, false) }
-			emit(agent.Event{Kind: agent.EventToolStart, ToolID: "read", ToolLabel: "Read example.txt"})
-			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read"})
-			emit(agent.Event{Kind: agent.EventText, Text: "Synthetic response."})
-			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "inspect", ToolLabel: "Inspect example.json"})
+			emit(agent.Event{Kind: agent.EventText, Text: "I’ll inspect the sample."})
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "read", ToolAction: agent.ToolActionRead, ToolTarget: "example.txt"})
 			tester.Frame()
-			if !tester.HasText(tc.firstVerb) || !tester.HasText(tc.firstTarget) {
-				t.Fatal("tool rows should stay visible after individual tools finish")
+			if !tester.HasText("example.txt") {
+				t.Fatal("expected the first group to open while it is the latest")
+			}
+			emit(agent.Event{Kind: agent.EventText, Text: "Synthetic response."})
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "check", ToolAction: agent.ToolActionCommand, ToolTarget: "mock-check"})
+			tester.Frame()
+			if tester.HasText("example.txt") || !tester.HasText("mock-check") {
+				t.Fatal("expected the previous group to collapse and the new latest group to open")
+			}
+			if err := tester.Click(tc.command); err != nil {
+				t.Fatal(err)
+			}
+			emit(agent.Event{Kind: agent.EventToolEnd, ToolID: "more", ToolAction: agent.ToolActionCommand, ToolTarget: "mock-more"})
+			tester.Frame()
+			if tester.HasText("mock-check") || tester.HasText("mock-more") {
+				t.Fatal("additional tools should respect the manual collapse")
 			}
 
 			emit(agent.Event{Kind: agent.EventTurnCompleted})
 			tester.Frame()
 			tester.Advance(260 * time.Millisecond)
-			if msg.Tools.Open || tester.HasText(tc.firstTarget) || !tester.HasText("Synthetic response.") {
-				t.Fatal("expected the tool rows to collapse and the response to stay visible at turn completion")
-			}
-			if !tester.HasText(tc.summary) {
-				t.Fatal("expected the collapsed tool summary to stay visible")
+			if tester.HasText("mock-check") || tester.HasText("mock-more") || !tester.HasText("Synthetic response.") {
+				t.Fatal("expected the response to stay visible and the manually collapsed group to stay closed")
 			}
 			if th.Status != StatusRunning {
 				t.Fatal("process cleanup should still be pending")
@@ -147,13 +354,36 @@ func TestToolGroupCollapsesWhenTurnCompletes(t *testing.T) {
 
 			emit(agent.Event{Kind: agent.EventDone})
 			tester.Frame()
-			if err := tester.Click(tc.worked); err != nil {
+			if tester.HasText("mock-check") || tester.HasText("mock-more") {
+				t.Fatal("finishing the turn should respect the manual collapse")
+			}
+			if err := tester.Click(tc.read); err != nil {
 				t.Fatal(err)
 			}
-			if !tester.HasText(tc.firstVerb) || !tester.HasText(tc.firstTarget) {
-				t.Fatal("expected completed tool rows to remain accessible through the work log")
+			if !tester.HasText("example.txt") {
+				t.Fatal("expected earlier tool rows to remain accessible")
 			}
 		})
+	}
+}
+
+func TestLatestReasoningGroupOpensByDefault(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	th := a.activeThread()
+	msg := &Message{ID: "mock-latest-reasoning", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventText, Text: "I’ll inspect the sample."},
+		{Kind: agent.EventThinking, Text: "An earlier sample summary."},
+		{Kind: agent.EventText, Text: "I’ll verify the result."},
+		{Kind: agent.EventThinking, Text: "The latest sample summary."},
+		{Kind: agent.EventDone},
+	} {
+		a.applyAgentEvent(th, msg, ev, nil, false)
+	}
+	tester.Advance(time.Second)
+	if tester.HasText("An earlier sample summary.") || !tester.HasText("The latest sample summary.") {
+		t.Fatal("only the latest standalone reasoning group should start open")
 	}
 }
 
