@@ -1589,16 +1589,7 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
-	prevThread := a.renderingThread
-	prevWorktree := a.renderingWorktreePath
-	a.renderingThread = t
-	if t != nil {
-		a.renderingWorktreePath = t.WorktreePath
-	}
-	defer func() {
-		a.renderingThread = prevThread
-		a.renderingWorktreePath = prevWorktree
-	}()
+	defer a.bindRenderThread(t)()
 
 	if m.IsUser {
 		ui.Row().Key(m.ID).Style(style.Width(style.Fill)).Children(func() {
@@ -1635,23 +1626,32 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 	msgCol := ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Gap(10))
 	msgCol.Children(func() {
-		// Unified Orca-style 2-level work-log ("Worked for Xs" + hairline ->
-		// categorized tool summary -> single vertical rail holding both Reasoning
-		// and tool calls) sits cleanly above the final Markdown answer.
+		textSig := m.ensureTextSig()
+		doneSig := m.ensureDoneSig()
+		prose := ui.NewMemo(func() replyProse {
+			_ = textSig.Get()
+			_ = doneSig.Get()
+			before, _, after := resolveMessageQuestions(t, m, displayMessageText(t, m))
+			return replyProse{before: before, after: after}
+		})
+		groups := ui.NewMemoFunc(func() []activityGroup {
+			_ = a.sig.chatRev.Get()
+			return m.activityGroups(prose.Get())
+		}, func(a, b []activityGroup) bool {
+			return slices.EqualFunc(a, b, func(a, b activityGroup) bool {
+				return a.prose == b.prose && a.end == b.end && a.question == b.question &&
+					a.afterQuestion == b.afterQuestion && slices.Equal(a.items, b.items)
+			})
+		})
+
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
 			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
-			// Re-bind the active worktree inside this reactive closure because signal
-			// re-evaluations run after renderMessage's defer has restored prevWorktree.
-			prev := a.renderingWorktreePath
-			if t != nil {
-				a.renderingWorktreePath = t.WorktreePath
-			}
-			defer func() {
-				a.renderingWorktreePath = prev
-			}()
-			if m.ThinkingLive || m.Reasoning != nil || m.Tools != nil {
+			defer a.bindRenderThread(t)()
+			if len(groups.Get()) > 0 {
+				a.renderWorkStatus(pal, m, false, nil)
+			} else if m.ThinkingLive || m.Reasoning != nil || m.Tools != nil {
 				a.renderWorkLog(pal, pane, t, m)
 			}
 			if len(m.PlanSteps) > 0 {
@@ -1659,51 +1659,70 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}
 		})
 
-		// Keep markdown.Stream mounted across streamed tokens so only newly
-		// appended bytes are parsed and revealed smoothly without remounting.
-		textSig := m.ensureTextSig()
-		doneSig := m.ensureDoneSig()
-		beforeText := ui.NewMemo(func() string {
-			_ = textSig.Get()
-			_ = doneSig.Get()
-			text, _, _ := resolveMessageQuestions(t, m, displayMessageText(t, m))
-			return text
-		})
-		body := markdown.Stream(func() string {
-			wt := ""
-			if t != nil {
-				wt = t.WorktreePath
+		ui.For(groups, func(g activityGroup) string {
+			if g.question {
+				return "timeline-question"
 			}
-			return m.formatDisplayMarkdown(beforeText.Get(), wt, !doneSig.Get())
+			return "activity-" + g.items[0].ID
+		}, func(g activityGroup) {
+			if g.prose != "" {
+				defer a.bindRenderThread(t)()
+				markdown.View(formatMarkdownLinks(g.prose, t.WorktreePath, false), &a.MarkdownOpts).
+					Style(style.FontWeight(components.WeightRegular))
+			}
+			ui.Dynamic(func() {
+				_ = a.sig.chatRev.Get()
+				_ = a.sig.diffRev.Get()
+				_ = a.sig.locale.Get()
+				defer a.bindRenderThread(t)()
+				if g.question {
+					if _, card, _ := resolveMessageQuestions(t, m, displayMessageText(t, m)); card != nil {
+						isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
+						a.renderQuestionCard(pal, pane, tab, t, m, card, isLast)
+					}
+				} else {
+					a.renderActivityGroup(pal, pane, t, m, g)
+				}
+			})
+		})
+
+		// Keep the last Markdown stream mounted as tokens arrive. Once activity
+		// follows a paragraph, the corresponding group renders it as finished prose.
+		tail := func() string {
+			reply := prose.Get()
+			if entries := groups.Get(); len(entries) > 0 {
+				last := entries[len(entries)-1]
+				if last.afterQuestion {
+					return reply.after[min(len(reply.after), last.end):]
+				}
+				return reply.before[min(len(reply.before), last.end):]
+			}
+			return reply.before
+		}
+		body := markdown.Stream(func() string {
+			return m.formatDisplayMarkdown(tail(), t.WorktreePath, !doneSig.Get())
 		}, doneSig, &a.MarkdownOpts)
-		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return beforeText.Get() == "" })
+		body.Style(style.FontWeight(components.WeightRegular)).Hidden(func() bool { return strings.TrimSpace(tail()) == "" })
 
 		ui.Dynamic(func() {
 			_ = a.sig.chatRev.Get()
 			_ = a.sig.diffRev.Get()
 			_ = a.sig.locale.Get()
 			_ = doneSig.Get()
-			prevThread := a.renderingThread
-			prev := a.renderingWorktreePath
-			a.renderingThread = t
-			if t != nil {
-				a.renderingWorktreePath = t.WorktreePath
-			}
-			defer func() {
-				a.renderingThread = prevThread
-				a.renderingWorktreePath = prev
-			}()
+			defer a.bindRenderThread(t)()
 
 			displayText := displayMessageText(t, m)
 			_, qCard, afterText := resolveMessageQuestions(t, m, displayText)
 			isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
-			if qCard != nil {
+			entries := groups.Get()
+			questionInline := len(entries) > 0 && entries[len(entries)-1].afterQuestion
+			if qCard != nil && !questionInline {
 				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
 			}
 			for _, card := range m.LiveQuestions {
 				a.renderQuestionCard(pal, pane, tab, t, m, card, isLast)
 			}
-			if afterText != "" {
+			if afterText != "" && !questionInline {
 				wt := ""
 				if t != nil {
 					wt = t.WorktreePath
@@ -2060,77 +2079,31 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 	expanded := (m.ThinkingLive && !m.WorkLiveCollapsed) || (!m.ThinkingLive && m.WorkOpen)
 
 	ui.Column().Key("work-"+m.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-		// Level 0: Full-width subtle hairline under the flush-left duration header.
-		ui.Row().
-			Style(style.Width(style.Fill), style.Padding(0, 0, 6, 0), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).
-			Children(func() {
+		var toggle func()
+		if hasTools || hasReasoning {
+			toggle = func() {
 				if m.ThinkingLive {
-					lbl := a.t("chat.working")
-					trig := ui.ButtonBase().Key("work-hdr-"+m.ID).
-						Style(
-							style.Width(style.Fill),
-							style.Justify(style.Start),
-							style.Padding(3, 6, 3, 2),
-							style.Radius(6),
-							style.Gap(6),
-							style.Align(style.Center),
-							style.Cursor(style.CursorPointer),
-							style.Hover(style.Background(pal.SurfaceHover)),
-							components.HoverTransition,
-						).
-						Label(lbl)
-					trig.Children(func() {
-						components.TextShimmer(pal, lbl, false, 12, 400)
-						if hasTools || hasReasoning {
-							components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
-						}
-					})
-					trig.OnClick(func() {
-						if hasTools || hasReasoning {
-							m.WorkLiveCollapsed = !m.WorkLiveCollapsed
-							a.markChat()
-						}
-					})
-					return
-				}
-				lbl := a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
-				trig := ui.ButtonBase().Key("work-hdr-"+m.ID).
-					Style(
-						style.Width(style.Fill),
-						style.Justify(style.Start),
-						style.Padding(3, 6, 3, 2),
-						style.Radius(6),
-						style.Gap(5),
-						style.Align(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.Hover(style.Background(pal.SurfaceHover)),
-						components.HoverTransition,
-					).
-					Label(lbl)
-				trig.Children(func() {
-					ui.Text(lbl).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
-					components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
-				})
-				trig.OnClick(func() {
+					m.WorkLiveCollapsed = !m.WorkLiveCollapsed
+				} else {
 					m.WorkOpen = !m.WorkOpen
 					if m.WorkOpen {
-						if hasTools && m.Tools != nil {
+						if hasTools {
 							m.Tools.Open = true
-						} else if hasReasoning {
-							if hasInterleavedReasoning && m.Tools != nil {
-								for _, it := range m.Tools.Items {
-									if it.Kind == "reasoning" {
-										it.Open = true
-									}
+						} else if hasInterleavedReasoning {
+							for _, it := range m.Tools.Items {
+								if it.Kind == "reasoning" {
+									it.Open = true
 								}
-							} else if m.Reasoning != nil {
-								m.Reasoning.Open = true
 							}
+						} else {
+							m.Reasoning.Open = true
 						}
 					}
-					a.markChat()
-				})
-			})
+				}
+				a.markChat()
+			}
+		}
+		a.renderWorkStatus(pal, m, expanded, toggle)
 
 		if !expanded {
 			return
@@ -2156,71 +2129,103 @@ func (a *App) renderWorkLog(pal components.Palette, pane *ChatPane, t *Thread, m
 			return
 		}
 
-		// Level 1: Categorized monochrome wrench summary row + live active tool/command shimmer preview.
-		g := m.Tools
-		groupLabel := a.localizedToolGroupLabel(g)
-		railOpen := g.Open
-		livePreview := ""
-		if m.ThinkingLive {
-			livePreview = a.activeWorkPreview(g)
+		var reasoning *ReasoningBlock
+		if !hasInterleavedReasoning {
+			reasoning = m.Reasoning
 		}
-		ui.Column().Key(g.ID).Style(style.Width(style.Fill), style.Gap(3), components.DisclosureTransition).Children(func() {
-			hdr := ui.ButtonBase().
-				Style(
-					style.Width(style.Fill),
-					style.Justify(style.Start),
-					style.Padding(3, 8, 3, 2),
-					style.Radius(7),
-					style.Gap(8),
-					style.Align(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(pal.SurfaceHover)),
-					components.HoverTransition,
-				).
-				Label(groupLabel)
-			hdr.Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Icon(icons.wrench).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-					ui.Text(groupLabel).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
-					components.AnimatedChevron(icons.chevronR, railOpen, 11, pal.TextMuted)
-				})
-				if livePreview != "" {
-					components.TextShimmer(pal, livePreview, true, 11.5, 400).Style(style.Grow(1), style.MinWidth(0))
-				}
-			})
-			hdr.OnClick(func() {
-				g.Open = !g.Open
-				a.markChat()
-			})
+		a.renderToolGroup(pal, pane, t, m, m.Tools, &m.Tools.Open, reasoning, m.ThinkingLive)
+	})
+}
 
-			if !railOpen {
-				return
+func (a *App) renderWorkStatus(pal components.Palette, m *Message, expanded bool, toggle func()) {
+	ui.Row().Style(
+		style.Width(style.Fill), style.Padding(0, 0, 6, 0),
+		style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		label := a.t("chat.working")
+		if !m.ThinkingLive {
+			label = a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
+		}
+		content := func() {
+			if m.ThinkingLive {
+				components.TextShimmer(pal, label, false, 12, 400)
+			} else {
+				ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true))
 			}
+			if toggle != nil {
+				components.AnimatedChevron(icons.chevronR, expanded, 11, pal.TextMuted)
+			}
+		}
+		if toggle == nil {
+			ui.Row().Style(style.Padding(3, 6, 3, 2)).Children(content)
+			return
+		}
+		button := ui.ButtonBase().Key("work-hdr-"+m.ID).Style(
+			style.Width(style.Fill), style.Justify(style.Start), style.Padding(3, 6, 3, 2),
+			style.Radius(6), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(pal.SurfaceHover)), components.HoverTransition,
+		).Label(label)
+		button.Children(content)
+		button.OnClick(toggle)
+	})
+}
 
-			// Level 2: Single vertical timeline rail holding interleaved Reasoning + tool rows.
-			ui.Column().Key("rail-"+g.ID).
-				Style(
-					style.Width(style.Fill),
-					style.Margin(2, 0, 2, 6),
-					style.Padding(1, 0, 1, 12),
-					style.BorderColor(pal.BorderSubtle),
-					style.Gap(2),
-					style.BorderWidth(0, 0, 0, 1),
-					components.DisclosureTransition,
-				).
-				Children(func() {
-					if !hasInterleavedReasoning && m.Reasoning != nil && len(m.Reasoning.Steps) > 0 {
-						a.renderReasoningTextRow(pal, m.Reasoning.ID, strings.Join(m.Reasoning.Steps, "\n\n"), &m.Reasoning.Open)
-					}
-					for _, item := range g.Items {
-						if item.Kind == "reasoning" {
-							a.renderReasoningTextRow(pal, item.ID, item.Detail, &item.Open)
-							continue
-						}
+func (a *App) renderToolGroup(pal components.Palette, pane *ChatPane, t *Thread, m *Message, g *ToolCallGroup, open *bool, legacyReasoning *ReasoningBlock, livePreview bool) {
+	groupLabel := a.localizedToolGroupLabel(g)
+	preview := ""
+	if livePreview {
+		preview = a.activeWorkPreview(g)
+	}
+	ui.Column().Key(g.ID).Style(style.Width(style.Fill), style.Gap(3), components.DisclosureTransition).Children(func() {
+		hdr := ui.ButtonBase().
+			Style(
+				style.Width(style.Fill),
+				style.Justify(style.Start),
+				style.Padding(3, 8, 3, 2),
+				style.Radius(7),
+				style.Gap(8),
+				style.Align(style.Center),
+				style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(pal.SurfaceHover)),
+				components.HoverTransition,
+			).
+			Label(groupLabel)
+		hdr.Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				ui.Icon(icons.wrench).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
+				ui.Text(groupLabel).Style(style.FontSize(12), style.TextColor(pal.TextMuted), style.SingleLine(true), style.MinWidth(0))
+				components.AnimatedChevron(icons.chevronR, *open, 11, pal.TextMuted)
+			})
+			if preview != "" {
+				components.TextShimmer(pal, preview, true, 11.5, 400).Style(style.Grow(1), style.MinWidth(0))
+			}
+		})
+		hdr.OnClick(func() {
+			*open = !*open
+			a.markChat()
+		})
+
+		if !*open {
+			return
+		}
+		ui.Column().Key("rail-"+g.ID).
+			Style(
+				style.Width(style.Fill), style.Margin(2, 0, 2, 6), style.Padding(1, 0, 1, 12),
+				style.BorderColor(pal.BorderSubtle), style.Gap(2), style.BorderWidth(0, 0, 0, 1),
+				components.DisclosureTransition,
+			).
+			Children(func() {
+				if legacyReasoning != nil && len(legacyReasoning.Steps) > 0 {
+					a.renderReasoningTextRow(pal, legacyReasoning.ID, strings.Join(legacyReasoning.Steps, "\n\n"), &legacyReasoning.Open)
+				}
+				for _, item := range g.Items {
+					if item.Kind == "reasoning" {
+						a.renderReasoningTextRow(pal, item.ID, item.Detail, &item.Open)
+					} else {
 						a.renderToolRailItem(pal, pane, t, m, item)
 					}
-				})
-		})
+				}
+			})
 	})
 }
 

@@ -35,6 +35,8 @@ type SavedToolItem struct {
 	ExitCode *int     `json:"exit_code,omitempty"`
 	Failed   bool     `json:"failed,omitempty"`
 	Approval string   `json:"approval,omitempty"`
+	// A missing offset in older history places the activity before the reply.
+	TextOffset int `json:"text_offset,omitempty"`
 }
 
 type SavedPlanStep struct {

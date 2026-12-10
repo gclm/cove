@@ -114,7 +114,7 @@ type Event struct {
 	Kind             EventKind
 	SessionID        string
 	Text             string
-	BlockID          string // Correlates streamed text or thinking with its final content.
+	BlockID          string // Ordered content position for streamed text, reasoning, or a tool preview.
 	ReplaceBlock     bool
 	StatusKey        string
 	StatusArgs       map[string]any

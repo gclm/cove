@@ -170,6 +170,10 @@ type ToolCallItem struct {
 	ExitCode *int
 	Open     bool
 	command  string
+
+	textOffset int // Byte offset in the turn's text where the activity first appeared.
+	afterBlock string
+	groupOpen  bool
 }
 
 // PlanStep is one item in a turn's live task / plan checklist.

@@ -474,20 +474,21 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 							repairedIDs = true
 						}
 						items = append(items, &ToolCallItem{
-							ID:       tiID,
-							ParentID: ti.ParentID,
-							Kind:     ti.Kind,
-							Action:   agent.ToolAction(ti.Action),
-							Target:   ti.Target,
-							Summary:  ti.Summary,
-							command:  ti.Command,
-							Failed:   ti.Failed,
-							Approval: ti.Approval,
-							Label:    ti.Label,
-							Meta:     ti.Meta,
-							Detail:   ti.Detail,
-							Images:   ti.Images,
-							ExitCode: ti.ExitCode,
+							ID:         tiID,
+							ParentID:   ti.ParentID,
+							Kind:       ti.Kind,
+							Action:     agent.ToolAction(ti.Action),
+							Target:     ti.Target,
+							Summary:    ti.Summary,
+							command:    ti.Command,
+							Failed:     ti.Failed,
+							Approval:   ti.Approval,
+							Label:      ti.Label,
+							Meta:       ti.Meta,
+							Detail:     ti.Detail,
+							Images:     ti.Images,
+							ExitCode:   ti.ExitCode,
+							textOffset: ti.TextOffset,
 						})
 					}
 					tg := &ToolCallGroup{
@@ -670,20 +671,21 @@ func buildSavedMessages(th *Thread) []config.SavedMessage {
 		if m.Tools != nil && len(m.Tools.Items) > 0 {
 			for _, it := range m.Tools.Items {
 				sm.Tools = append(sm.Tools, config.SavedToolItem{
-					ID:       it.ID,
-					ParentID: it.ParentID,
-					Kind:     it.Kind,
-					Action:   string(it.Action),
-					Target:   it.Target,
-					Summary:  it.Summary,
-					Command:  it.command,
-					Failed:   it.Failed,
-					Approval: it.Approval,
-					Label:    it.Label,
-					Meta:     it.Meta,
-					Detail:   truncateRunes(it.Detail, 6000),
-					Images:   it.Images,
-					ExitCode: it.ExitCode,
+					ID:         it.ID,
+					ParentID:   it.ParentID,
+					Kind:       it.Kind,
+					Action:     string(it.Action),
+					Target:     it.Target,
+					Summary:    it.Summary,
+					Command:    it.command,
+					Failed:     it.Failed,
+					Approval:   it.Approval,
+					Label:      it.Label,
+					Meta:       it.Meta,
+					Detail:     truncateRunes(it.Detail, 6000),
+					Images:     it.Images,
+					ExitCode:   it.ExitCode,
+					TextOffset: it.textOffset,
 				})
 			}
 		}
@@ -744,8 +746,8 @@ func threadMessagesFingerprint(th *Thread) string {
 				if it.ExitCode != nil {
 					code = strconv.Itoa(*it.ExitCode)
 				}
-				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s",
-					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000)))
+				writeSep(fmt.Sprintf("tc:%s:%s:%s:%s:%s:%s:%s:%t:%s:%s:%s:%s:%s:%d",
+					it.ID, it.ParentID, it.Kind, it.Action, it.Target, it.Summary, it.command, it.Failed, it.Approval, it.Label, it.Meta, code, truncateRunes(it.Detail, 6000), it.textOffset))
 				for _, path := range it.Images {
 					writeSep("img:" + path)
 				}
