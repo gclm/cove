@@ -731,7 +731,7 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 		started <- turn{req, ctx, finish}
 		return agent.NewRunHandle(finish, done), nil
 	}}
-	engine, err := NewEngine(Options{Runner: runner})
+	engine, err := NewEngine(Options{Runner: runner, PrefsPath: filepath.Join(t.TempDir(), "prefs.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +760,7 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 	}
 	send(SendMessageInput{Text: "First"})
 	first := next()
-	secondMessage := send(SendMessageInput{Text: "Second", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only"})
+	secondMessage := send(SendMessageInput{Text: "Second", Attachments: []AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}}, QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only"})
 	send(SendMessageInput{Text: "Third"})
 	snapshot, err := engine.ThreadByID(thread.ID)
 	if err != nil {
@@ -784,8 +784,11 @@ func TestSendMessageQueuesFollowUpsInOrder(t *testing.T) {
 	}
 	first.finish()
 	second := next()
-	if second.req.Prompt != "Referenced files: sample.txt\n\nSecond" || second.req.SessionID != "mock-session" || second.req.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, ParsePermissionMode("plan_only")) {
+	if !strings.HasPrefix(second.req.Prompt, "Referenced files: sample.txt\n\nSecond\n\n[Attached file: ") || len(second.req.Files) != 1 || second.req.SessionID != "mock-session" || second.req.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, ParsePermissionMode("plan_only")) {
 		t.Fatalf("unexpected second turn: %+v", second.req)
+	}
+	if data, err := os.ReadFile(second.req.Files[0]); err != nil || string(data) != "synthetic" {
+		t.Fatalf("queued attachment content: %q, %v", data, err)
 	}
 	snapshot, err = engine.ThreadByID(thread.ID)
 	if err != nil || len(snapshot.Messages) != 4 || snapshot.Messages[2].ID != secondMessage.ID {

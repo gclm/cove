@@ -50,8 +50,9 @@ type Options struct {
 }
 
 type queuedMessage struct {
-	message Message
-	input   SendMessageInput
+	message     Message
+	input       SendMessageInput
+	attachments []StagedAttachment
 }
 
 type activeRun struct {
@@ -592,9 +593,24 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 
 func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessageInput, questionID string, answer AnswerQuestionInput) (Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" && questionID == "" {
+	if text == "" && questionID == "" && len(in.Attachments) == 0 {
 		return Message{}, errors.New("message text is required")
 	}
+
+	root := AttachmentCacheDir()
+	if e.prefsPath != "" {
+		root = filepath.Join(filepath.Dir(e.prefsPath), "attachments")
+	}
+	attachments, cleanup, err := StageAttachments(root, in.Attachments)
+	if err != nil {
+		return Message{}, err
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			cleanup()
+		}
+	}()
 
 	e.mu.Lock()
 	if e.closed {
@@ -633,18 +649,21 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		Text:            text,
 		AttachedSummary: strings.TrimSpace(in.AttachedSummary),
 	}
+	// Keep only staged paths in the queue so accepted uploads survive the request.
+	accepted = true
+	in.Attachments = nil
 	if e.activeRuns[threadID] != nil {
 		in.QuotedFiles = slices.Clone(in.QuotedFiles)
-		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in})
+		th.queue = append(th.queue, queuedMessage{message: userMsg, input: in, attachments: attachments})
 		e.mu.Unlock()
 		e.bus.Publish("thread.queue", map[string]string{"thread_id": threadID})
 		return userMsg, nil
 	}
-	return userMsg, e.startTurnLocked(ctx, th, userMsg, in)
+	return userMsg, e.startTurnLocked(ctx, th, userMsg, in, attachments)
 }
 
 // startTurnLocked reserves the turn before releasing e.mu so concurrent sends queue behind it.
-func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput) error {
+func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Message, in SendMessageInput, attachments []StagedAttachment) error {
 	threadID := th.ID
 	assistantID := "msg-" + randomHex(4)
 	assistantMsg := Message{
@@ -662,6 +681,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), userMsg.Text)
 	}
 
+	promptForAgent, images, files := AttachmentPrompt(promptForAgent, attachments)
 	provider := NormalizeProvider(th.Provider)
 	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
 		th.PermissionMode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
@@ -670,6 +690,8 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		Provider:     provider,
 		WorktreePath: th.WorktreePath,
 		Prompt:       promptForAgent,
+		Images:       images,
+		Files:        files,
 		SessionID:    th.SessionID,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
@@ -1291,7 +1313,7 @@ func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	if advance {
 		next := th.queue[0]
 		th.queue = slices.Delete(th.queue, 0, 1)
-		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input)
+		_ = e.startTurnLocked(e.closeCtx, th, next.message, next.input, next.attachments)
 		return
 	}
 	e.persistThreadMessagesLocked(th)

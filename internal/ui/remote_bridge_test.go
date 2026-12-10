@@ -596,16 +596,37 @@ func TestRemoteQuestionSnapshotAndAnswer(t *testing.T) {
 	}
 }
 
+func TestDesktopPhoneAttachmentMessage(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.attachmentDir = t.TempDir()
+	app.Threads = []*Thread{{ID: "synthetic-thread", Provider: ProviderCodex, Status: StatusReady}}
+	defer app.Close()
+
+	adapter := &desktopRemoteAdapter{app: app}
+	msg, err := adapter.SendMessage(t.Context(), "synthetic-thread", core.SendMessageInput{
+		Attachments: []core.AttachmentUpload{{Name: "mock.log", Data: []byte("synthetic")}},
+	})
+	if err != nil || msg.AttachedSummary != "mock.log" {
+		t.Fatalf("unexpected user message: %+v, %v", msg, err)
+	}
+	attachment := app.Threads[0].Messages[0].Attachments[0]
+	if data, err := os.ReadFile(attachment.Path); err != nil || string(data) != "synthetic" {
+		t.Fatalf("desktop attachment contents: %q, %v", data, err)
+	}
+}
+
 func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	app := NewApp()
 	app.DisableLiveTerminal()
+	app.attachmentDir = t.TempDir()
 	defer app.Close()
 	active := &Message{ID: "mock-active", ThinkingLive: true}
 	thread := &Thread{ID: "mock-thread", Provider: ProviderCodex, Status: StatusRunning, Messages: []*Message{active}}
 	app.Runner = nil
 	app.Threads = []*Thread{thread}
 	adapter := &desktopRemoteAdapter{app: app}
-	msg, err := adapter.SendMessage(t.Context(), thread.ID, core.SendMessageInput{Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only"})
+	msg, err := adapter.SendMessage(t.Context(), thread.ID, core.SendMessageInput{Text: "Follow-up", QuotedFiles: []string{"sample.txt"}, PermissionMode: "plan_only", Attachments: []core.AttachmentUpload{{Name: "queued.log", Data: []byte("synthetic")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,13 +653,20 @@ func TestRemoteSendQueuesDuringActiveTurn(t *testing.T) {
 	if err := json.Unmarshal(payload, &response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Queued) != 1 || response.Queued[0].ID != msg.ID || response.Queued[0].Text != msg.Text {
+	if len(response.Queued) != 1 || response.Queued[0].ID != msg.ID || response.Queued[0].Text != msg.Text || response.Queued[0].AttachedSummary != "queued.log" {
 		t.Fatalf("remote detail did not expose desktop queue: %s", payload)
 	}
 	app.applyAgentEvent(thread, active, agent.Event{Kind: agent.EventDone}, nil, false)
 	if len(thread.Queue) != 0 || len(thread.Messages) != 3 || thread.Messages[1].ID != msg.ID || thread.Mode != agent.NormalizePermissionMode(agent.ProviderCodex, core.ParsePermissionMode("plan_only")) {
 		t.Fatalf("queued prompt did not start with saved settings: messages=%d, queue=%+v, mode=%q", len(thread.Messages), thread.Queue, thread.Mode)
 	}
+	if len(thread.Messages[1].Attachments) != 1 {
+		t.Fatalf("dispatched turn lost the staged attachment: %+v", thread.Messages[1])
+	}
+	if data, err := os.ReadFile(thread.Messages[1].Attachments[0].Path); err != nil || string(data) != "synthetic" {
+		t.Fatalf("dispatched attachment content: %q, %v", data, err)
+	}
+
 }
 
 func TestRemoteCreateThreadKeepsSelectedModel(t *testing.T) {

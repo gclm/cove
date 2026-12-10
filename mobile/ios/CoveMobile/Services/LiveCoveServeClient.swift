@@ -253,21 +253,23 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
     }
 
     public func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
-        let quotedFiles = chips.filter { $0.kind == .file }.map(\.label)
+        let quotedFiles = chips.filter { $0.kind == .file && $0.attachmentData == nil }.map(\.label)
         let attachedSummary = chips.isEmpty
             ? ""
-            : chips.map { $0.kind == .file ? "@\($0.label)" : "[\($0.label)]" }.joined(separator: " · ")
+            : chips.map(\.summaryLabel).joined(separator: " · ")
 
-        _ = try await send(
-            method: "POST",
-            path: "api/v1/threads/\(threadID)/messages",
-            body: [
-                "text": text,
-                "attached_summary": attachedSummary,
-                "quoted_files": quotedFiles,
-                "permission_mode": mode.wireValue
-            ]
-        )
+        let attachments = chips.compactMap { chip in
+            chip.attachmentData.map { ["name": chip.label, "data": $0.base64EncodedString()] }
+        }
+        var body: [String: Any] = [
+            "text": text,
+            "attached_summary": attachedSummary,
+            "quoted_files": quotedFiles,
+            "permission_mode": mode.wireValue
+        ]
+        if !attachments.isEmpty { body["attachments"] = attachments }
+        let suffix = attachments.isEmpty ? "" : "/attachments"
+        _ = try await send(method: "POST", path: "api/v1/threads/\(threadID)/messages\(suffix)", body: body)
         // Live streaming updates arrive incrementally over SSE (`streamEvents`).
         return ""
     }

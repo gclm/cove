@@ -778,6 +778,13 @@ func convertDesktopMessage(m *Message) core.Message {
 		Text:        m.Text,
 		IsStreaming: m.ThinkingLive,
 	}
+	if len(m.Attachments) != 0 {
+		var names []string
+		for _, attachment := range m.Attachments {
+			names = append(names, attachment.Name)
+		}
+		cm.AttachedSummary = strings.Join(names, " · ")
+	}
 	if m.Reasoning != nil {
 		cm.ReasoningDuration = m.Reasoning.Duration
 		cm.ReasoningSteps = append([]string(nil), m.Reasoning.Steps...)
@@ -1240,8 +1247,21 @@ func (d *desktopRemoteAdapter) DeleteThread(ctx context.Context, id string, remo
 
 func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string, in core.SendMessageInput) (core.Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" {
+	if text == "" && len(in.Attachments) == 0 {
 		return core.Message{}, errors.New("message text is required")
+	}
+
+	staged, cleanup, err := core.StageAttachments(d.app.attachmentsCacheDir(), in.Attachments)
+	if err != nil {
+		return core.Message{}, err
+	}
+	var ownership sync.Once
+	defer ownership.Do(cleanup)
+	var attachments []Attachment
+	for _, file := range staged {
+		attachments = append(attachments, Attachment{
+			Name: file.Name, Path: file.Path, Size: file.Size, IsImage: file.IsImage,
+		})
 	}
 
 	var out core.Message
@@ -1259,11 +1279,18 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 			result = core.ErrQuestionPending
 			return
 		}
+		// A timed-out request may have already cleaned up before the UI callback runs.
+		claimed := false
+		ownership.Do(func() { claimed = true })
+		if !claimed {
+			return
+		}
 		result = nil
 		msg := QueuedMessage{
-			ID:         d.app.nextID("msg-u"),
-			Text:       text,
-			QuotedRefs: slices.Clone(in.QuotedFiles),
+			ID:          d.app.nextID("msg-u"),
+			Text:        text,
+			QuotedRefs:  slices.Clone(in.QuotedFiles),
+			Attachments: attachments,
 		}
 		if pm := strings.TrimSpace(in.PermissionMode); pm != "" {
 			msg.PermissionMode = agent.NormalizePermissionMode(agent.Provider(th.Provider), core.ParsePermissionMode(pm))
@@ -1284,7 +1311,7 @@ func (d *desktopRemoteAdapter) SendMessage(ctx context.Context, threadID string,
 }
 
 func remoteQueuedMessage(msg QueuedMessage) core.Message {
-	return core.Message{ID: msg.ID, Role: "user", Text: formatPromptDisplay(msg.Text, msg.QuotedRefs)}
+	return convertDesktopMessage(&Message{ID: msg.ID, IsUser: true, Text: formatPromptDisplay(msg.Text, msg.QuotedRefs), Attachments: msg.Attachments})
 }
 
 // IDs include the message because some runners restart their question sequence each turn.
