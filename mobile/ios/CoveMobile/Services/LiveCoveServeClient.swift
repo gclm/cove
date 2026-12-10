@@ -762,6 +762,7 @@ private struct ThreadDTO: Decodable {
     let deleted: Int
     let pr_number: String?
     let messages: [MessageDTO]?
+    let queued_messages: [MessageDTO]?
     let diffs: [DiffFileDTO]?
 
     func toDomain() -> AgentThread {
@@ -791,7 +792,8 @@ private struct ThreadDTO: Decodable {
             deleted: deleted,
             prNumber: (pr_number?.isEmpty == false) ? pr_number : nil,
             messages: (messages ?? []).map { $0.toDomain() },
-            diffs: (diffs ?? []).map { $0.toDomain() }
+            diffs: (diffs ?? []).map { $0.toDomain() },
+            queuedMessages: queued_messages?.map { $0.toDomain() }
         )
     }
 }
