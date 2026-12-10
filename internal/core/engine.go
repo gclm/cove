@@ -649,6 +649,11 @@ func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessag
 		Text:            text,
 		AttachedSummary: strings.TrimSpace(in.AttachedSummary),
 	}
+	for _, attachment := range attachments {
+		if attachment.IsImage {
+			userMsg.ImageFiles = append(userMsg.ImageFiles, attachment.Path)
+		}
+	}
 	// Keep only staged paths in the queue so accepted uploads survive the request.
 	accepted = true
 	in.Attachments = nil

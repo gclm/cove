@@ -175,7 +175,7 @@ public struct ThreadDetailView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(thread.messages) { turn in
                         if turn.role == .user {
-                            userBubble(turn)
+                            userBubble(turn, threadID: thread.id)
                         } else {
                             assistantTurnView(turn, thread: thread, isLastAssistant: turn.id == lastAssistantID)
                         }
@@ -298,7 +298,15 @@ public struct ThreadDetailView: View {
         }
     }
 
-    private func userBubble(_ turn: ChatTurn) -> some View {
+    private func messageImages(_ turn: ChatTurn, threadID: String) -> some View {
+        ForEach(turn.images ?? []) { image in
+            ChatImagePreview(image: image) {
+                try await store.fetchMessageImage(threadID: threadID, messageID: turn.id, image: image)
+            }
+        }
+    }
+
+    private func userBubble(_ turn: ChatTurn, threadID: String) -> some View {
         HStack {
             Spacer(minLength: 44)
             VStack(alignment: .leading, spacing: 5) {
@@ -307,7 +315,10 @@ public struct ThreadDetailView: View {
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(pal.textMuted)
                 }
-                CoveMarkdownView(turn.text, baseFontSize: 14, compact: true)
+                if !turn.text.isEmpty {
+                    CoveMarkdownView(turn.text, baseFontSize: 14, compact: true)
+                }
+                messageImages(turn, threadID: threadID)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -505,6 +516,8 @@ public struct ThreadDetailView: View {
                     }
                 }
             }
+
+            messageImages(turn, threadID: thread.id)
 
             // Diff summary card on the latest assistant turn when uncommitted diffs exist
             if isLastAssistant, !thread.diffs.isEmpty {
@@ -1098,6 +1111,44 @@ private struct AgentQuestionCard: View {
         Task {
             await onAnswer(answers)
             sending = false
+        }
+    }
+}
+
+private struct ChatImagePreview: View {
+    let image: ChatImage
+    let load: () async throws -> Data?
+    @State private var preview: CGImage?
+
+    var body: some View {
+        Group {
+            if let preview {
+                Image(preview, scale: 1, label: Text(verbatim: image.alt))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 480, maxHeight: 300, alignment: .leading)
+                    .clipShape(.rect(cornerRadius: 10))
+            } else if !image.alt.isEmpty {
+                Text(verbatim: image.alt)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: image) {
+            do {
+                guard let data = try await load(),
+                      let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }
+                let options = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1440
+                ] as CFDictionary
+                let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+                try Task.checkCancellation()
+                preview = thumbnail
+            } catch {
+                // Keep the image description visible when a preview is unavailable.
+            }
         }
     }
 }

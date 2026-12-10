@@ -782,6 +782,9 @@ func convertDesktopMessage(m *Message) core.Message {
 		var names []string
 		for _, attachment := range m.Attachments {
 			names = append(names, attachment.Name)
+			if attachment.IsImage && attachment.Path != "" {
+				cm.ImageFiles = append(cm.ImageFiles, attachment.Path)
+			}
 		}
 		cm.AttachedSummary = strings.Join(names, " · ")
 	}
@@ -802,6 +805,7 @@ func convertDesktopMessage(m *Message) core.Message {
 				continue
 			}
 			cm.Tools = append(cm.Tools, convertDesktopTool(it))
+			cm.ImageFiles = append(cm.ImageFiles, it.Images...)
 		}
 	}
 	return cm
