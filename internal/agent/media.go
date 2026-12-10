@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +16,49 @@ import (
 )
 
 const maxInlineMediaBytes = 15 << 20 // 15 MiB
+
+func acpImageMIME(path string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return ""
+	}
+}
+
+func readPromptImage(path string) (string, []byte, error) {
+	mime := acpImageMIME(path)
+	if mime == "" {
+		return "", nil, fmt.Errorf("unsupported image format: %s", path)
+	}
+	const maxPromptImageBytes = 10 << 20
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxPromptImageBytes {
+		return "", nil, fmt.Errorf("cannot attach image %s: expected a regular file up to 10 MiB", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxPromptImageBytes+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(raw) == 0 || len(raw) > maxPromptImageBytes {
+		return "", nil, fmt.Errorf("cannot attach image %s: expected 1 byte to 10 MiB", path)
+	}
+	return mime, raw, nil
+}
 
 // mediaDirOverride lets unit tests redirect saved inline media to t.TempDir().
 var mediaDirOverride string

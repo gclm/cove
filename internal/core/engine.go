@@ -47,6 +47,19 @@ type Options struct {
 	CreatePRFunc  func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
 }
 
+type activeRun struct {
+	messageID string
+	cancel    context.CancelFunc
+	handle    *agent.RunHandle // Set under Engine.mu while this run still owns the thread.
+}
+
+func (r *activeRun) stop() {
+	if r != nil {
+		r.cancel()
+		r.handle.Cancel()
+	}
+}
+
 // Engine is Cove's UI-agnostic workspace orchestrator.
 type Engine struct {
 	mu           sync.RWMutex
@@ -56,7 +69,7 @@ type Engine struct {
 	repos        []Repo
 	threads      []*Thread
 	approvals    []*Approval
-	activeRuns   map[string]*agent.RunHandle
+	activeRuns   map[string]*activeRun
 	runner       agent.Runner
 	hookServer   *agent.HookServer
 	bus          *EventBus
@@ -108,7 +121,7 @@ func NewEngine(opts Options) (*Engine, error) {
 			Version:       ver,
 			Online:        true,
 		},
-		activeRuns:   map[string]*agent.RunHandle{},
+		activeRuns:   map[string]*activeRun{},
 		runner:       runner,
 		bus:          NewEventBus(defaultRingCapacity),
 		notifier:     opts.Notifier,
@@ -148,16 +161,17 @@ func (e *Engine) Close() error {
 	e.closeCancel()
 	e.mu.Lock()
 	e.closed = true
-	handles := make([]*agent.RunHandle, 0, len(e.activeRuns))
-	for id, h := range e.activeRuns {
-		handles = append(handles, h)
+	runs := make([]*activeRun, 0, len(e.activeRuns))
+	for id, run := range e.activeRuns {
+		runs = append(runs, run)
+		e.persistThreadMessagesLocked(e.findThreadLocked(id))
 		delete(e.activeRuns, id)
 	}
 	hs := e.hookServer
 	e.mu.Unlock()
 
-	for _, h := range handles {
-		h.Cancel()
+	for _, run := range runs {
+		run.stop()
 	}
 	var closeErr error
 	if hs != nil {
@@ -363,6 +377,9 @@ func (e *Engine) agentCatalogLocked() []AgentInfo {
 		{agent.ProviderAntigravity, "Antigravity", "Antigravity"},
 		{agent.ProviderOpenCode, "OpenCode", "OpenCode"},
 		{agent.ProviderHermes, "Hermes", "Hermes"},
+		{agent.ProviderZCode, "ZCode", "ZCode"},
+		{agent.ProviderPi, "Pi", "Pi"},
+		{agent.ProviderGrok, "Grok Build", "Grok Build"},
 	}
 	out := make([]AgentInfo, 0, len(defs))
 	for _, d := range defs {
@@ -392,7 +409,13 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 	defer e.mu.RUnlock()
 	for _, t := range e.threads {
 		if t.ID == id {
-			return cloneThread(t, true), nil
+			snapshot := cloneThread(t, true)
+			if e.activeRuns[id] == nil {
+				if message, ok := textQuestionMessage(t); ok {
+					snapshot.Messages[len(snapshot.Messages)-1] = message
+				}
+			}
+			return snapshot, nil
 		}
 	}
 	return Thread{}, ErrThreadNotFound
@@ -401,7 +424,7 @@ func (e *Engine) ThreadByID(id string) (Thread, error) {
 // CreateThread creates a new task thread (with an isolated Git worktree when requested),
 // persists it, and launches the initial agent turn when Prompt is non-empty.
 func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread, error) {
-	provider := normalizeProvider(in.Provider)
+	provider := NormalizeProvider(in.Provider)
 	workspaceMode := strings.TrimSpace(in.WorkspaceMode)
 	if workspaceMode == "" {
 		workspaceMode = "worktree"
@@ -500,6 +523,8 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 		Workspace:    workspaceMode,
 		Provider:     string(provider),
 		Model:        strings.TrimSpace(in.Model),
+		ModelID:      strings.TrimSpace(in.Model),
+		mode:         agent.DefaultPermissionMode(provider),
 		Status:       "ready",
 		UpdatedAt:    time.Now().UTC(),
 	}
@@ -523,22 +548,47 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 
 // SendMessage appends a user turn and starts a streaming agent run in the background.
 func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessageInput) (Message, error) {
+	return e.sendMessage(ctx, threadID, in, "", AnswerQuestionInput{})
+}
+
+func (e *Engine) sendMessage(ctx context.Context, threadID string, in SendMessageInput, questionID string, answer AnswerQuestionInput) (Message, error) {
 	text := strings.TrimSpace(in.Text)
-	if text == "" {
+	if text == "" && questionID == "" {
 		return Message{}, errors.New("message text is required")
 	}
 
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return Message{}, errors.New("engine is closed")
+	}
 	th := e.findThreadLocked(threadID)
 	if th == nil {
 		e.mu.Unlock()
 		return Message{}, ErrThreadNotFound
 	}
+	if questionID != "" {
+		message, ok := textQuestionMessage(th)
+		if !ok || e.activeRuns[threadID] != nil || message.Questions[0].ID != questionID {
+			e.mu.Unlock()
+			return Message{}, ErrQuestionClosed
+		}
+		question := message.Questions[0]
+		if !answer.Validate(question.Items, false) {
+			e.mu.Unlock()
+			return Message{}, ErrQuestionAnswer
+		}
+		text = agent.FormatQuestionReply(question.Items, answer.Answers, "Other")
+	} else if len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].hasPendingQuestion() {
+		e.mu.Unlock()
+		return Message{}, ErrQuestionPending
+	}
 
-	// Cancel any existing run on this thread before starting the next turn.
-	if prev := e.activeRuns[threadID]; prev != nil {
-		prev.Cancel()
-		delete(e.activeRuns, threadID)
+	prev := e.activeRuns[threadID]
+	if prev != nil && len(th.Messages) > 0 {
+		previous := &th.Messages[len(th.Messages)-1]
+		previous.IsStreaming = false
+		previous.Questions = nil
 	}
 
 	userMsg := Message{
@@ -563,28 +613,34 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 		promptForAgent = fmt.Sprintf("Referenced files: %s\n\n%s", strings.Join(in.QuotedFiles, ", "), text)
 	}
 
-	runModel := th.ModelID
-	if runModel == "" {
-		runModel = th.Model
+	provider := NormalizeProvider(th.Provider)
+	if raw := strings.TrimSpace(in.PermissionMode); raw != "" {
+		th.mode = agent.NormalizePermissionMode(provider, ParsePermissionMode(raw))
 	}
 	req := agent.RunRequest{
-		Provider:     normalizeProvider(th.Provider),
+		Provider:     provider,
 		WorktreePath: th.WorktreePath,
 		Prompt:       promptForAgent,
 		SessionID:    th.SessionID,
-		Model:        runModel,
+		Model:        th.ModelID,
 		Effort:       th.Effort,
-		Mode:         parsePermissionMode(in.PermissionMode),
+		Mode:         agent.NormalizePermissionMode(provider, th.mode),
 		ThreadID:     th.ID,
 	}
 	if e.hookServer != nil {
 		req.HookURL = e.hookServer.ThreadURL(th.ID)
 	}
+	// Register the turn before Start, which may block or emit events synchronously.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	run := &activeRun{messageID: assistantID, cancel: cancel}
+	e.activeRuns[threadID] = run
+	e.bgWG.Add(1)
 
 	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
 	e.mu.Unlock()
 
+	prev.stop()
 	e.bus.Publish("message.added", map[string]any{
 		"thread_id": threadID,
 		"message":   userMsg,
@@ -595,24 +651,32 @@ func (e *Engine) SendMessage(ctx context.Context, threadID string, in SendMessag
 		"snippet":   "工作中…",
 	})
 
-	runCtx := context.WithoutCancel(ctx)
 	handle, err := e.runner.Start(runCtx, req, func(ev agent.Event) {
 		e.applyAgentEvent(threadID, assistantID, ev)
 	})
 	if err != nil {
+		defer e.bgWG.Done()
+		defer cancel()
 		e.applyAgentEvent(threadID, assistantID, agent.Event{Kind: agent.EventError, Err: err.Error()})
+		e.finishTurn(threadID, run)
 		return userMsg, err
 	}
 
 	e.mu.Lock()
-	e.activeRuns[threadID] = handle
+	stillActive := e.activeRuns[threadID] == run
+	if stillActive {
+		run.handle = handle
+	}
 	e.mu.Unlock()
+	if !stillActive {
+		handle.Cancel()
+	}
 
-	e.bgWG.Add(1)
 	go func() {
 		defer e.bgWG.Done()
+		defer cancel()
 		<-handle.Done()
-		e.finishTurn(threadID, assistantID, handle)
+		e.finishTurn(threadID, run)
 	}()
 
 	return userMsg, nil
@@ -626,25 +690,32 @@ func (e *Engine) CancelThread(threadID string) error {
 		e.mu.Unlock()
 		return ErrThreadNotFound
 	}
-	h := e.activeRuns[threadID]
+	run := e.activeRuns[threadID]
 	delete(e.activeRuns, threadID)
 	th.Status = "ready"
 	th.Snippet = "已取消运行"
 	th.UpdatedAt = time.Now().UTC()
 	if len(th.Messages) > 0 {
-		th.Messages[len(th.Messages)-1].IsStreaming = false
+		message := &th.Messages[len(th.Messages)-1]
+		message.IsStreaming = false
+		message.Questions = nil
 	}
+	e.persistThreadMessagesLocked(th)
 	e.persistLocked()
+	runCount, pendCount := e.countsLocked()
+	notifier := e.notifier
+	stopped := cloneThread(th, false)
 	e.mu.Unlock()
 
-	if h != nil {
-		h.Cancel()
-	}
+	run.stop()
 	e.bus.Publish("thread.status", map[string]any{
 		"thread_id": threadID,
 		"status":    "ready",
 		"snippet":   "已取消运行",
 	})
+	if notifier != nil {
+		notifier.OnThreadStatusChanged(stopped, runCount, pendCount)
+	}
 	return nil
 }
 
@@ -688,7 +759,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 		return ErrThreadNotFound
 	}
 	th := e.threads[idx]
-	h := e.activeRuns[threadID]
+	run := e.activeRuns[threadID]
 	delete(e.activeRuns, threadID)
 	e.threads = append(e.threads[:idx], e.threads[idx+1:]...)
 
@@ -704,9 +775,7 @@ func (e *Engine) DeleteThread(ctx context.Context, threadID string, removeWorktr
 	e.persistLocked()
 	e.mu.Unlock()
 
-	if h != nil {
-		h.Cancel()
-	}
+	run.stop()
 	if prefsPath != "" {
 		_ = os.Remove(filepath.Join(filepath.Dir(prefsPath), "threads", threadID+".json"))
 	}
@@ -764,7 +833,10 @@ func (e *Engine) ResolveApproval(approvalID, decision string) (Approval, error) 
 	}
 	target.Decision = norm
 	threadID := target.ThreadID
-	handle := e.activeRuns[threadID]
+	var handle *agent.RunHandle
+	if run := e.activeRuns[threadID]; run != nil {
+		handle = run.handle
+	}
 	hs := e.hookServer
 	resolved := *target
 
@@ -932,7 +1004,7 @@ func (e *Engine) CreatePR(ctx context.Context, threadID, title, body string) (PR
 func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 	switch ev.EventName {
 	case "PreToolUse":
-		e.registerApproval(ev.ThreadID, ev.ApprovalID, ev.ToolName, ev.Command)
+		e.registerApproval(ev.ThreadID, "", ev.ApprovalID, ev.ToolName, ev.Command)
 	case "Stop":
 		e.mu.Lock()
 		if th := e.findThreadLocked(ev.ThreadID); th != nil {
@@ -959,7 +1031,7 @@ func (e *Engine) handleHookEvent(ev agent.HookEvent) {
 	}
 }
 
-func (e *Engine) registerApproval(threadID, approvalID, toolName, command string) {
+func (e *Engine) registerApproval(threadID, assistantID, approvalID, toolName, command string) {
 	if approvalID == "" {
 		approvalID = "appr-" + randomHex(4)
 	}
@@ -968,6 +1040,10 @@ func (e *Engine) registerApproval(threadID, approvalID, toolName, command string
 	}
 
 	e.mu.Lock()
+	if run := e.activeRuns[threadID]; assistantID != "" && (run == nil || run.messageID != assistantID) {
+		e.mu.Unlock()
+		return
+	}
 	th := e.findThreadLocked(threadID)
 	repoName, branch, relPath, provider := "cove", "main", ".", "claude"
 	if th != nil {
@@ -1011,35 +1087,26 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		if cmd == "" {
 			cmd = ev.ApprovalHeadline
 		}
-		e.registerApproval(threadID, ev.ApprovalID, ev.ToolLabel, cmd)
+		e.registerApproval(threadID, assistantID, ev.ApprovalID, ev.ToolLabel, cmd)
 		return
 	}
 
 	e.mu.Lock()
+	if run := e.activeRuns[threadID]; run == nil || run.messageID != assistantID {
+		e.mu.Unlock()
+		return
+	}
 	th := e.findThreadLocked(threadID)
-	if th == nil {
-		e.mu.Unlock()
-		return
-	}
-	var msg *Message
-	for i := range th.Messages {
-		if th.Messages[i].ID == assistantID {
-			msg = &th.Messages[i]
-			break
-		}
-	}
-	if msg == nil {
-		e.mu.Unlock()
-		return
-	}
+	msg := &th.Messages[len(th.Messages)-1]
 
 	var pubKind string
 	var pubPayload any
 
 	switch ev.Kind {
 	case agent.EventSession:
-		if ev.SessionID != "" {
+		if ev.SessionID != "" && th.SessionID != ev.SessionID {
 			th.SessionID = ev.SessionID
+			e.persistLocked()
 		}
 	case agent.EventThinking:
 		if txt := strings.TrimSpace(ev.Text); txt != "" {
@@ -1052,6 +1119,10 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		th.Snippet = truncate(strings.TrimSpace(msg.Text), 64)
 		pubKind = "message.delta"
 		pubPayload = map[string]any{"thread_id": threadID, "message_id": assistantID, "delta": ev.Text}
+	case agent.EventQuestions:
+		e.applyQuestionLocked(th, msg, ev)
+		pubKind = "question.updated"
+		pubPayload = map[string]string{"thread_id": threadID}
 	case agent.EventPlan:
 		steps := make([]PlanStep, 0, len(ev.PlanSteps))
 		for i, st := range ev.PlanSteps {
@@ -1100,6 +1171,7 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 		}
 	case agent.EventError:
 		msg.IsStreaming = false
+		msg.Questions = nil
 		if ev.Err != "" {
 			if msg.Text != "" {
 				msg.Text += "\n\n"
@@ -1119,44 +1191,40 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	}
 }
 
-func (e *Engine) finishTurn(threadID, assistantID string, handle *agent.RunHandle) {
+func (e *Engine) finishTurn(threadID string, run *activeRun) {
 	e.mu.Lock()
-	if e.activeRuns[threadID] == handle {
-		delete(e.activeRuns, threadID)
+	if e.activeRuns[threadID] != run {
+		e.mu.Unlock()
+		// A stopped run may have made edits before its process exited.
+		_, _ = e.RefreshThreadDiffs(e.closeCtx, threadID)
+		return
 	}
+	delete(e.activeRuns, threadID)
 	th := e.findThreadLocked(threadID)
-	var thSnap *Thread
-	if th != nil {
-		for i := range th.Messages {
-			if th.Messages[i].ID == assistantID {
-				th.Messages[i].IsStreaming = false
-			}
-		}
-		if th.Status == "running" {
-			th.Status = "ready"
-		}
-		th.UpdatedAt = time.Now().UTC()
-		e.persistThreadMessagesLocked(th)
-		e.persistLocked()
-		c := cloneThread(th, false)
-		thSnap = &c
+	message := &th.Messages[len(th.Messages)-1]
+	if th.Status == "running" || len(message.Questions) > 0 && th.Status == "waiting" && !e.hasPendingApprovalLocked(threadID) {
+		th.Status = "ready"
 	}
+	message.IsStreaming = false
+	message.Questions = nil
+	th.UpdatedAt = time.Now().UTC()
+	e.persistThreadMessagesLocked(th)
+	e.persistLocked()
+	thSnap := cloneThread(th, false)
 	runCount, pendCount := e.countsLocked()
 	notifier := e.notifier
 	e.mu.Unlock()
 
 	// Refresh git diffs asynchronously after turn finishes.
-	_, _ = e.RefreshThreadDiffs(context.Background(), threadID)
+	_, _ = e.RefreshThreadDiffs(e.closeCtx, threadID)
 
-	if thSnap != nil {
-		e.bus.Publish("thread.finished", map[string]any{
-			"thread_id": thSnap.ID,
-			"status":    thSnap.Status,
-			"snippet":   thSnap.Snippet,
-		})
-		if notifier != nil {
-			notifier.OnThreadStatusChanged(*thSnap, runCount, pendCount)
-		}
+	e.bus.Publish("thread.finished", map[string]any{
+		"thread_id": thSnap.ID,
+		"status":    thSnap.Status,
+		"snippet":   thSnap.Snippet,
+	})
+	if notifier != nil {
+		notifier.OnThreadStatusChanged(thSnap, runCount, pendCount)
 	}
 }
 
@@ -1264,6 +1332,9 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			Workspace:    st.Workspace,
 			Provider:     st.Provider,
 			Model:        modelName,
+			ModelID:      st.ModelID,
+			Effort:       st.Effort,
+			mode:         savedThreadMode(st),
 			SessionID:    st.SessionID,
 			Status:       "ready",
 			UpdatedAt:    updatedAt,
@@ -1329,7 +1400,9 @@ func (e *Engine) persistLocked() {
 			WorktreePath: t.WorktreePath,
 			Workspace:    t.Workspace,
 			Provider:     t.Provider,
-			ModelID:      t.Model,
+			ModelID:      t.ModelID,
+			Effort:       t.Effort,
+			ModeKey:      string(t.mode),
 			ModelLabel:   t.Model,
 			SessionID:    t.SessionID,
 		})
@@ -1443,7 +1516,7 @@ func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body st
 	return PRResult{Number: num, URL: urlStr}, nil
 }
 
-func normalizeProvider(raw string) agent.Provider {
+func NormalizeProvider(raw string) agent.Provider {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "codex":
 		return agent.ProviderCodex
@@ -1453,20 +1526,36 @@ func normalizeProvider(raw string) agent.Provider {
 		return agent.ProviderOpenCode
 	case "hermes":
 		return agent.ProviderHermes
+	case "zcode":
+		return agent.ProviderZCode
+	case "pi":
+		return agent.ProviderPi
+	case "grok":
+		return agent.ProviderGrok
 	default:
 		return agent.ProviderClaude
 	}
 }
 
-func parsePermissionMode(raw string) agent.PermissionMode {
+func ParsePermissionMode(raw string) agent.PermissionMode {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "auto_edit", "autoedit", "auto":
 		return agent.ModeAuto
 	case "plan_only", "plan":
 		return agent.ModePlan
-	default:
+	case "ask":
 		return agent.ModeAsk
+	default:
+		return agent.PermissionMode(strings.TrimSpace(raw))
 	}
+}
+
+func savedThreadMode(thread config.SavedThread) agent.PermissionMode {
+	provider := NormalizeProvider(thread.Provider)
+	if thread.ModeKey != "" {
+		return agent.NormalizePermissionMode(provider, agent.PermissionMode(thread.ModeKey))
+	}
+	return agent.PermissionModeFromLegacyInt(provider, thread.Mode)
 }
 
 func normalizeDecision(raw string) string {

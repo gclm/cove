@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 
 	"cove/internal/agent"
 	"cove/internal/components"
@@ -863,8 +864,13 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 	if t.AgentTermCmd == "" {
 		a.ensureAgentTUI(t, false)
 	}
+	if tab.sessionLinkOpen == nil {
+		tab.sessionLinkOpen = ui.NewSignal(false)
+		tab.sessionLinkDraft = ui.NewSignal("")
+	}
 
 	ui.Column().Key("tui-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.Background(pal.Background)).Children(func() {
+		a.renderTerminalSessionLink(pal, tab, t)
 		// Slim TUI toolbar: CLI command preview + PTY status badge + Restart + Diff refresh.
 		ui.Row().
 			Style(
@@ -891,6 +897,15 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 				})
 
 				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					if t.SessionID == "" {
+						components.GhostButton(pal, a.t("chat.tuiLinkSession"), nil, pal.TextMuted, false).
+							Key("tui-link-" + tab.ID).
+							OnClick(func() {
+								a.focusPane(pane)
+								tab.sessionLinkDraft.Set("")
+								tab.sessionLinkOpen.Set(true)
+							})
+					}
 					components.GhostButton(pal, a.t("chat.tuiRestart"), icons.refresh, pal.TextMuted, false).
 						Key("tui-restart-" + tab.ID).
 						OnClick(func() {
@@ -953,6 +968,31 @@ func (a *App) renderAgentTUIView(pal components.Palette, pane *ChatPane, tab *Ch
 					})
 				}
 			})
+		})
+	})
+}
+
+func (a *App) renderTerminalSessionLink(pal components.Palette, tab *ChatTab, th *Thread) {
+	components.Modal(pal, tab.sessionLinkOpen, 360, a.t("chat.tuiLinkSession"), func() {
+		submit := func() {
+			id := strings.TrimSpace(tab.sessionLinkDraft.Peek())
+			if id == "" || strings.HasPrefix(id, "-") || strings.ContainsFunc(id, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r)
+			}) {
+				return
+			}
+			// An automatic callback can bind this thread while the dialog is open.
+			if th.SessionID == "" {
+				a.setThreadSession(th, id)
+			}
+			tab.sessionLinkOpen.Set(false)
+			a.markChat()
+		}
+		components.TextField(pal, "tui-session-id-"+tab.ID, tab.sessionLinkDraft, a.t("chat.tuiSessionID")).
+			OnSubmit(submit).AutoFocus()
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(8)).Children(func() {
+			components.SecondaryButton(pal, a.t("rename.cancel"), nil).OnClick(func() { tab.sessionLinkOpen.Set(false) })
+			components.PrimaryButton(pal, a.t("rename.save"), nil).OnClick(submit)
 		})
 	})
 }
@@ -1626,7 +1666,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		beforeText := ui.NewMemo(func() string {
 			_ = textSig.Get()
 			_ = doneSig.Get()
-			text, _, _ := resolveMessageQuestions(m, displayMessageText(t, m))
+			text, _, _ := resolveMessageQuestions(t, m, displayMessageText(t, m))
 			return text
 		})
 		body := markdown.Stream(func() string {
@@ -1655,10 +1695,13 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}()
 
 			displayText := displayMessageText(t, m)
-			_, qCard, afterText := resolveMessageQuestions(m, displayText)
+			_, qCard, afterText := resolveMessageQuestions(t, m, displayText)
 			isLast := len(t.Messages) > 0 && t.Messages[len(t.Messages)-1] == m
 			if qCard != nil {
 				a.renderQuestionCard(pal, pane, tab, t, m, qCard, isLast)
+			}
+			for _, card := range m.LiveQuestions {
+				a.renderQuestionCard(pal, pane, tab, t, m, card, isLast)
 			}
 			if afterText != "" {
 				wt := ""
@@ -1684,7 +1727,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderApprovalCard(pal, pane, t, m, ap)
 			}
 
-			hasText := strings.TrimSpace(displayText) != "" || qCard != nil
+			hasText := strings.TrimSpace(displayText) != "" || qCard != nil || len(m.LiveQuestions) > 0
 			if !m.ThinkingLive && hasText {
 				canRetry := isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(

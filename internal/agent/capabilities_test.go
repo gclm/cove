@@ -92,7 +92,7 @@ func TestHelperClaudeStream(t *testing.T) {
 							"questions": []map[string]any{
 								{
 									"question": "Which target?",
-									"options":  []string{"Fast", "Safe"},
+									"options":  []map[string]string{{"label": "Fast (Recommended)"}, {"label": "Safe"}},
 								},
 							},
 						},
@@ -189,11 +189,14 @@ func TestClaudeStreamBidirectionalApprovalQuestionImagesAndSuggestions(t *testin
 				mu.Unlock()
 				go hRef.ResolveApproval(ev.ApprovalID, ApprovalAllowOnce)
 			}
-			if ev.Kind == EventQuestions && ev.QuestionID != "" && hRef != nil {
+			if ev.Kind == EventQuestions && ev.QuestionID != "" && ev.QuestionRequest != nil {
+				if ev.QuestionRequest.Reply([]QuestionAnswer{}) {
+					t.Error("Claude accepted an empty questionnaire")
+				}
+				replied := ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{0}}})
 				mu.Lock()
-				sawQuestion = true
+				sawQuestion = replied
 				mu.Unlock()
-				go hRef.ResolveUserInput(ev.QuestionID, "[1] Fast")
 			}
 		},
 	)
@@ -233,7 +236,7 @@ func TestClaudeStreamBidirectionalApprovalQuestionImagesAndSuggestions(t *testin
 			gotUsage = ev.Usage
 		}
 	}
-	if !strings.Contains(gotText, "img=true approved=true ans=[1] Fast") {
+	if !strings.Contains(gotText, "img=true approved=true ans=Fast (Recommended)") {
 		t.Fatalf("unexpected assistant text: %q", gotText)
 	}
 	if len(gotSuggestions) != 1 || gotSuggestions[0] != "Run unit tests next" {
@@ -359,7 +362,7 @@ func TestHelperCodexAppServer(t *testing.T) {
 					"isBlocking": true,
 					"itemId":     "ask-1",
 					"questions": []map[string]any{
-						{"id": "q_db", "question": "Choose database", "options": []map[string]any{{"label": "SQLite"}, {"label": "Postgres"}}},
+						{"id": "q_db", "question": "Choose database", "isSecret": true, "options": []map[string]any{{"label": "SQLite"}, {"label": "Postgres"}}},
 					},
 				},
 			})
@@ -467,10 +470,17 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 				}(ev.ApprovalID)
 			}
 			if ev.Kind == EventQuestions && ev.QuestionID != "" {
-				go func(questionID string) {
-					<-handleReady
-					handle.ResolveUserInput(questionID, "[2] Postgres")
-				}(ev.QuestionID)
+				encoded, err := json.Marshal(ev.Questions)
+				if err != nil || !strings.Contains(string(encoded), `"is_secret":true`) {
+					t.Errorf("Codex secret input was not marked in the question payload: %s (%v)", encoded, err)
+				}
+				if ev.QuestionRequest == nil || !ev.QuestionRequest.Reply([]QuestionAnswer{{Selected: []int{1}}}) {
+					t.Error("Codex should accept a structured choice")
+					go func() {
+						<-handleReady
+						handle.ResolveUserInput(ev.QuestionID, "[2] Postgres")
+					}()
+				}
 			}
 		},
 	)
@@ -522,7 +532,7 @@ func TestCodexAppServerApprovalUserInputSteerAndContextWindow(t *testing.T) {
 			t.Fatalf("a retrying diagnostic must not fail the turn: %s", ev.Err)
 		}
 	}
-	if !strings.Contains(gotText, "perm=acceptForSession db=[2] Postgres steer=Keep backwards compatibility") {
+	if !strings.Contains(gotText, "perm=acceptForSession db=Postgres steer=Keep backwards compatibility") {
 		t.Fatalf("unexpected Codex app-server text: %q", gotText)
 	}
 	if gotUsage == nil || gotUsage.TotalTokens != 3500 || gotUsage.ContextWindow != 272000 || gotUsage.ContextUsed != 1200 {

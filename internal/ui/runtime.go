@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -662,6 +663,14 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		return
 	}
 	th.cancelTurn()
+	th.agentTermToken = ""
+	var terminalDone <-chan struct{}
+	if th.AgentTerm != nil {
+		terminalDone = th.AgentTerm.Done()
+		th.AgentTerm.Close()
+		th.AgentTerm = nil
+		th.AgentTermCmd = ""
+	}
 
 	th.Status = StatusRunning
 	th.StartedAt = time.Now()
@@ -760,6 +769,15 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	startedAt := th.StartedAt
 
 	go func() {
+		// The TUI may still be writing its transcript while the PTY shuts down.
+		if terminalDone != nil {
+			select {
+			case <-terminalDone:
+			case <-turnCtx.Done():
+				finishTurn()
+				return
+			}
+		}
 		baseline := turnDiffBaseline{StartedAt: startedAt}
 		if !isDemo && hasGit && wtPath != "" {
 			baseline.Head = git.HeadSHA(turnCtx, wtPath)
@@ -850,6 +868,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteDelta(th.ID)
 			case agent.EventDone:
 				a.publishRemoteEvent("thread.finished", map[string]string{"thread_id": th.ID})
+			case agent.EventQuestions:
+				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
 			case agent.EventApproval:
 				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
 			case agent.EventToolStart, agent.EventToolEnd, agent.EventPlan, agent.EventError:
@@ -876,12 +896,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	switch ev.Kind {
 	case agent.EventSession:
-		if ev.SessionID != "" && ev.SessionID != th.SessionID {
-			th.SessionID = ev.SessionID
-			if !th.IsDemo {
-				a.savePreferences()
-			}
-		}
+		a.setThreadSession(th, ev.SessionID)
 
 	case agent.EventThinking:
 		if ev.BlockID != "" {
@@ -1056,11 +1071,17 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventQuestions:
 		if len(ev.Questions) > 0 {
-			st := newQuestionCardState(ev.Questions, true)
-			st.QuestionID = ev.QuestionID
-			msg.Questions = st
-			if ev.QuestionID != "" {
-				th.Status = StatusWaiting
+			card := newQuestionCardState(ev.Questions, true)
+			if ev.QuestionRequest != nil {
+				card.ID = a.nextID("q")
+				card.Responder = ev.QuestionRequest
+				msg.LiveQuestions = append(msg.LiveQuestions, card)
+			} else {
+				card.QuestionID = ev.QuestionID
+				msg.Questions = card
+				if ev.QuestionID != "" {
+					th.Status = StatusWaiting
+				}
 			}
 		}
 
@@ -1274,6 +1295,9 @@ func (a *App) appendAgentStatus(msg *Message, text string) {
 func (m *Message) finishStream() {
 	m.textBlocks = nil
 	m.ThinkingLive = false
+	for _, card := range m.LiveQuestions {
+		card.Responder = nil
+	}
 	m.WorkOpen = false
 	m.WorkLiveCollapsed = false
 	if m.Reasoning != nil {
@@ -1755,9 +1779,25 @@ func (a *App) openThreadInIDE(th *Thread) {
 	}
 }
 
+func (a *App) setThreadSession(th *Thread, sessionID string) {
+	if sessionID != "" && sessionID != th.SessionID {
+		th.SessionID = sessionID
+		if !th.IsDemo {
+			a.savePreferences()
+		}
+	}
+}
+
 func (a *App) handleHookEvent(ev agent.HookEvent) {
 	a.runOnUI(func() {
 		th := a.threadByID(ev.ThreadID)
+		if ev.SessionToken != "" {
+			// A closing terminal can report Stop after a new launch in the same tab.
+			if th != nil && th.agentTermToken == ev.SessionToken && strings.EqualFold(ev.EventName, "Stop") {
+				a.setThreadSession(th, strings.TrimSpace(ev.SessionID))
+			}
+			return
+		}
 		if th == nil {
 			th = a.activeThread()
 		}
@@ -1914,9 +1954,12 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	if th == nil {
 		return
 	}
-	if restart && th.AgentTerm != nil {
-		th.AgentTerm.Close()
-		th.AgentTerm = nil
+	if restart {
+		th.agentTermToken = ""
+		if th.AgentTerm != nil {
+			th.AgentTerm.Close()
+			th.AgentTerm = nil
+		}
 	}
 
 	req := agent.RunRequest{
@@ -1942,6 +1985,11 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	// avoid two processes mutating the same session/worktree concurrently.
 	th.cancelTurn()
 
+	var sessionToken string
+	if req.Provider == agent.ProviderClaude && a.HookServer != nil {
+		sessionToken = rand.Text()
+		req.HookURL = a.HookServer.ThreadURL(th.ID) + "?tui=" + sessionToken
+	}
 	resolvedSpec, err := agent.BuildInteractiveCommand(req, true)
 	if err != nil {
 		th.AgentTermErr = err.Error()
@@ -1977,6 +2025,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		return
 	}
 	th.AgentTerm = term
+	th.agentTermToken = sessionToken
 	th.AgentTermErr = ""
 	th.TerminalLogs = append(th.TerminalLogs, "$ "+resolvedSpec.Display)
 }

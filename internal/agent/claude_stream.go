@@ -41,11 +41,11 @@ type claudePendingQuestion struct {
 	requestID string
 	rawInput  json.RawMessage
 	questions []QuestionItem
-	ch        chan string
+	reply     *questionRequest
 }
 
 // startClaudeStream runs Claude Code over bidirectional `--input-format stream-json`
-// + `--output-format stream-json` + `--permission-prompts host`. This enables:
+// + `--output-format stream-json` + `--permission-prompt-tool stdio`. This enables:
 //   - native multimodal base64 image blocks in user turns
 //   - interactive ApprovalCard prompts for `can_use_tool` control requests
 //   - live interactive AskUserQuestion replies within the same turn
@@ -188,8 +188,7 @@ func startClaudeStreamWithArgs(
 		if !ok {
 			return false
 		}
-		q.ch <- answer
-		return true
+		return q.reply.offer(map[string]any{"behavior": "allow", "updatedInput": mergeClaudeQuestionAnswers(q.rawInput, q.questions, answer)})
 	}
 
 	steerTurn := func(prompt string, images []string) bool {
@@ -249,50 +248,51 @@ func startClaudeStreamWithArgs(
 				return
 			}
 
-			// Route AskUserQuestion directly to Cove's live interactive QuestionCard.
 			if strings.EqualFold(cr.Request.ToolName, "AskUserQuestion") {
-				if qs := ParseStructuredQuestions(cr.Request.Input); len(qs) > 0 {
-					questionMu.Lock()
-					questionSeq++
-					qID := fmt.Sprintf("claude-q-%d", questionSeq)
-					ch := make(chan string, 1)
-					pendingQuestions[qID] = &claudePendingQuestion{
-						requestID: cr.RequestID,
-						rawInput:  append(json.RawMessage(nil), cr.Request.Input...),
-						questions: qs,
-						ch:        ch,
-					}
-					questionMu.Unlock()
-
-					emit(Event{
-						Kind:       EventQuestions,
-						QuestionID: qID,
-						Questions:  qs,
+				send := func(response any) {
+					_ = writeJSON(map[string]any{
+						"type":     "control_response",
+						"response": map[string]any{"subtype": "success", "request_id": cr.RequestID, "response": response},
 					})
-
-					go func(reqID string, rawIn json.RawMessage, items []QuestionItem, ansCh chan string) {
-						select {
-						case answer := <-ansCh:
-							updated := mergeClaudeQuestionAnswers(rawIn, items, answer)
-							_ = writeJSON(map[string]any{
-								"type": "control_response",
-								"response": map[string]any{
-									"subtype":    "success",
-									"request_id": reqID,
-									"response": map[string]any{
-										"behavior":     "allow",
-										"updatedInput": updated,
-									},
-								},
-							})
-						case <-runCtx.Done():
-							questionMu.Lock()
-							delete(pendingQuestions, qID)
-							questionMu.Unlock()
-						}
-					}(cr.RequestID, append(json.RawMessage(nil), cr.Request.Input...), qs, ch)
+				}
+				deny := map[string]any{"behavior": "deny", "message": "The user did not answer the question."}
+				items := ParseStructuredQuestions(cr.Request.Input)
+				if len(items) == 0 {
+					send(deny)
 					return
 				}
+				for i := range items {
+					items[i].Required = true
+				}
+				reply := newQuestionRequest(runCtx, func(answers []QuestionAnswer) (any, bool) {
+					if answers == nil {
+						return deny, true
+					}
+					values, ok := claudeQuestionAnswers(items, answers)
+					if !ok {
+						return nil, false
+					}
+					var input map[string]any
+					if json.Unmarshal(cr.Request.Input, &input) != nil {
+						return nil, false
+					}
+					input["answers"] = values
+					return map[string]any{"behavior": "allow", "updatedInput": input}, true
+				}, send)
+				questionMu.Lock()
+				for id, old := range pendingQuestions {
+					if !old.reply.Pending() {
+						delete(pendingQuestions, id)
+					}
+				}
+				questionSeq++
+				qID := fmt.Sprintf("claude-q-%d", questionSeq)
+				pendingQuestions[qID] = &claudePendingQuestion{
+					requestID: cr.RequestID, rawInput: cr.Request.Input, questions: items, reply: reply,
+				}
+				questionMu.Unlock()
+				emit(Event{Kind: EventQuestions, QuestionID: qID, Questions: items, QuestionRequest: reply})
+				return
 			}
 
 			permMu.Lock()
@@ -362,12 +362,30 @@ func startClaudeStreamWithArgs(
 					return
 				}
 				var cr claudeControlRequest
-				if json.Unmarshal([]byte(trimmed), &cr) == nil && cr.Type == "control_request" {
-					handleControlRequest(cr)
-					return
+				if json.Unmarshal([]byte(trimmed), &cr) == nil {
+					switch cr.Type {
+					case "control_request":
+						handleControlRequest(cr)
+						return
+					case "control_cancel_request":
+						questionMu.Lock()
+						for id, question := range pendingQuestions {
+							if question.requestID == cr.RequestID {
+								question.reply.cancel()
+								delete(pendingQuestions, id)
+							}
+						}
+						questionMu.Unlock()
+						emit(Event{Kind: EventQuestions})
+						return
+					}
 				}
 				parseLine(trimmed, func(ev Event) {
-					emit(ev)
+					// AskUserQuestion uses the live control request. The tool-use
+					// notification alone cannot answer an active request.
+					if ev.Kind != EventQuestions {
+						emit(ev)
+					}
 					if ev.Kind == EventTurnCompleted || (ev.Kind == EventError && ev.Outcome == "") {
 						if pendingTurns.Add(-1) <= 0 {
 							turnActive.Store(false)
@@ -443,17 +461,8 @@ func buildClaudeUserMessage(prompt string, images []string) map[string]any {
 	blocks := []map[string]any{
 		{"type": "text", "text": prompt},
 	}
-	const maxImageBytes = 10 * 1024 * 1024
 	for _, imgPath := range images {
-		mime := acpImageMIME(imgPath)
-		if mime == "" {
-			continue
-		}
-		st, err := os.Stat(imgPath)
-		if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() > maxImageBytes {
-			continue
-		}
-		raw, err := os.ReadFile(imgPath)
+		mime, raw, err := readPromptImage(imgPath)
 		if err != nil {
 			continue
 		}

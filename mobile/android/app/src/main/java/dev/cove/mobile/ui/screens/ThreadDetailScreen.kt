@@ -6,6 +6,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -14,6 +17,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -31,6 +35,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -201,6 +208,13 @@ private fun ChatBody(
         }
     }
 
+    val questions = thread.messages.flatMap { it.questions }
+    LaunchedEffect(questions.map { it.id }) {
+        if (questions.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
+            listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
+        }
+    }
+
     LaunchedEffect(thread.messages.size, approvals.size) {
         val total = listState.layoutInfo.totalItemsCount
         if (total > 0) {
@@ -245,6 +259,15 @@ private fun ChatBody(
                             expandedTools = expandedTools,
                             onReviewDiff = { store.setDetailTab(DetailTab.DIFF) }
                         )
+                    }
+                }
+
+                items(questions, key = { "question-${it.id}" }) { question ->
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        AgentQuestionCard(question) { answers ->
+                            store.answerQuestion(thread.id, question.id, answers)
+                        }
+                        question.afterText?.let { CoveMarkdownView(it, baseFontSize = 14.5.sp) }
                     }
                 }
 
@@ -503,8 +526,8 @@ private fun AssistantTurnCard(
         }
 
         // Full Block + Inline Markdown Prose
-        if (turn.text.isNotBlank()) {
-            CoveMarkdownView(turn.text, baseFontSize = 14.5.sp)
+        if (turn.assistantProse.isNotBlank()) {
+            CoveMarkdownView(turn.assistantProse, baseFontSize = 14.5.sp)
         }
 
         // Inline Diff Summary Card on latest assistant message
@@ -686,7 +709,7 @@ private fun ComposerDock(
                 Spacer(Modifier.weight(1f))
 
                 val hasDraft = state.composerText.trim().isNotEmpty()
-                if (thread.status == ThreadStatus.RUNNING && !hasDraft) {
+                if (thread.hasPendingQuestion || (thread.status == ThreadStatus.RUNNING && !hasDraft)) {
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -714,6 +737,107 @@ private fun ComposerDock(
                         Icon(Icons.Rounded.ArrowUpward, contentDescription = l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(17.dp))
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentQuestionCard(
+    question: AgentQuestionnaire,
+    onAnswer: suspend (List<AgentQuestionAnswer>?) -> Unit
+) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val scope = rememberCoroutineScope()
+    val answers = remember(question.id) {
+        mutableStateListOf<AgentQuestionAnswer>().apply {
+            repeat(question.items.size) { add(AgentQuestionAnswer()) }
+        }
+    }
+    var sending by remember(question.id) { mutableStateOf(false) }
+
+    fun submit(values: List<AgentQuestionAnswer>?) {
+        if (sending) return
+        sending = true
+        scope.launch {
+            try {
+                onAnswer(values)
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().background(pal.surface, shape)
+            .border(1.dp, pal.borderSubtle, shape).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        question.items.forEachIndexed { index, item ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(item.prompt, color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                item.options.orEmpty().forEachIndexed { choice, option ->
+                    val answer = answers[index]
+                    val selected = choice in answer.selected
+                    val toggle = {
+                        answers[index] = when {
+                            selected -> answer.copy(selected = answer.selected - choice)
+                            item.multiSelect -> answer.copy(selected = answer.selected + choice)
+                            else -> AgentQuestionAnswer(selected = listOf(choice))
+                        }
+                    }
+                    val optionShape = RoundedCornerShape(10.dp)
+                    val action = if (item.multiSelect) {
+                        Modifier.toggleable(selected, enabled = !sending, role = Role.Checkbox) { toggle() }
+                    } else {
+                        Modifier.selectable(selected, enabled = !sending, role = Role.RadioButton, onClick = toggle)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(optionShape)
+                            .background(if (selected) pal.surfaceMuted else pal.surface)
+                            .then(action).heightIn(min = 48.dp).padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (item.multiSelect) Checkbox(selected, onCheckedChange = null)
+                        else RadioButton(selected, onClick = null)
+                        Column {
+                            Text(option.label, color = pal.text, fontSize = 14.sp)
+                            if (option.recommended) {
+                                Text(l10n.t("chat.questionRecommended"), color = pal.textSecondary, fontSize = 12.sp)
+                            }
+                            if (option.description.isNotBlank()) {
+                                Text(option.description, color = pal.textSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                if (!item.hasOther) {
+                    OutlinedTextField(
+                        value = answers[index].other,
+                        onValueChange = { text ->
+                            val previous = answers[index]
+                            answers[index] = if (item.multiSelect || text.isBlank()) previous.copy(other = text)
+                            else AgentQuestionAnswer(other = text)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !sending,
+                        singleLine = item.isSecret,
+                        visualTransformation = if (item.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                        keyboardOptions = if (item.isSecret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+                        label = { Text(l10n.t("chat.questionOtherPlaceholder")) }
+                    )
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (question.canCancel) {
+                TextButton(onClick = { submit(null) }, enabled = !sending) { Text(l10n.t("common.cancel")) }
+            }
+            CovePrimaryButton(l10n.t("chat.questionSubmit"), enabled = !sending && question.canSubmit(answers)) {
+                submit(answers.toList())
             }
         }
     }

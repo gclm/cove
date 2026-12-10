@@ -1,26 +1,86 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
 // QuestionOption represents one selectable choice inside an agent questionnaire.
 type QuestionOption struct {
-	Number      int
-	Label       string
-	Description string
-	Recommended bool
+	Number      int    `json:"number"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Recommended bool   `json:"recommended"`
+	Value       string `json:"-"` // Original label when the protocol expects it verbatim.
 }
 
 // QuestionItem represents a single clarifying question with selectable choices.
 type QuestionItem struct {
-	Prompt      string
-	MultiSelect bool
-	Options     []QuestionOption
-	HasOther    bool // True when the agent already included an explicit "Other" option.
+	Prompt      string           `json:"prompt"`
+	MultiSelect bool             `json:"multi_select"`
+	Options     []QuestionOption `json:"options"`
+	HasOther    bool             `json:"has_other"` // Suppresses the card's additional free-text option.
+	Required    bool             `json:"required"`
+	IsSecret    bool             `json:"is_secret,omitempty"`
+}
+
+type QuestionAnswer struct {
+	Selected []int  `json:"selected"` // Zero-based positions in QuestionItem.Options.
+	Other    string `json:"other"`
+}
+
+// QuestionResponder belongs to the agent turn that emitted it. A nil answer
+// declines the request without granting any tool permission.
+type QuestionResponder interface {
+	Pending() bool
+	Reply([]QuestionAnswer) bool
+}
+
+type questionRequest struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	closed  atomic.Bool
+	prepare func([]QuestionAnswer) (any, bool)
+	out     chan any
+}
+
+func newQuestionRequest(ctx context.Context, prepare func([]QuestionAnswer) (any, bool), send func(any)) *questionRequest {
+	ctx, cancel := context.WithCancel(ctx)
+	q := &questionRequest{ctx: ctx, cancel: cancel, prepare: prepare, out: make(chan any, 1)}
+	go func() {
+		defer cancel()
+		select {
+		case response := <-q.out:
+			send(response)
+		case <-ctx.Done():
+		}
+	}()
+	return q
+}
+
+func (q *questionRequest) Pending() bool {
+	return q != nil && !q.closed.Load() && q.ctx.Err() == nil
+}
+
+func (q *questionRequest) Reply(answers []QuestionAnswer) bool {
+	if !q.Pending() {
+		return false
+	}
+	response, ok := q.prepare(answers)
+	return ok && q.offer(response)
+}
+
+func (q *questionRequest) offer(response any) bool {
+	if !q.Pending() || !q.closed.CompareAndSwap(false, true) {
+		return false
+	}
+	q.out <- response
+	return true
 }
 
 // QuestionPrompt holds a structured questionnaire extracted from an assistant
@@ -126,6 +186,64 @@ func ExtractQuestionPrompt(text string) (*QuestionPrompt, bool) {
 	return &QuestionPrompt{
 		BeforeText: beforeText,
 		AfterText:  afterText,
+		Questions:  questions,
+	}, true
+}
+
+// ExtractCodexQuestionPrompt recovers the latest questionnaire in a Codex
+// transcript using the plain Markdown form of an async question.
+func ExtractCodexQuestionPrompt(text string) (*QuestionPrompt, bool) {
+	if !strings.Contains(text, "\n- ") {
+		return nil, false
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var fenceChar byte
+	var fenceLen int
+	var questions []QuestionItem
+	var start, end int
+	for i, line := range lines {
+		wasFenced := fenceLen > 0
+		updateFenceState(line, &fenceChar, &fenceLen)
+		if wasFenced || fenceLen > 0 || (i > 0 && strings.TrimSpace(lines[i-1]) != "") {
+			continue
+		}
+		// shortcut: plain transcripts lack question metadata, so require a
+		// question mark and adjacent, unindented bullets. Prefer metadata when available.
+		title := strings.TrimSpace(line)
+		if title != line || !(strings.HasSuffix(title, "?") || strings.HasSuffix(title, "？")) {
+			continue
+		}
+		var options []QuestionOption
+		hasOther := false
+		j := i + 1
+		for ; j < len(lines); j++ {
+			label, bullet := strings.CutPrefix(lines[j], "- ")
+			label = strings.TrimSpace(label)
+			// Bracketed lists can be tasks, references, or the numbered
+			// format already handled by ExtractQuestionPrompt.
+			if !bullet || label == "" || strings.HasPrefix(label, "[") {
+				break
+			}
+			option := buildQuestionOption(len(options)+1, label)
+			options = append(options, option)
+			hasOther = hasOther || isExplicitOtherOption(option.Label)
+		}
+		if len(options) < 2 || (j < len(lines) && strings.TrimSpace(lines[j]) != "") {
+			continue
+		}
+		if len(questions) == 0 || strings.TrimSpace(strings.Join(lines[end:i], "\n")) != "" {
+			questions = nil
+			start = i
+		}
+		questions = append(questions, QuestionItem{Prompt: title, Options: options, HasOther: hasOther})
+		end = j
+	}
+	if len(questions) == 0 {
+		return nil, false
+	}
+	return &QuestionPrompt{
+		BeforeText: strings.TrimRight(strings.Join(lines[:start], "\n"), " \t\n"),
+		AfterText:  strings.TrimLeft(strings.Join(lines[end:], "\n"), " \t\n"),
 		Questions:  questions,
 	}, true
 }
@@ -476,6 +594,7 @@ func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 			var strOpt string
 			if json.Unmarshal(rawOpt, &strOpt) == nil {
 				opt := buildQuestionOption(idx+1, strOpt)
+				opt.Value = strOpt
 				if opt.Label != "" {
 					if isExplicitOtherOption(opt.Label) {
 						hasOther = true
@@ -494,6 +613,7 @@ func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 				lbl := strings.TrimSpace(firstNonEmpty(objOpt.Label, objOpt.Title, objOpt.Value))
 				if lbl != "" {
 					opt := buildQuestionOption(idx+1, lbl)
+					opt.Value = firstNonEmpty(objOpt.Label, objOpt.Title, objOpt.Value)
 					opt.Description = strings.TrimSpace(objOpt.Description)
 					if isExplicitOtherOption(opt.Label) {
 						hasOther = true
@@ -513,4 +633,26 @@ func ParseStructuredQuestions(rawInput json.RawMessage) []QuestionItem {
 		})
 	}
 	return out
+}
+
+func FormatQuestionReply(items []QuestionItem, answers []QuestionAnswer, otherLabel string) string {
+	var blocks []string
+	for i, item := range items {
+		var chosen []string
+		for _, index := range answers[i].Selected {
+			option := item.Options[index]
+			chosen = append(chosen, fmt.Sprintf("[%d] %s", option.Number, option.Label))
+		}
+		if other := strings.TrimSpace(answers[i].Other); other != "" {
+			chosen = append(chosen, fmt.Sprintf("%s: %s", otherLabel, other))
+		}
+		if len(chosen) == 0 {
+			continue
+		}
+		if len(items) > 1 {
+			chosen = append([]string{fmt.Sprintf("%d. %s", i+1, item.Prompt)}, chosen...)
+		}
+		blocks = append(blocks, strings.Join(chosen, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
 }

@@ -126,7 +126,7 @@ func acpWorkerSignature(provider Provider, binPath, worktreePath string, args, e
 type acpTurnSink struct {
 	mu          sync.RWMutex
 	onUpdate    func(json.RawMessage)
-	onPerm      func(json.RawMessage, json.RawMessage)
+	onReverse   func(acpMessage) bool
 	onLog       func(string)
 	onFault     func(error)
 	stderrLines []string
@@ -134,13 +134,13 @@ type acpTurnSink struct {
 
 func (s *acpTurnSink) reset(
 	onUpdate func(json.RawMessage),
-	onPerm func(json.RawMessage, json.RawMessage),
+	onReverse func(acpMessage) bool,
 	onLog func(string),
 	onFault func(error),
 ) {
 	s.mu.Lock()
 	s.onUpdate = onUpdate
-	s.onPerm = onPerm
+	s.onReverse = onReverse
 	s.onLog = onLog
 	s.onFault = onFault
 	s.stderrLines = nil
@@ -150,7 +150,7 @@ func (s *acpTurnSink) reset(
 func (s *acpTurnSink) clear() {
 	s.mu.Lock()
 	s.onUpdate = nil
-	s.onPerm = nil
+	s.onReverse = nil
 	s.onLog = nil
 	s.onFault = nil
 	s.mu.Unlock()
@@ -267,15 +267,15 @@ func spawnACPPersistentWorker(binPath string, cfg acpConfig, req RunRequest, sig
 				return
 			}
 			hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
-			if msg.Method != "" && hasID {
-				if msg.Method == "session/request_permission" {
-					w.sink.mu.RLock()
-					fn := w.sink.onPerm
-					w.sink.mu.RUnlock()
-					if fn != nil {
-						fn(msg.ID, msg.Params)
-						return
-					}
+			if msg.Method != "" && (hasID || msg.Method == "$/cancel_request") {
+				w.sink.mu.RLock()
+				fn := w.sink.onReverse
+				w.sink.mu.RUnlock()
+				if fn != nil && fn(msg) {
+					return
+				}
+				if !hasID {
+					return
 				}
 				_ = w.writeJSON(map[string]any{
 					"jsonrpc": "2.0",
@@ -655,6 +655,7 @@ func startACPWithPool(
 			}
 		}
 
+		questions := acpQuestions{ctx: runCtx, emit: emit, write: worker.writeJSON}
 		handlePerm := func(rawID json.RawMessage, rawParams json.RawMessage) {
 			var p acpPermissionParams
 			if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -664,6 +665,12 @@ func startACPWithPool(
 					"result":  map[string]any{"outcome": map[string]any{"outcome": "cancelled"}},
 				})
 				return
+			}
+			if req.Provider == ProviderHermes {
+				if items, prepare := hermesPermissionQuestion(p); len(items) > 0 {
+					questions.ask(rawID, items, prepare)
+					return
+				}
 			}
 			permMu.Lock()
 			permSeq++
@@ -703,7 +710,19 @@ func startACPWithPool(
 			}(append(json.RawMessage(nil), rawID...))
 		}
 
-		worker.sink.reset(handleUpdate, handlePerm, func(line string) {
+		worker.sink.reset(handleUpdate, func(msg acpMessage) bool {
+			switch msg.Method {
+			case "session/request_permission":
+				handlePerm(msg.ID, msg.Params)
+			case "elicitation/create":
+				questions.elicit(msg.ID, msg.Params)
+			case "$/cancel_request":
+				questions.cancel(msg.Params)
+			default:
+				return false
+			}
+			return true
+		}, func(line string) {
 			emit(Event{Kind: EventLog, Text: line})
 		}, func(err error) {
 			select {
@@ -721,7 +740,7 @@ func startACPWithPool(
 			if !reused {
 				initResp, err := worker.callRPC(initCtx, "initialize", map[string]any{
 					"protocolVersion":    1,
-					"clientCapabilities": map[string]any{},
+					"clientCapabilities": acpClientCapabilities(),
 					"clientInfo": map[string]any{
 						"name":    "cove",
 						"version": "1.0.0",
@@ -747,78 +766,31 @@ func startACPWithPool(
 				}
 			}
 
-			sid := worker.sessionID
-			sessRes := worker.sessRes
-			mcpList := acpMCPServers(req.MCPServers)
 			wantSID := strings.TrimSpace(req.SessionID)
-			if sid == "" || (wantSID != "" && sid != wantSID) {
-				sid = ""
-				if wantSID != "" {
-					resumeResp, rErr := worker.callRPC(initCtx, "session/resume", map[string]any{
-						"sessionId":  wantSID,
-						"cwd":        cwd,
-						"mcpServers": mcpList,
-					})
-					if rErr == nil && resumeResp.Error == nil {
-						_ = json.Unmarshal(resumeResp.Result, &sessRes)
-						sid = firstNonEmpty(sessRes.SessionID, wantSID)
-					} else {
-						suppressUpdates.Store(true)
-						loadResp, lErr := worker.callRPC(initCtx, "session/load", map[string]any{
-							"sessionId":  wantSID,
-							"cwd":        cwd,
-							"mcpServers": mcpList,
-						})
-						suppressUpdates.Store(false)
-						if lErr == nil && loadResp.Error == nil {
-							_ = json.Unmarshal(loadResp.Result, &sessRes)
-							sid = firstNonEmpty(sessRes.SessionID, wantSID)
-						}
-					}
+			if worker.sessionID == "" || (wantSID != "" && wantSID != worker.sessionID) {
+				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, req, &suppressUpdates)
+				if err != nil {
+					return err
 				}
-				if sid == "" {
-					newResp, nErr := worker.callRPC(initCtx, "session/new", map[string]any{
-						"cwd":        cwd,
-						"mcpServers": mcpList,
-					})
-					if nErr != nil {
-						return fmt.Errorf("%s session/new failed: %w", cfg.Label, nErr)
-					}
-					if newResp.Error != nil {
-						return fmt.Errorf("%s session/new: %s", cfg.Label, newResp.Error.Message)
-					}
-					_ = json.Unmarshal(newResp.Result, &sessRes)
-					sid = sessRes.SessionID
-					if sid == "" {
-						return fmt.Errorf("%s session/new returned empty sessionId", cfg.Label)
-					}
-				}
-				worker.sessionID = sid
-				worker.sessRes = sessRes
+				worker.sessionID = session.SessionID
+				worker.sessRes = session
+				worker.lastMode = ""
 			}
+			sid := worker.sessionID
+			mode := cfg.ModeID
+			if mode == worker.lastMode {
+				mode = ""
+			}
+			if err := configureACPSession(initCtx, worker.callRPC, worker.sessRes, cfg.Label, mode, req.Model, req.Effort); err != nil {
+				return err
+			}
+			worker.lastMode = cfg.ModeID
 			emit(Event{Kind: EventSession, SessionID: sid})
 
 			var preTurnState any
 			if cfg.PreTurnHook != nil {
 				preTurnState = cfg.PreTurnHook(sid)
 			}
-
-			if cfg.ModeID != "" && cfg.ModeID != worker.lastMode {
-				if modeResp, mErr := worker.callRPC(initCtx, "session/set_mode", map[string]any{
-					"sessionId": sid,
-					"modeId":    cfg.ModeID,
-				}); mErr != nil || modeResp.Error != nil {
-					if mErr != nil {
-						emit(Event{Kind: EventLog, Text: cfg.Label + " set_mode warning: " + mErr.Error()})
-					} else if modeResp.Error != nil {
-						emit(Event{Kind: EventLog, Text: cfg.Label + " set_mode warning: " + modeResp.Error.Message})
-					}
-				} else {
-					worker.lastMode = cfg.ModeID
-				}
-			}
-
-			applyACPModelAndEffort(initCtx, worker.callRPC, sid, sessRes, cfg.Label, req.Model, req.Effort, emit)
 
 			promptBlocks := buildACPPromptBlocks(req.Prompt, req.Images, req.Files)
 			promptResp, err := worker.callRPC(runCtx, "session/prompt", map[string]any{

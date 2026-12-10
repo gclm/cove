@@ -13,11 +13,17 @@ func buildCodexArgs(req RunRequest) []string {
 		if req.ForkSession {
 			subcmd = "fork"
 		}
-		args := []string{
-			"exec", subcmd,
+		mode := NormalizePermissionMode(ProviderCodex, req.Mode)
+		args := []string{"exec"}
+		// Codex accepts --approve-for-me on exec, before the resume subcommand.
+		if mode == ModeCodexApproveForMe && !req.ForkSession {
+			args = append(args, "--approve-for-me")
+		}
+		args = append(args,
+			subcmd,
 			"--json",
 			"--skip-git-repo-check",
-		}
+		)
 		if strings.TrimSpace(req.Model) != "" {
 			args = append(args, "-m", strings.TrimSpace(req.Model))
 		}
@@ -32,9 +38,8 @@ func buildCodexArgs(req RunRequest) []string {
 				args = append(args, "-i", strings.TrimSpace(img))
 			}
 		}
-		// `codex exec resume` / `fork` accept --dangerously-bypass-approvals-and-sandbox
-		// and `-c sandbox_mode=...`, but do NOT accept `-s` or `--approve-for-me`.
-		switch NormalizePermissionMode(ProviderCodex, req.Mode) {
+		// Resume takes sandbox overrides through configuration.
+		switch mode {
 		case ModeCodexBypass:
 			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		case ModeCodexReadOnly:

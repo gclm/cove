@@ -134,6 +134,7 @@ type Event struct {
 	PlanSteps        []PlanStep
 	QuestionID       string
 	Questions        []QuestionItem
+	QuestionRequest  QuestionResponder
 	Usage            *UsageStats
 	ApprovalID       string
 	ApprovalHeadline string

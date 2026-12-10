@@ -272,6 +272,33 @@ func TestSubprocessCancel(t *testing.T) {
 	}
 }
 
+func TestClaudeInteractiveReportsSessionAfterTurn(t *testing.T) {
+	const callback = "http://127.0.0.1:19999/hook/mock-thread?tui=mock-token"
+	spec, err := BuildInteractiveCommand(RunRequest{Provider: ProviderClaude, HookURL: callback}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]map[string][]struct {
+		Hooks []struct {
+			Type string `json:"type"`
+			URL  string `json:"url"`
+		} `json:"hooks"`
+	}
+	if len(spec.Command) < 2 || spec.Command[len(spec.Command)-2] != "--settings" {
+		t.Fatalf("missing session hook settings: %v", spec.Command)
+	}
+	if err := json.Unmarshal([]byte(spec.Command[len(spec.Command)-1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	stop := settings["hooks"]["Stop"]
+	if len(stop) != 1 || len(stop[0].Hooks) != 1 || stop[0].Hooks[0].Type != "http" || stop[0].Hooks[0].URL != callback {
+		t.Fatalf("incorrect session hook: %v", settings)
+	}
+	if strings.Contains(spec.Display, "mock-token") {
+		t.Fatalf("callback token exposed by command preview: %s", spec.Display)
+	}
+}
+
 func TestBuildInteractiveCommand(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -439,6 +466,14 @@ func TestBuildCodexArgsAutoHasNoConflictingSandbox(t *testing.T) {
 }
 
 func TestBuildCodexArgsResumePreservesImagesAndPermissionMode(t *testing.T) {
+	autoArgs := buildCodexArgs(RunRequest{
+		Provider: ProviderCodex, SessionID: "synthetic-session", Mode: ModeCodexApproveForMe,
+		Prompt: "Synthetic continuation",
+	})
+	if !strings.HasPrefix(strings.Join(autoArgs, " "), "exec --approve-for-me resume ") {
+		t.Fatalf("expected the exec-level approval flag before resume, got %v", autoArgs)
+	}
+
 	args := buildCodexArgs(RunRequest{
 		Provider:  ProviderCodex,
 		SessionID: "sess-123",
@@ -535,9 +570,12 @@ func TestParsersPreserveMultilineOutputAndExitCodes(t *testing.T) {
 }
 
 func TestClaudeStreamingPartialMessagesPlanUsageErrorsAndSubagents(t *testing.T) {
-	args := buildClaudeArgs(RunRequest{Provider: ProviderClaude, Prompt: "ship it"})
+	args := buildClaudeStreamArgs(RunRequest{Provider: ProviderClaude, Prompt: "ship it"})
 	if !strings.Contains(strings.Join(args, " "), "--include-partial-messages") {
 		t.Fatalf("expected --include-partial-messages in Claude args: %v", args)
+	}
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "--input-format stream-json") || !strings.Contains(joined, "--permission-prompt-tool stdio") {
+		t.Fatalf("expected the Claude question channel to be enabled: %v", args)
 	}
 
 	lines := []string{

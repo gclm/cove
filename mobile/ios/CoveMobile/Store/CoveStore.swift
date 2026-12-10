@@ -153,7 +153,7 @@ public final class CoveStore {
            let parsed = PermissionMode(rawValue: savedPerm) {
             self.permissionMode = parsed
         } else {
-            self.permissionMode = .ask
+            self.permissionMode = .host
         }
         self.notifyApprovals = defaults.object(forKey: Self.notifyApprovalsDefaultsKey) as? Bool ?? true
         self.enableLiveActivities = defaults.object(forKey: Self.liveActivitiesDefaultsKey) as? Bool ?? true
@@ -620,6 +620,19 @@ public final class CoveStore {
         showToast(title: l10n.t("toast.quotedTitle"), subtitle: l10n.tf("toast.quotedDesc", ["path": file.path]))
     }
 
+    func answerQuestion(threadID: String, questionID: String, answers: [AgentQuestionAnswer]?) async {
+        guard let activeClient = client else {
+            showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
+            return
+        }
+        do {
+            try await activeClient.answerQuestion(threadID: threadID, questionID: questionID, answers: answers)
+        } catch {
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: error.localizedDescription)
+        }
+        await loadThreadMessagesOnlyIfLive(id: threadID)
+    }
+
     public func sendComposerMessage(threadID: String) async {
         guard let activeClient = client else {
             showToast(title: l10n.t("toast.notConnectedTitle"), subtitle: l10n.t("toast.notConnectedDesc"))
@@ -627,7 +640,11 @@ public final class CoveStore {
         }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
+        guard !threads[tIdx].hasPendingQuestion else { return }
 
+        let draftText = composerText
+        let previousStatus = threads[tIdx].status
+        let previousSnippet = threads[tIdx].snippet
         let attachedChips = composerChips
         let summary = attachedChips.isEmpty
             ? nil
@@ -663,6 +680,19 @@ public final class CoveStore {
             } else {
                 await loadThreadDetailIfLive(id: threadID)
             }
+        } catch CoveRemoteError.httpError(409, let message) {
+            if let idx = threads.firstIndex(where: { $0.id == threadID }),
+               threads[idx].messages.contains(where: { $0.id == assistantID }) {
+                threads[idx].messages.removeAll { $0.id == userTurn.id || $0.id == assistantID }
+                threads[idx].status = previousStatus
+                threads[idx].snippet = previousSnippet
+            }
+            if navigationPath.last == threadID {
+                if composerText.isEmpty { composerText = draftText }
+                if composerChips.isEmpty { composerChips = attachedChips }
+            }
+            await loadThreadMessagesOnlyIfLive(id: threadID)
+            showToast(title: l10n.t("toast.sendFailTitle"), subtitle: message)
         } catch {
             if let ti = threads.firstIndex(where: { $0.id == threadID }),
                let mi = threads[ti].messages.firstIndex(where: { $0.id == assistantID }) {

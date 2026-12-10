@@ -50,7 +50,7 @@ func buildClaudeStreamArgs(req RunRequest) []string {
 		"--include-hook-events",
 		"--forward-subagent-text",
 		"--prompt-suggestions",
-		"--permission-prompts", "host",
+		"--permission-prompt-tool", "stdio",
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)

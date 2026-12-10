@@ -5,6 +5,7 @@ import Testing
 /// Synthetic in-memory backend used exclusively in unit tests.
 private struct SyntheticBackendClient: CoveBackendClient {
     var snapshot: WorkspaceSnapshot
+    var rejectSend = false
 
     init() {
         self.snapshot = Self.makeSnapshot()
@@ -36,10 +37,13 @@ private struct SyntheticBackendClient: CoveBackendClient {
         )
     }
 
+    func answerQuestion(threadID: String, questionID: String, answers: [AgentQuestionAnswer]?) async throws {}
+
     func resolveApproval(id: String, decision: ApprovalDecision) async throws {}
 
     func sendMessage(threadID: String, text: String, chips: [ComposerChip], mode: PermissionMode) async throws -> String {
-        "synthetic reply (\(mode.shortCode))"
+        if rejectSend { throw CoveRemoteError.httpError(409, "Question pending") }
+        return "synthetic reply (\(mode.shortCode))"
     }
 
     func createThread(draft: NewTaskDraft) async throws -> AgentThread {
@@ -298,6 +302,7 @@ struct CoveStoreTests {
     @Test func sendComposerMessageAppendsUserAndAssistantTurnsAndClearsDraft() async {
         let store = await makeLoadedStore()
         let beforeCount = store.thread(id: "t1")!.messages.count
+        #expect(store.permissionMode == .host)
         store.addChip(label: "pkg/sample.go", kind: .file)
         store.composerText = "Add timeout option"
 
@@ -308,9 +313,43 @@ struct CoveStoreTests {
         #expect(updated.messages[beforeCount].role == .user)
         #expect(updated.messages[beforeCount].attachedSummary == "@pkg/sample.go")
         #expect(updated.messages[beforeCount + 1].role == .assistant)
-        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Ask)")
+        #expect(updated.messages[beforeCount + 1].text == "synthetic reply (Host)")
         #expect(store.composerText.isEmpty)
         #expect(store.composerChips.isEmpty)
+    }
+
+    @Test func liveQuestionKeepsComposerDraft() async throws {
+        var backend = SyntheticBackendClient()
+        let raw = #"{"id":"mock-q","can_cancel":true,"items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true}]}"#
+        let questionnaire = try JSONDecoder().decode(AgentQuestionnaire.self, from: Data(raw.utf8))
+        let index = try #require(backend.snapshot.threads.firstIndex { $0.id == "t1" })
+        backend.snapshot.threads[index].messages.append(ChatTurn(role: .assistant, text: "", isStreaming: true, questions: [questionnaire]))
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+        store.composerText = "Keep this draft"
+        await store.sendComposerMessage(threadID: "t1")
+        #expect(store.composerText == "Keep this draft")
+        #expect(store.thread(id: "t1")?.messages.last?.questions == [questionnaire])
+    }
+
+    @Test func questionConflictRestoresDraftAndRemovesUnsentTurn() async throws {
+        var backend = SyntheticBackendClient()
+        backend.rejectSend = true
+        let defaults = try #require(UserDefaults(suiteName: "cove.test.\(UUID().uuidString)"))
+        let store = CoveStore(client: backend, authenticator: PassBiometricAuth(), defaults: defaults)
+        await store.refreshSnapshot(silent: true)
+        store.openThread(id: "t1")
+        let thread = try #require(store.thread(id: "t1"))
+        let file = try #require(thread.diffs.first)
+        store.quoteFileInChat(threadID: thread.id, file: file)
+        let chips = store.composerChips
+        store.composerText = "  Keep this draft  "
+        await store.sendComposerMessage(threadID: thread.id)
+
+        #expect(store.composerText == "  Keep this draft  ")
+        #expect(store.composerChips == chips)
+        #expect(store.thread(id: thread.id)?.messages == thread.messages)
     }
 
     @Test func createNewTaskWithDirectoryAndQuickMode() async {
@@ -604,4 +643,17 @@ struct CoveStoreTests {
             isClosed: false
         ))
     }
+}
+
+@Test func remoteQuestionDecodingAndRequiredAnswers() throws {
+    let json = """
+    {"id":"mock-q","can_cancel":true,"before_text":"","after_text":"Thanks.","items":[{"prompt":"Which color?","multi_select":false,"has_other":false,"required":true,"is_secret":true,"options":null}]}
+    """
+    let question = try JSONDecoder().decode(AgentQuestionnaire.self, from: Data(json.utf8))
+    #expect(question.items.first?.options == nil)
+    #expect(question.items.first?.is_secret == true)
+    #expect(question.after_text == "Thanks.")
+    #expect(ChatTurn(role: .assistant, text: "Full transcript", questions: [question]).assistantProse.isEmpty)
+    #expect(!question.canSubmit([AgentQuestionAnswer()]))
+    #expect(question.canSubmit([AgentQuestionAnswer(other: "Blue")]))
 }

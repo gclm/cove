@@ -276,6 +276,7 @@ type Message struct {
 	PlanSteps          []PlanStep
 	PlanOpen           bool
 	Questions          *QuestionCardState
+	LiveQuestions      []*QuestionCardState
 	Usage              *MessageUsage
 	Suggestions        []string
 	InlineDiff         *InlineDiffBlock
@@ -386,6 +387,7 @@ type Thread struct {
 	Term              *terminal.Terminal
 	TermErr           string
 	AgentTerm         *terminal.Terminal
+	agentTermToken    string
 	AgentTermCmd      string
 	AgentTermErr      string
 	RunHandle         *agent.RunHandle

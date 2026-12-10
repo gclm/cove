@@ -34,7 +34,7 @@ data class CoveUiState(
 
     val composerText: String = "",
     val composerChips: List<ComposerChip> = emptyList(),
-    val permissionMode: PermissionMode = PermissionMode.ASK,
+    val permissionMode: PermissionMode = PermissionMode.HOST,
     val diffWrapLines: Boolean = true,
     val selectedDiffFileIdByThread: Map<String, String> = emptyMap(),
 
@@ -512,15 +512,32 @@ class CoveStore(
         _state.update { cur -> cur.copy(composerChips = cur.composerChips.filterNot { it.id == id }) }
     }
 
+    suspend fun answerQuestion(threadId: String, questionId: String, answers: List<AgentQuestionAnswer>?) {
+        val activeClient = client ?: run {
+            showToast(l10n.t("toast.notConnectedTitle"), l10n.t("toast.notConnectedDesc"))
+            return
+        }
+        try {
+            activeClient.answerQuestion(threadId, questionId, answers)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
+        }
+        loadThreadMessagesOnlyIfLive(threadId)
+    }
+
     suspend fun sendComposerMessage(threadId: String) {
         val activeClient = client ?: run {
             showToast(l10n.t("toast.notConnectedTitle"), l10n.t("toast.notConnectedDesc"))
             return
         }
-        val trimmed = _state.value.composerText.trim()
-        if (trimmed.isEmpty() || _state.value.thread(threadId) == null) return
+        val state = _state.value
+        val thread = state.thread(threadId) ?: return
+        val trimmed = state.composerText.trim()
+        if (trimmed.isEmpty() || thread.hasPendingQuestion) return
 
-        val chips = _state.value.composerChips
+        val chips = state.composerChips
         val summary = if (chips.isEmpty()) null else chips.joinToString(" · ") {
             if (it.kind == ComposerChip.Kind.FILE) "@${it.label}" else "[${it.label}]"
         }
@@ -556,13 +573,25 @@ class CoveStore(
             } else {
                 loadThreadDetailIfLive(threadId)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            val questionPending = e is CoveRemoteException.HttpError && e.code == 409
             _state.update { cur ->
-                cur.copy(threads = cur.threads.map { th ->
-                    if (th.id != threadId) th
-                    else th.copy(status = ThreadStatus.READY, messages = th.messages.filterNot { it.id == assistantId })
-                })
+                val restoreDraft = questionPending && cur.activeThreadId == threadId
+                cur.copy(
+                    composerText = if (restoreDraft && cur.composerText.isEmpty()) state.composerText else cur.composerText,
+                    composerChips = if (restoreDraft && cur.composerChips.isEmpty()) chips else cur.composerChips,
+                    threads = cur.threads.map { th ->
+                        if (th.id != threadId || th.messages.none { it.id == assistantId }) th
+                        else th.copy(
+                            status = if (questionPending) thread.status else ThreadStatus.READY,
+                            messages = th.messages.filterNot { it.id == assistantId || questionPending && it.id == userTurn.id }
+                        )
+                    }
+                )
             }
+            if (questionPending) loadThreadMessagesOnlyIfLive(threadId)
             showToast(l10n.t("toast.sendFailTitle"), e.message.orEmpty())
         }
     }
