@@ -1340,6 +1340,7 @@ func (a *App) resolvePalette() components.Palette {
 	mdTheme.LineHeight = 1.55
 	mdTheme.Text = pal.Text
 	mdTheme.Muted = pal.TextMuted
+	mdTheme.Link = pal.Link
 	mdTheme.StrongWeight = components.WeightMedium
 	mdTheme.LinkWeight = components.WeightMedium
 	for i := range mdTheme.Headings {
@@ -1378,6 +1379,7 @@ func (a *App) resolvePalette() components.Palette {
 	rsTheme.LineHeight = 1.55
 	rsTheme.Text = pal.TextSecondary
 	rsTheme.Muted = pal.TextMuted
+	rsTheme.Link = pal.Link
 	rsTheme.StrongWeight = components.WeightMedium
 	rsTheme.LinkWeight = components.WeightMedium
 	for i := range rsTheme.Headings {
@@ -1416,6 +1418,7 @@ func (a *App) resolvePalette() components.Palette {
 	userTheme.LineHeight = 1.45
 	userTheme.Text = pal.Text
 	userTheme.Muted = pal.TextMuted
+	userTheme.Link = pal.Link
 	userTheme.LinkWeight = 500
 	a.UserMDOpts.Theme = userTheme
 	if a.UserMDOpts.OnLink == nil {
