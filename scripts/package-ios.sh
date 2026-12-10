@@ -3,8 +3,10 @@ set -euo pipefail
 
 # Build and package the Cove iOS companion app for GitHub Releases or TestFlight.
 # Supports two modes automatically:
-#   1. Signed App Store / TestFlight mode: when IOS_CERTIFICATE_P12, APPLE_TEAM_ID,
-#      APPLE_API_KEY_P8, APPLE_API_KEY_ID, and APPLE_API_ISSUER_ID are configured.
+#   1. Signed App Store / TestFlight mode: when APPLE_TEAM_ID, APPLE_API_KEY_P8,
+#      APPLE_API_KEY_ID, and APPLE_API_ISSUER_ID are configured. Signing uses
+#      Apple's cloud-managed distribution certificate via the API key (Admin
+#      role), so no .p12 is required; IOS_CERTIFICATE_P12 is optional.
 #      Exports a signed .ipa and uploads to TestFlight when UPLOAD_TESTFLIGHT=true.
 #   2. Unsigned IPA mode (default fallback): builds an unsigned .ipa suitable for
 #      SideStore / AltStore / Sideloadly / TrollStore without blocking releases.
@@ -14,7 +16,6 @@ set -euo pipefail
 
 TAG="${1:-dev}"
 OUT_DIR="${2:-dist}"
-BUNDLE_ID="${IOS_BUNDLE_ID:-dev.cove.mobile}"
 UPLOAD_TESTFLIGHT="${UPLOAD_TESTFLIGHT:-false}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -87,32 +88,34 @@ fi
 ARCHIVE_PATH="${WORK_TMP}/CoveMobile.xcarchive"
 
 HAS_SIGNED_CREDS=false
-if [[ -n "${IOS_CERTIFICATE_P12:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_API_KEY_P8:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER_ID:-}" ]]; then
+if [[ -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_API_KEY_P8:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER_ID:-}" ]]; then
   HAS_SIGNED_CREDS=true
 fi
 
 echo "Building Cove iOS ${TAG} (MARKETING_VERSION=${MARKETING_VERSION}, BUILD=${BUILD_NUMBER}, signed=${HAS_SIGNED_CREDS})..."
 
 if [[ "${HAS_SIGNED_CREDS}" == "true" ]]; then
-  # Import Apple Distribution .p12 into an isolated temporary keychain.
-  KEYCHAIN_PATH="${WORK_TMP}/ios-signing.keychain-db"
-  KEYCHAIN_PASS="$(uuidgen)"
-  CERT_PATH="${WORK_TMP}/ios-dist.p12"
-  printf '%s' "${IOS_CERTIFICATE_P12}" | base64 --decode > "${CERT_PATH}"
+  if [[ -n "${IOS_CERTIFICATE_P12:-}" ]]; then
+    # Import Apple Distribution .p12 into an isolated temporary keychain.
+    KEYCHAIN_PATH="${WORK_TMP}/ios-signing.keychain-db"
+    KEYCHAIN_PASS="$(uuidgen)"
+    CERT_PATH="${WORK_TMP}/ios-dist.p12"
+    printf '%s' "${IOS_CERTIFICATE_P12}" | base64 --decode > "${CERT_PATH}"
 
-  security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-  security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
-  security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-  security import "${CERT_PATH}" \
-    -P "${IOS_CERTIFICATE_PASSWORD:-}" \
-    -A -t cert -f pkcs12 \
-    -k "${KEYCHAIN_PATH}"
-  security set-key-partition-list \
-    -S apple-tool:,apple:,codesign: \
-    -s -k "${KEYCHAIN_PASS}" \
-    "${KEYCHAIN_PATH}"
-  security list-keychains -d user -s "${KEYCHAIN_PATH}" $(security list-keychains -d user | tr -d '"')
-  rm -f "${CERT_PATH}"
+    security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+    security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+    security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+    security import "${CERT_PATH}" \
+      -P "${IOS_CERTIFICATE_PASSWORD:-}" \
+      -A -t cert -f pkcs12 \
+      -k "${KEYCHAIN_PATH}"
+    security set-key-partition-list \
+      -S apple-tool:,apple:,codesign: \
+      -s -k "${KEYCHAIN_PASS}" \
+      "${KEYCHAIN_PATH}"
+    security list-keychains -d user -s "${KEYCHAIN_PATH}" $(security list-keychains -d user | tr -d '"')
+    rm -f "${CERT_PATH}"
+  fi
 
   # Decode App Store Connect API .p8 key (accepts raw PEM or base64-encoded PEM).
   API_KEY_PATH="${WORK_TMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
@@ -124,18 +127,22 @@ if [[ "${HAS_SIGNED_CREDS}" == "true" ]]; then
 
   (
     cd "${IOS_DIR}"
+    # Archive unsigned: CI runners have no development certificate, and
+    # signing an archive with automatic signing would mint a fresh dev cert on
+    # every run. -exportArchive below re-signs everything with the
+    # cloud-managed Apple Distribution certificate via the API key.
+    # Never pass PRODUCT_BUNDLE_IDENTIFIER here: command-line build settings
+    # apply to every target and would rename the Live Activity extension.
     xcodebuild archive \
       -project CoveMobile.xcodeproj \
       -scheme CoveMobile \
       -configuration Release \
       -destination "generic/platform=iOS" \
       -archivePath "${ARCHIVE_PATH}" \
-      -allowProvisioningUpdates \
-      -authenticationKeyPath "${API_KEY_PATH}" \
-      -authenticationKeyID "${APPLE_API_KEY_ID}" \
-      -authenticationKeyIssuerID "${APPLE_API_ISSUER_ID}" \
+      CODE_SIGNING_ALLOWED=NO \
+      CODE_SIGNING_REQUIRED=NO \
+      CODE_SIGN_IDENTITY="" \
       DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
-      PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
       MARKETING_VERSION="${MARKETING_VERSION}" \
       CURRENT_PROJECT_VERSION="${BUILD_NUMBER}"
   )
