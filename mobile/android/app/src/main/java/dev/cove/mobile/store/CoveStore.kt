@@ -744,11 +744,11 @@ class CoveStore(
         }
     }
 
-    suspend fun deleteThread(threadId: String, removeWorktree: Boolean) {
-        val activeClient = client ?: return
+    suspend fun deleteThread(threadId: String, removeWorktree: Boolean, discardIgnored: Boolean = false): Int? {
+        val activeClient = client ?: return null
         val title = _state.value.thread(threadId)?.title.orEmpty()
         try {
-            activeClient.deleteThread(threadId, removeWorktree)
+            activeClient.deleteThread(threadId, removeWorktree, discardIgnored)
             _state.update { cur ->
                 cur.copy(
                     threads = cur.threads.filterNot { it.id == threadId },
@@ -762,8 +762,10 @@ class CoveStore(
                 title
             )
         } catch (e: Exception) {
+            if (e is CoveRemoteException.WorktreeIgnored && removeWorktree && !discardIgnored) return e.count
             showToast(l10n.t("toast.deleteFail"), e.message.orEmpty())
         }
+        return null
     }
 
     // MARK: - Pairing, Devices & Test Notification
