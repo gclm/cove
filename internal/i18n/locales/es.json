@@ -659,5 +659,21 @@
   "chat.slashCommands": "Comandos de barra",
   "chat.slashCompactDesc": "Resumir y compactar el contexto de la conversación",
   "chat.slashReviewDesc": "Revisar los cambios en la rama actual",
-  "chat.slashForkDesc": "Bifurcar esta conversación en una nueva pestaña"
+  "chat.slashForkDesc": "Bifurcar esta conversación en una nueva pestaña",
+  "settings.general.mobileSync": "Sincronización móvil LAN",
+  "settings.general.mobileSyncDesc": "En {url} · Código {code} · {devices} vinculados",
+  "settings.general.mobileSyncOffline": "El servidor de sincronización LAN está desconectado.",
+  "settings.general.mobileSyncNewCode": "Nuevo código",
+  "settings.general.mobileSyncCopy": "Copiar URL",
+  "settings.general.mobileSyncShowQR": "Mostrar QR",
+  "settings.general.mobileSyncQRTitle": "Emparejar teléfono",
+  "settings.general.mobileSyncQRHint": "Abre Cove en tu iPhone y escanea este código QR en la misma red Wi-Fi.",
+  "settings.general.mobileSyncClose": "Listo",
+  "settings.general.mobileSyncVia": "Emparejar mediante",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "LAN",
+  "settings.general.mobileSyncTailscaleMissing": "No se detectó Tailscale. El teléfono debe estar en la misma red Wi-Fi.",
+  "settings.general.mobileSyncDetect": "Volver a detectar",
+  "settings.general.mobileSyncServeTip": "Consejo: ejecuta \"tailscale serve --bg {port}\" en este equipo para usar HTTPS.",
+  "settings.general.mobileSyncQRHintTailscale": "Activa Tailscale en tu teléfono con la misma cuenta y escanea este código QR en Cove. Funciona desde cualquier red."
 }

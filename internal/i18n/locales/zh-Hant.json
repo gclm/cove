@@ -659,5 +659,21 @@
   "chat.slashCommands": "斜線命令",
   "chat.slashCompactDesc": "摘要並壓縮目前對話上下文",
   "chat.slashReviewDesc": "審查目前分支的程式碼變更",
-  "chat.slashForkDesc": "將目前對話分岔至新分頁"
+  "chat.slashForkDesc": "將目前對話分岔至新分頁",
+  "settings.general.mobileSync": "手機端區網即時同步",
+  "settings.general.mobileSyncDesc": "位址 {url} · 配對碼 {code} · 已配對 {devices} 台裝置",
+  "settings.general.mobileSyncOffline": "區網同步服務未啟動。",
+  "settings.general.mobileSyncNewCode": "重新產生配對碼",
+  "settings.general.mobileSyncCopy": "複製位址",
+  "settings.general.mobileSyncShowQR": "顯示 QR Code",
+  "settings.general.mobileSyncQRTitle": "掃碼配對手機",
+  "settings.general.mobileSyncQRHint": "在同一區域網路下，開啟 iPhone 上的 Cove 並點擊掃碼配對。",
+  "settings.general.mobileSyncClose": "完成",
+  "settings.general.mobileSyncVia": "配對方式",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "區域網路",
+  "settings.general.mobileSyncTailscaleMissing": "未偵測到 Tailscale，手機需與電腦連線同一 Wi-Fi。",
+  "settings.general.mobileSyncDetect": "重新偵測",
+  "settings.general.mobileSyncServeTip": "提示：在本機執行 \"tailscale serve --bg {port}\" 即可切換為 HTTPS。",
+  "settings.general.mobileSyncQRHintTailscale": "在手機上以同一帳號開啟 Tailscale，再用 Cove 掃描此 QR 碼，任何網路下都能連線。"
 }

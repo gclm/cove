@@ -659,5 +659,21 @@
   "chat.slashCommands": "スラッシュコマンド",
   "chat.slashCompactDesc": "会話コンテキストを要約して圧縮",
   "chat.slashReviewDesc": "現在のブランチの変更をレビュー",
-  "chat.slashForkDesc": "この会話を新しいタブにフォーク"
+  "chat.slashForkDesc": "この会話を新しいタブにフォーク",
+  "settings.general.mobileSync": "モバイル LAN 同期",
+  "settings.general.mobileSyncDesc": "アドレス {url} · ペアリングコード {code} · {devices} 台接続済み",
+  "settings.general.mobileSyncOffline": "LAN 同期サーバーは停止しています。",
+  "settings.general.mobileSyncNewCode": "コード再発行",
+  "settings.general.mobileSyncCopy": "URL をコピー",
+  "settings.general.mobileSyncShowQR": "QR を表示",
+  "settings.general.mobileSyncQRTitle": "スマートフォンとペアリング",
+  "settings.general.mobileSyncQRHint": "同じ Wi-Fi 上で iPhone の Cove を開き、この QR コードをスキャンしてください。",
+  "settings.general.mobileSyncClose": "完了",
+  "settings.general.mobileSyncVia": "ペアリング方法",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "LAN",
+  "settings.general.mobileSyncTailscaleMissing": "Tailscale が見つかりません。スマートフォンを同じ Wi-Fi に接続してください。",
+  "settings.general.mobileSyncDetect": "再検出",
+  "settings.general.mobileSyncServeTip": "ヒント: このコンピューターで \"tailscale serve --bg {port}\" を実行すると HTTPS に切り替わります。",
+  "settings.general.mobileSyncQRHintTailscale": "スマートフォンで同じアカウントの Tailscale をオンにし、Cove でこの QR コードをスキャンしてください。どのネットワークからでも接続できます。"
 }

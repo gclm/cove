@@ -16,6 +16,7 @@ import (
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/i18n"
+	"cove/internal/remote"
 	"cove/internal/updater"
 
 	"github.com/egoist/mygo"
@@ -127,6 +128,10 @@ type App struct {
 	NotifyApproval    bool
 	NotifyComplete    bool
 	HookPort          string
+	MobileSyncEnabled bool
+	// MobileSyncNetwork is "" (prefer Tailscale when detected) or "lan".
+	MobileSyncNetwork string
+	MobileQRModalOpen bool
 
 	// Sidebar filters & per-section / per-repo / per-worktree collapse state.
 	SearchQuery              string
@@ -161,11 +166,16 @@ type App struct {
 	UserMDOpts            markdown.Options
 
 	// Live local agent runtime (nil in deterministic UI-only tests).
-	Runner             agent.Runner
-	HookServer         *agent.HookServer
-	CLIStatus          map[agent.Provider]agent.CLIStatus
-	CLIAuth            map[agent.Provider]agent.AuthStatus
-	AgentUpdater       *agent.CLIUpdater
+	Runner       agent.Runner
+	HookServer   *agent.HookServer
+	CLIStatus    map[agent.Provider]agent.CLIStatus
+	CLIAuth      map[agent.Provider]agent.AuthStatus
+	AgentUpdater *agent.CLIUpdater
+	remote       remoteSyncState
+	// tailscaleDetect probes the system tailscale CLI for the given listen
+	// port. Nil in headless tests (EnableLiveRuntime installs the real probe)
+	// so unit tests never exec external binaries.
+	tailscaleDetect    func(port string) remote.TailscaleStatus
 	AgentUpdates       map[Provider]*AgentUpdateEntry
 	agentUpdateChecked bool
 
@@ -256,6 +266,7 @@ func NewApp() *App {
 		NotifyApproval:        true,
 		NotifyComplete:        true,
 		HookPort:              "54912",
+		MobileSyncEnabled:     true,
 	}
 	a.chatLayout = &paneLayout{pane: a.Panes[0]}
 	a.openTerminal = a.defaultOpenTerminal
@@ -286,6 +297,8 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.HookPort = p.HookPort
 	a.DisableAutoUpdate = p.DisableAutoUpdate
 	a.SkippedVersion = p.SkippedVersion
+	a.MobileSyncEnabled = p.MobileSyncOn()
+	a.MobileSyncNetwork = normalizeMobileSyncNetwork(p.MobileSyncNetwork)
 	if len(p.EnabledAgents) > 0 {
 		a.EnabledAgents = make(map[Provider]bool, len(p.EnabledAgents))
 		for _, id := range p.EnabledAgents {
@@ -843,6 +856,7 @@ func (a *App) savePreferences() {
 		}
 	}
 	prefsPath := a.PrefsPath
+	mobileSyncOn := a.MobileSyncEnabled
 	indexPrefs := config.Preferences{
 		Onboarded:         !a.ShowOnboarding,
 		Locale:            a.LocaleOverride,
@@ -872,6 +886,8 @@ func (a *App) savePreferences() {
 		HookPort:          a.HookPort,
 		DisableAutoUpdate: a.DisableAutoUpdate,
 		SkippedVersion:    a.SkippedVersion,
+		MobileSyncEnabled: &mobileSyncOn,
+		MobileSyncNetwork: a.MobileSyncNetwork,
 	}
 
 	a.enqueuePersist(func() {
@@ -1208,8 +1224,10 @@ func expandHome(p string) string {
 	return home + p[1:]
 }
 
-// Close shuts down active agent processes, Ghostty terminals, and the Hook server.
+// Close shuts down active agent processes, Ghostty terminals, the embedded
+// remote sync server, and the Hook server.
 func (a *App) Close() {
+	a.StopRemoteServer()
 	if a.Update.cancel != nil {
 		a.Update.cancel()
 		a.Update.cancel = nil
@@ -1454,7 +1472,7 @@ func (a *App) View() {
 			return
 		}
 		if a.ShowSettings {
-			if a.CommandPalette.Open || a.Update.ModalOpen {
+			if a.CommandPalette.Open || a.Update.ModalOpen || a.MobileQRModalOpen {
 				return
 			}
 			if a.FontPicker.Open {
@@ -2170,6 +2188,7 @@ func (a *App) dispatchPromptToThread(tab *ChatTab, t *Thread, text string, refs 
 		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
+		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
 		a.launchAgentTurnWithImages(t, reply, agentPrompt, imagePaths, filePaths)
 		return
 	}
@@ -2979,6 +2998,7 @@ func (a *App) deleteSessionOnly(id string) {
 	a.ActiveFileIdx = 0
 	if !t.IsDemo {
 		a.savePreferences()
+		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = title
 }
@@ -3034,6 +3054,7 @@ func (a *App) deleteThreadByID(id string) {
 	a.ActiveFileIdx = 0
 	if !isDemo {
 		a.savePreferences()
+		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
 	}
 	_ = branch
 }

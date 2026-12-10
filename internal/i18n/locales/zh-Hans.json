@@ -659,5 +659,21 @@
   "chat.slashCommands": "斜杠命令",
   "chat.slashCompactDesc": "总结并压缩当前会话上下文",
   "chat.slashReviewDesc": "审查当前分支的代码变更",
-  "chat.slashForkDesc": "将当前对话分叉到新标签页"
+  "chat.slashForkDesc": "将当前对话分叉到新标签页",
+  "settings.general.mobileSync": "手机端局域网实时同步",
+  "settings.general.mobileSyncDesc": "地址 {url} · 配对码 {code} · 已配对 {devices} 台设备",
+  "settings.general.mobileSyncOffline": "局域网同步服务未启动。",
+  "settings.general.mobileSyncNewCode": "刷新配对码",
+  "settings.general.mobileSyncCopy": "复制地址",
+  "settings.general.mobileSyncShowQR": "显示二维码",
+  "settings.general.mobileSyncQRTitle": "扫码配对手机",
+  "settings.general.mobileSyncQRHint": "在同一局域网下，打开 iPhone 上的 Cove 并点击扫码配对。",
+  "settings.general.mobileSyncClose": "完成",
+  "settings.general.mobileSyncVia": "配对方式",
+  "settings.general.mobileSyncViaTailscale": "Tailscale",
+  "settings.general.mobileSyncViaLAN": "局域网",
+  "settings.general.mobileSyncTailscaleMissing": "未检测到 Tailscale，手机需与电脑连接同一 Wi-Fi。",
+  "settings.general.mobileSyncDetect": "重新检测",
+  "settings.general.mobileSyncServeTip": "提示：在本机运行 \"tailscale serve --bg {port}\" 即可切换为 HTTPS。",
+  "settings.general.mobileSyncQRHintTailscale": "在手机上用同一账号打开 Tailscale，再用 Cove 扫描此二维码，任何网络下都能连接。"
 }
