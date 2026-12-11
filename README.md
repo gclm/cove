@@ -101,7 +101,27 @@ Cove can stream live agent sessions, tool approvals, and diffs to **Cove Mobile*
 
 1. **From Desktop:** Open **Settings → General → Mobile LAN Real-Time Sync**, toggle it on, and scan the QR code from Cove Mobile.
 2. **Over Tailscale (anywhere, 4G/5G):** Cove automatically detects your local Tailscale tailnet and advertises your Tailscale IP or `tailscale serve` HTTPS URL in the pairing QR code. See [docs/tailscale-setup.md](docs/tailscale-setup.md) for the step-by-step setup guide.
-3. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or home server without a GUI:
+3. **Headless Daemon:** Run Cove on an always-on Mac mini, Linux box, or Windows host without a GUI. The one-click installers download the lightweight headless `cove-serve` binary (built from `cmd/cove-serve` with zero GUI dependencies, falling back to the full archive on older releases) and configure auto-start (`systemd` on Linux, `launchd` on macOS, Scheduled Task on Windows):
+
+```sh
+# macOS & Linux — one-click install & start background service
+curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh
+
+# Pass flags to register repos, customize the listen address, or uninstall
+curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh -s -- --addr 0.0.0.0:8420 --repo ~/code/my-project
+curl -fsSL https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.sh | sh -s -- --uninstall
+```
+
+```powershell
+# Windows (PowerShell 5.1+ / pwsh) — one-click install & start Scheduled Task
+irm https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.ps1 | iex
+
+# Pass flags to register repos, customize the listen address, or uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.ps1))) -Addr 0.0.0.0:8420 -Repo C:\code\my-project
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/murongg/cove/main/scripts/install-serve.ps1))) -Uninstall
+```
+
+Or run `cove serve` manually:
 
 ```sh
 # Start the headless remote server and print a one-time pairing code
